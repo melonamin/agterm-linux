@@ -100,7 +100,10 @@ paths:
   `ghostty_surface_set_occlusion(false)` therefore pauses render-thread updates and draw requests while
   a hidden pane keeps its swap chain; terminal visibility and mode 2033 reports still apply.
   Enabling the release needs an explicit host-thread path with that context current, and its own tests.
-- Linux frees every surface under its own retained GL context; no engine patch is involved.
+- Linux frees every surface under its own retained GL context, through `ghostty_surface_try_free` (`0003`), never the
+  joining `ghostty_surface_free`: a child that ignores the hangup keeps the io thread alive, and the join froze the app.
+  A declined free (`.busy`) keeps the owner ref and quarantines the wrapper exactly like a skipped one, and
+  `LinuxSurfaceRetirement` retries it under the owner every 20 ms; quit drains it for at most 1 s.
   `ghostty_surface_free` reaches `renderer.deinit`, which deletes on whatever context is current: on the unfixed code that
   was GTK's on a session close, none after `closeQuick` unparented, and the replacement's in `replacePane`.
   A wrong context can delete another pane's local names; no context silently leaves objects alive (measured on `quick-exit`).
@@ -113,8 +116,8 @@ paths:
   callback. `Pipeline.deinit` leaves its FBO and VAO for the context's death: not every object is explicitly released.
 - Regular cleanup must run with the display open. A ref protects against neither `gdk_display_close` nor real context loss, and
   `gdk_gl_context_make_current`'s fast path has no closed-display test, so `run` checks first and a closed display goes straight
-  to the skip; GDK's clear would enter it. Linux never calls `gdk_display_close`, and `onShutdown` frees no surfaces: no
-  quit-time sweep exists, so a surface can still hold its owner at exit.
+  to the skip; GDK's clear would enter it. Linux never calls `gdk_display_close`, and `onShutdown` frees only retired
+  surfaces, within its 1 s drain, so a surface can still hold its owner at exit.
 - The last-chance free is the widget's `destroy` (`surfaceWidgetDestroyed`), GTK's last hold on the wrapper, and is the normal
   free for `closeQuick`, which unparents before `teardown()`. `deinit` only asserts a discharged handle: it can run inside
   `destroy` or later, so it frees nothing and touches no `glArea`. `destroy` also clears `awaitingSpawnPermit`, because
@@ -125,7 +128,7 @@ paths:
   display, skips the free. Read-back proves GDK's slot, not a native context: GDK clears the slot only when the backend clear
   succeeds, GLX's clear ignores the native result, a retained ref does not prove the prior undisposed, and a disposed prior still
   in the slot reads as restored. `tests/gl_teardown_analyze.py` compares the native context for that reason.
-- A skipped free leaves the engine running until process exit, still using its config buffers, the owner and its unretained
+- A skipped free leaves the engine running until process exit (a declined one until its threads exit), still using its config buffers, the owner and its unretained
   `userdata`. `LinuxSurfaceQuarantine`, keyed by raw `userdata` and never dereferencing it, pins all four for the process lifetime
   and is the explicit state, since `surface == nil` also describes a wrapper before creation. Its entry checks return before
   any GTK or model access: the top of `handleAction`, which must not fall through on a nil wrapper (`OPEN_URL`,

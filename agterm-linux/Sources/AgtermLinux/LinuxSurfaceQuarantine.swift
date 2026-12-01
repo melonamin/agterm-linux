@@ -27,6 +27,11 @@ final class LinuxSurfaceQuarantine<Record>: @unchecked Sendable {
         lock.withLock { records[key] != nil }
     }
 
+    /// Removes and returns the record once its engine has finally been freed.
+    func release(_ key: UInt) -> Record? {
+        lock.withLock { records.removeValue(forKey: key) }
+    }
+
     func insert(_ record: Record, key: UInt) {
         lock.withLock {
             if records[key] == nil { records[key] = record }

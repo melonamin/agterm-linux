@@ -357,6 +357,7 @@ private let onShutdown: @MainActor @convention(c) (OpaquePointer?, gpointer?) ->
         gControlServer.shutdownOverlayJobs()
         gControlServer.shutdownPageStreams()
         gControlServer.stop()
+        LinuxSurfaceRetirement.shared.drainForQuit()
     }
 }
 
