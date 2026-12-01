@@ -511,3 +511,13 @@ The affected 15 tests pass in isolation; all 7,190 pass with the release workflo
 No core code or assertions were changed.
 Linux command-process fixtures also reject overlong Unix socket paths with `.pathTooLong`.
 Use the established short persistent `TMPDIR=/validation/tmp` container path; all 650 Linux tests pass there.
+
+## Linux sidebar drag retry restore
+
+- **Symptom.** Branch run `46765378049` fails `sidebar-session-drag` with
+  `restoring the session distribution for a retry failed`; the A11Y dump shows a companion fold button under `drag-two`.
+- **Cause, demonstrated.** A nudged retry drop landed in a row's middle band, which nests the dragged session as a
+  companion. The restore only moved sessions between workspaces and bottom-moved them, and a
+  bottom-move reorders a companion among its siblings, so the base distribution was unreachable.
+- **Fix.** The restore first promotes any companion with `session move --top-level <workspace id>`;
+  the workspace argument takes an id, not a name.

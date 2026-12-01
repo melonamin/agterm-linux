@@ -4157,6 +4157,15 @@ def verify_sidebar_session_drag(env):
             # Move every strayed session back to its home workspace, then rebuild each
             # workspace's order with bottom-moves (bottom-moving every session in the desired
             # order rebuilds exactly that order, so multi-session workspaces restore too).
+            # A miss in a row's middle band nests the dragged session as a companion, which a
+            # bottom-move only reorders among its siblings, so promote it first.
+            for ws_name, session_names in base.items():
+                ws_id = next(w["id"] for w in workspaces() if w["name"] == ws_name)
+                for w in workspaces():
+                    for s in w["sessions"]:
+                        if s.get("parent") and s["name"] in session_names:
+                            control_json(env, "session", "move", "--top-level", ws_id,
+                                         "--target", s["id"], "--json")
             for ws_name, session_names in base.items():
                 ws_id = next((w["id"] for w in workspaces() if w["name"] == ws_name), None)
                 assert ws_id is not None, (
