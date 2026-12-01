@@ -88,8 +88,13 @@ final class LinuxZmxClient: @unchecked Sendable {
         (try? invoke(["type", name], input: Data(bytes))) != nil
     }
 
-    func sessionLeaderPIDs(timeout: TimeInterval? = nil) -> [String: Int32]? {
-        listSessions(timeout: timeout).map(ZmxLeaderMap.leaders(in:))
+    /// Each daemon's pty leader, read from the kernel, which a stopped daemon answers too: `zmx list` probes daemons one
+    /// at a time, so a few stopped ones push it past its timeout and every leader read fails with it.
+    func sessionLeaderPIDs(timeout _: TimeInterval? = nil) -> [String: Int32]? {
+        let snapshot = LinuxZmxDaemonForeground.snapshot(directory: socketDirectory)
+        return Dictionary(uniqueKeysWithValues: snapshot.daemons.keys.compactMap { name in
+            snapshot.leader(name: name).map { (name, $0) }
+        })
     }
 
     enum KillOutcome: Equatable {
@@ -147,9 +152,11 @@ final class LinuxZmxClient: @unchecked Sendable {
     func forceEnd(_ job: [ProcessRecord]) { sweeper?.send(SIGKILL, to: job) }
 
     private func foregroundJobs(of names: [String]) -> [String: [ProcessRecord]] {
-        guard let sweeper, let records = listSessions() else { return [:] }
-        let leaders = Dictionary(records.compactMap { record in record.leaderPID.map { (record.name, $0) } }) { first, _ in first }
-        return leaders.filter { names.contains($0.key) }.compactMapValues { sweeper.foregroundJob(of: $0) }
+        guard let sweeper else { return [:] }
+        let snapshot = LinuxZmxDaemonForeground.snapshot(directory: socketDirectory)
+        return Dictionary(uniqueKeysWithValues: Set(names).compactMap { name in
+            snapshot.leader(name: name).flatMap { sweeper.foregroundJob(of: $0) }.map { (name, $0) }
+        })
     }
 
     private func invoke(_ arguments: [String], timeout timeoutOverride: TimeInterval? = nil,
