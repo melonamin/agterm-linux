@@ -458,7 +458,7 @@ final class ControlServer: @unchecked Sendable {
              .sessionMove, .sessionType,
              .sessionStatus, .sessionRestore, .sessionFlag, .sessionContext, .sessionInfo, .sessionSeen,
              .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus,
-             .sessionCopy, .sessionPaste, .sessionSelectAll, .sessionSearch,
+             .sessionCopy, .sessionPaste, .sessionPasteText, .sessionSelectAll, .sessionSearch,
              .sessionOverlayOpen, .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayResult,
              .sessionOverlayReload, .sessionOverlayNavigate,
              .sessionOverlayCopy, .sessionOverlayText, .sessionOverlaySearch, .sessionOverlayChanges, .sessionOverlayFollow,

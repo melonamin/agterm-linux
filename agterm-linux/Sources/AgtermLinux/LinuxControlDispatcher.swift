@@ -25,7 +25,7 @@ struct LinuxControlDispatcher {
             return dispatchSessionCommand(request)
         case .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus, .sessionResize,
                 .surfaceZoom, .surfaceCursor,
-                .sessionCopy, .sessionPaste, .sessionSelectAll, .sessionOverlayOpen,
+                .sessionCopy, .sessionPaste, .sessionPasteText, .sessionSelectAll, .sessionOverlayOpen,
                 .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayResult,
                 .sessionOverlayReload, .sessionOverlayNavigate,
                 .sessionOverlayCopy, .sessionOverlayText, .sessionBackground, .sessionText:
@@ -461,6 +461,18 @@ struct LinuxControlDispatcher {
                 return ControlResponse(ok: false, error: "invalid pane: \(rawPane)")
             }
             return actions.pasteSession(request.target, window: request.args?.window, pane: pane)
+        case .sessionPasteText:
+            guard let text = request.args?.text, !text.isEmpty else {
+                return ControlResponse(ok: false, error: "session.paste.text requires text")
+            }
+            if text.unicodeScalars.contains(where: { $0.value == 0 }) {
+                return ControlResponse(ok: false, error: "text must not contain a NUL byte")
+            }
+            let pane = request.args?.pane.flatMap(StatusPane.init(controlName:))
+            if let rawPane = request.args?.pane, pane == nil {
+                return ControlResponse(ok: false, error: "invalid pane: \(rawPane)")
+            }
+            return actions.pasteSessionTextSync(request.target, pane: pane, paneID: request.args?.paneID, text: text)
         case .sessionSelectAll:
             return actions.selectAllSession(request.target, window: request.args?.window)
         case .surfaceZoom:

@@ -57,6 +57,8 @@ final class LinuxHtmlOverlayPage {
     var textPage: LinuxTextPage?
     let manager: OpaquePointer
     private var inputController: OpaquePointer?
+    var escapeHeld = false
+    var escapePressTime: UInt32 = 0
     private var strip: OpaquePointer?
     let bridgeNonce = UUID().uuidString
     var closed = false
@@ -408,6 +410,7 @@ final class LinuxHtmlOverlayPage {
         gtk_widget_set_hexpand(W(webView), 1)
         gtk_widget_set_vexpand(W(webView), 1)
         gtk_overlay_set_child(content, W(webView))
+        installUnhandledEscape(on: content)
         gtk_widget_set_halign(W(errorLabel), GTK_ALIGN_CENTER)
         gtk_widget_set_valign(W(errorLabel), GTK_ALIGN_CENTER)
         gtk_label_set_wrap(errorLabel, 1)
@@ -600,7 +603,9 @@ final class LinuxHtmlOverlayPage {
         }
         if type == GDK_KEY_RELEASE {
             controller?.leaderKeyReleased(gdk_key_event_get_keycode(event))
+            if gdk_key_event_get_keyval(event) == UInt32(GDK_KEY_Escape) { escapeHeld = false }
         }
+        if type == GDK_KEY_PRESS, dropsEscapeRepeat(event) { return 1 }
         if type == GDK_KEY_PRESS {
             if handleNativeKey(event) { return 1 }
             let key = gdk_keyval_to_lower(gdk_key_event_get_keyval(event))

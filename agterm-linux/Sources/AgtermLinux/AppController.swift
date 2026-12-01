@@ -174,6 +174,7 @@ final class AppController {
     var backgroundOpacityPending = false
     var backgroundSettingsSource: guint = 0
     var confirmedClose = false                       // set once the quit-confirm is accepted
+    var quitDontAskCheck: OpaquePointer?             // the open quit-confirm's "Don't ask again" box
     var sessionSwitcher = SessionSwitcherModel()                                  // Ctrl-Tab hold-to-cycle state
     var heldControlKeys = HeldControlKeys()                      // which Ctrl keys are down (the commit signal)
     var contextMenuPopover: OpaquePointer?                       // live row context menu
