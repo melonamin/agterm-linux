@@ -107,7 +107,7 @@ enum ThemeColorResolver {
             ("sidebar_bg_color", p.chrome), ("sidebar_fg_color", p.text),
             ("sidebar_backdrop_color", p.chrome), ("sidebar_shade_color", "transparent"),
             ("sidebar_border_color", "transparent"),
-            ("accent_bg_color", p.accent), ("accent_fg_color", p.onAccent), ("accent_color", p.accent),
+            ("accent_bg_color", p.accentFill), ("accent_fg_color", p.onAccent), ("accent_color", p.accent),
         ]
         var css = named.map { "@define-color \($0.0) \($0.1);" }.joined(separator: "\n")
         if cssVariables {
@@ -151,6 +151,8 @@ enum ThemeColorResolver {
             .agterm-pane { background-color: \(p.chrome); }
             .agterm-pane-frame {
                 border: 1px solid \(paneEdge ?? p.border); border-radius: \(shape.card)px; box-shadow: 0 0 0 \(shape.card + 2)px \(p.chrome); }
+            window.agterm-translucent .agterm-pane { background-color: transparent; }
+            window.agterm-translucent .agterm-pane-frame { box-shadow: none; }
             .agterm-pane.agterm-pane-focused > .agterm-pane-frame { border-color: alpha(\(p.accent), 0.65); }
             .agterm-switcher-row.agterm-switcher-current { background-color: \(p.selected); color: \(p.text); }
             popover > contents, popover > arrow {
@@ -174,7 +176,7 @@ enum ThemeColorResolver {
             popover.menu .agterm-tint-swatch { min-width: 14px; min-height: 14px; padding: 0; margin: 1px;
                 border-radius: 999px; border: 1px solid alpha(\(p.text), 0.18); }
             popover.menu .agterm-tint-swatch:hover { box-shadow: 0 0 0 2px \(p.popover), 0 0 0 4px \(p.accent); }
-            entry, searchbar > revealer > box { background-color: \(p.field); }
+            .agterm-interface-panel > entry, searchbar > revealer > box { background-color: \(p.field); }
             window.agterm-palette-window, .agterm-interface-panel { background-color: \(p.popover); color: \(p.text); }
             .agterm-interface-panel > entry { margin: 8px 8px 4px; min-height: 34px; border-radius: \(shape.row)px; font-size: 1.08em; }
             .agterm-interface-panel list { background-color: transparent; }

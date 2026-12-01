@@ -130,6 +130,7 @@ extension AppController {
     /// Whether a sidebar context menu is on screen right now. Visibility, not the bare handle: a missed
     /// `"closed"` emission may then let a deferred rebuild run, but can never make it defer forever.
     var contextMenuIsOpen: Bool {
+        if closingContextMenuPopover != nil { return true }
         guard let popover = contextMenuPopover else { return false }
         return gtk_widget_get_visible(W(popover)) != 0
     }
@@ -137,6 +138,7 @@ extension AppController {
     /// Programmatic dismissal: an item was activated, a new menu is opening, or the window is closing.
     /// Escape and click-away arrive at `contextMenuDidClose` instead.
     func dismissContextMenu(refocus: Bool = true) {
+        finishClosingContextMenu()
         guard let popover = contextMenuPopover else { return }
         clearContextMenuState()
         detachPopover(popover, popdown: true, refocus: refocus)
@@ -148,14 +150,24 @@ extension AppController {
         clearContextMenuState()
         // A menu row pops the menu down BEFORE it activates its action, which it resolves through the
         // popover's widget ancestry; unparenting here would orphan the row mid-click and drop the action.
+        // Until the idle detaches it, `contextMenuIsOpen` holds rebuilds off and a dismissal detaches it now.
+        finishClosingContextMenu()
+        closingContextMenuPopover = popover
         _ = g_object_ref(RAW(popover))
         let address = Int(bitPattern: popover)
         runOnMain { MainActor.assumeIsolated {
             guard let popover = OpaquePointer(bitPattern: address) else { return }
             defer { g_object_unref(RAW(popover)) }
-            guard gWindows[self.windowID] === self, self.contextMenuPopover != popover else { return }
-            self.detachPopover(popover, popdown: false)
+            guard gWindows[self.windowID] === self, self.closingContextMenuPopover == popover else { return }
+            self.finishClosingContextMenu()
         } }
+    }
+
+    /// Detach a GTK-closed menu whose deferred detach has not run yet.
+    private func finishClosingContextMenu() {
+        guard let popover = closingContextMenuPopover else { return }
+        closingContextMenuPopover = nil
+        detachPopover(popover, popdown: false)
     }
 
     /// Always called BEFORE `detachPopover(popdown: true)`, so the `"closed"` that popdown emits

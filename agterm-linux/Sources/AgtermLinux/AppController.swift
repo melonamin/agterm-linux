@@ -177,6 +177,7 @@ final class AppController {
     var sessionSwitcher = SessionSwitcherModel()                                  // Ctrl-Tab hold-to-cycle state
     var heldControlKeys = HeldControlKeys()                      // which Ctrl keys are down (the commit signal)
     var contextMenuPopover: OpaquePointer?                       // live row context menu
+    var closingContextMenuPopover: OpaquePointer?                // closed by GTK, detach pending (contextMenuDidClose)
     var popoverTookKeyboardFromSearchEntry = false               // set at popup: it took the keyboard from a live search
     var pendingWorkspaceToggle: UUID?
     var cancelPendingWorkspaceToggleTimer: (@MainActor () -> Void)?

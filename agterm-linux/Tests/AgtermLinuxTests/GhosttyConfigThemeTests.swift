@@ -63,7 +63,12 @@ struct GhosttyConfigThemeTests {
         #expect(css.contains("@define-color view_bg_color #1E1E2E;"))
         #expect(css.contains("@define-color popover_bg_color \(palette.popover);"))
         #expect(css.contains("--window-bg-color: \(palette.chrome);"))
-        #expect(css.contains("--accent-bg-color: \(palette.accent);"))
+        // Stock accent fills carry `accent_fg_color` text, which is only readable on the deepened fill.
+        #expect(css.contains("--accent-bg-color: \(palette.accentFill);"))
+        #expect(css.contains("--accent-color: \(palette.accent);"))
+        // A translucent window must let Ghostty's alpha through the pane host and its corner mask.
+        #expect(css.contains("window.agterm-translucent .agterm-pane { background-color: transparent; }"))
+        #expect(css.contains("window.agterm-translucent .agterm-pane-frame { box-shadow: none; }"))
         #expect(!ThemeColorResolver.windowThemeCSS(palette, cssVariables: false).contains(":root"))
         #expect(css.contains(".agterm-sidebar row.agterm-selected {\n    background-color: \(palette.selected);"))
         #expect(css.contains("border: 1px solid \(palette.border); border-radius: 10px;"))

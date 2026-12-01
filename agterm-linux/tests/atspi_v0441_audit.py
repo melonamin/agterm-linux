@@ -40,22 +40,23 @@ def verify_gui(env, state):
     def row(identity):
         return next(row for row in rows() if row['id'] == identity)
 
-    def context_action(name, action):
+    def context_action(name, *path):
         identity = next(item['id'] for item in rows() if item['name'] == name)
         try:
             # Reacquire the moved label and calibrate pointer placement as the other sidebar tests do.
             # Only retry a missed/wrong-row click; a correct menu missing its action must still fail.
             for dy in ABSOLUTE_DYS:
                 mouse_click(lambda: sidebar_session_row_label(app, name), process.pid, button='right', dy=dy)
-                if poll(lambda: collect(app, role='push button', name='Close Session')
+                if poll(lambda: collect(app, role='menu item', name='Close Session')
                         and row(identity).get('active'), timeout=1):
                     print('CONTEXT opened:', name, 'pointer offset:', dy, flush=True)
                     break
                 press_escape(process.pid)
             else:
                 raise AssertionError('context menu did not open on ' + name)
-            activate(wait_for(lambda: next(iter(collect(app, role='push button', name=action)), None),
-                              'missing context action: ' + action))
+            for action in path:
+                activate(wait_for(lambda: next(iter(collect(app, role='menu item', name=action)), None),
+                                  'missing context action: ' + action))
         except AssertionError:
             from atspi_smoke import describe_tree
             from x11_capture import capture
@@ -83,14 +84,14 @@ def verify_gui(env, state):
         child = request('session.companion.new', parent, {'name': 'Audit child', 'command': command})['id']
         wait_for(marker.exists, 'placement program did not start')
         pid = int(marker.read_text())
-        context_action('Audit child', 'Move to Audit destination')
+        context_action('Audit child', 'Move to', 'Audit destination')
         wait_for(lambda: row(child).get('parent') is None, 'Move to did not promote the companion')
         assert any(row['id'] == child for ws in tree()['workspaces'] if ws['id'] == destination for row in ws['sessions'])
         request('session.select', child)
         mouse_drag(lambda: sidebar_session_row_label(app, 'Audit child'),
                    lambda: sidebar_session_row_label(app, 'Audit root'), process.pid, target_fraction=.5)
         wait_for(lambda: row(child).get('parent') == parent, 'middle drop did not nest a top-level session')
-        context_action('Audit child', 'Move to Top-Level Sessions')
+        context_action('Audit child', 'Move to', 'Top-Level Sessions')
         wait_for(lambda: row(child).get('parent') is None, 'root Move to did not promote the companion')
         assert Path(f'/proc/{pid}').exists() and int(marker.read_text()) == pid, 'placement replaced the running program'
         request('session.companion.move', child, {'parent': parent})

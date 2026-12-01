@@ -35,7 +35,8 @@ extension AppController {
                 for command in group where command.isVisible(in: context) {
                     let run = paletteRun(for: command)
                     section.item(command.title(in: context),
-                                 shortcut: command.builtinAction.flatMap(resolvedChord(for:))) { run() }
+                                 shortcut: command.builtinAction.flatMap(resolvedChord(for:)),
+                                 enabled: command.isEnabled(in: context)) { run() }
                 }
             }
         }
