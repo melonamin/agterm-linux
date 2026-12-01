@@ -515,8 +515,17 @@ final class AppController {
         let survivorWashProvider = rightOverlayWashProviders[id]
         let zoomTarget = suspendTerminalZoomForPrimaryPanePromotion(id)
         let prior = surfaces[id]?.backedByZmx == true ? gZmxForegroundResolver?.freshSnapshot(timeout: 1)?.leaders : nil
-        if store.closePrimaryPane(id, alreadyFinalized: alreadyFinalized) == .respawned {
+        let exit = store.closePrimaryPane(id, alreadyFinalized: alreadyFinalized)
+        if exit == .respawned {
             respawnPrimaryAdapters(id, prior: prior)
+            return
+        }
+        // A split hidden since a Live relaunch has a daemon but no surface; rebuilding the session's widgets gives the
+        // promoted identity a primary that attaches to that daemon.
+        if exit == .promoted, survivor == nil, store.session(withID: id) != nil {
+            removeSession(id)
+            reconcile()
+            resumeTerminalZoomAfterPrimaryPanePromotion(zoomTarget)
             return
         }
         guard store.session(withID: id) != nil, let survivor, let survivorHost,

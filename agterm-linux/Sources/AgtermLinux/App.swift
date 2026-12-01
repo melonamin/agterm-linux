@@ -245,6 +245,9 @@ private let onOpen: @MainActor @convention(c) (OpaquePointer?, UnsafeMutablePoin
             ).runningNames
         },
         launchPaneDrop: { identities in identities.forEach(gSpawnRegistry.pacer.discard) },
+        daemonProbe: restoreDecision.active == .live ? zmxClient.map { client in
+            { LinuxZmxDaemonForeground.probe(directory: client.socketDirectory, pane: $0) }
+        } : nil,
         defaultSessionCwd: ConfigPaths.defaultNewSessionCwd(),
         flaggedLayout: currentSettings.effectiveFlaggedViewLayout
     )
