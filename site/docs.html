@@ -1347,7 +1347,7 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 <li>Where a new session opens: your home directory (default), the current session's directory, or a folder you pick; and whether New Session adds it at the end of the workspace or right after the current session.</li>
 <li><strong>Restore mode</strong>: fresh shells, re-run commands, or Live sessions (<a href="#restore">Restore &amp; persistence</a>).</li>
 <li>An optional confirmation before closing a session.</li>
-<li><strong>Confirm before quitting</strong> (on by default). Ticking <strong>Don't ask again</strong> in the Quit Agterm? dialog and quitting turns it off; turn it back on here.</li>
+<li><strong>Confirm before quitting</strong> (on by default). Ticking <strong>Don't ask again</strong> in the Quit Agterm? dialog and quitting turns it off; turn it back on here (on Linux, Preferences ▸ General).</li>
 <li>Whether to load your global Ghostty config (<a href="#ghostty">Ghostty config</a>).</li>
 </ul>
 <h3 id="settings-appearance">Appearance</h3>
@@ -2311,7 +2311,7 @@ Claude Code (left) asks codex (right) to check its reading; the reply arrives in
 <li>From a HUD or the quick terminal, or while the session's overlay is busy, the file is revealed instead. A hidden page an earlier click opened is replaced, as with a web link.</li>
 <li>Revealing selects the file without running it, so a link in untrusted output pointing at a <code>.app</code> or <code>.command</code> cannot launch it; opening stays a separate, explicit action. A <code>file://</code> link naming another host is ignored, so a stray link cannot trigger a Finder network mount. Web and <code>mailto</code> links open as before.</li>
 </ul>
-<p>Esc or ⌘. closes a picture, markdown, text, log or diff page, one step per press: it first closes the diff file list, clears the search or leaves the find box, and only then closes the page. A clicked <code>.html</code> page, pages opened with <code>--html</code> or <code>--url</code>, and page companions keep Esc for themselves.</p>
+<p>Esc or ⌘. closes a picture, markdown, text, log or diff page, one step per press: it first closes the diff file list, clears the search or leaves the find box, and only then closes the page. A clicked <code>.html</code> page, pages opened with <code>--html</code> or <code>--url</code>, and page companions keep Esc for themselves. On Linux, Esc alone does this.</p>
 <p><strong>Text pages</strong> run nothing, load nothing and link nowhere: a URL in a log stays text. Long lines run off the right edge until you wrap them; a wrapped line keeps its number on its first row, and the page keeps the choice until it closes. ⌘F always searches what is on top, so over a page or overlay it never reaches the terminal behind.</p>
 <table>
 <colgroup>
