@@ -417,42 +417,6 @@ let onDirectoryChosen: @MainActor @convention(c) (UnsafeMutablePointer<GObject>?
     }
 }
 
-let onCtxFlag: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextFlag() }
-}
-
-let onCtxFocus: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextFocusWorkspace() }
-}
-
-let onCtxMove: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, data in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextMoveToWorkspace(data) }
-}
-
-let onCtxRename: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextRename() }
-}
-
-let onCtxCopyName: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextCopyName() }
-}
-
-let onCtxDuplicate: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextDuplicate() }
-}
-
-let onCtxRevealDirectory: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextRevealDirectory() }
-}
-
-let onCtxClearStatus: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextClearStatus() }
-}
-
-let onCtxClose: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextCloseSession() }
-}
-
 /// The context menu's `"closed"` signal — GTK's own Escape / click-away dismissal.
 let onCtxClosed: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { popover, _ in
     MainActor.assumeIsolated { controllerForWidget(popover)?.contextMenuDidClose(popover) }
@@ -483,26 +447,6 @@ let onWorkspaceRightClick: @MainActor @convention(c) (OpaquePointer?, Int32, Dou
     MainActor.assumeIsolated {
         controllerForEventController(gesture)?.showWorkspaceContextMenu(data, x: x, y: y)
     }
-}
-
-let onCtxWorkspaceRename: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextWorkspaceRename() }
-}
-
-let onCtxWorkspaceCopyName: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextWorkspaceCopyName() }
-}
-
-let onCtxWorkspaceFocus: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextWorkspaceFocus() }
-}
-
-let onCtxWorkspaceFocusMembership: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextWorkspaceFocusMembership() }
-}
-
-let onCtxWorkspaceDelete: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
-    MainActor.assumeIsolated { controllerForWidget(button)?.contextWorkspaceDelete() }
 }
 
 let onPanedPosition: @MainActor @convention(c) (OpaquePointer?, OpaquePointer?, gpointer?) -> Void = { paned, _, _ in

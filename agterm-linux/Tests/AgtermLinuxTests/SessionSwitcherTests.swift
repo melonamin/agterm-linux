@@ -130,13 +130,12 @@ struct SessionSwitcherTests {
         #expect(!switcherRules.contains { $0.contains("opacity") || $0.contains("font-weight") })
     }
 
-    @Test("the selected row follows the terminal theme's selection colors")
-    func selectedRowUsesSelectionColors() {
-        let css = ThemeColorResolver.windowThemeCSS(
-            background: "#111111", foreground: "#222222", selectionBackground: "#333333",
-            selectionForeground: "#444444", sidebarBackground: "#555555")
+    @Test("the current row takes the chrome's neutral selection, as the sidebar does")
+    func selectedRowUsesNeutralSelection() {
+        let palette = LinuxChromePalette(background: "#1E1E2E", foreground: "#CDD6F4", accent: "#89B4FA")
+        let css = ThemeColorResolver.windowThemeCSS(palette)
         #expect(css.contains(
-            "\n.agterm-switcher-row.agterm-switcher-current { background-color: #333333; color: #444444; }"))
+            "\n.agterm-switcher-row.agterm-switcher-current { background-color: \(palette.selected); color: \(palette.text); }"))
     }
 
     @Test("the highlighted row is revealed once allocated, after a bounded wait for its height")

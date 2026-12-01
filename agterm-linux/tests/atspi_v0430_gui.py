@@ -25,7 +25,7 @@ def verify_v0430_gui(env, state):
         return next(iter(row(identity).get("htmlOverlays", [])), {}).get("text", {})
 
     def button(name):
-        return wait_for(lambda: next((item for item in collect(app, name=name) if item.get_role_name() in ("push button", "toggle button", "button")), None),
+        return wait_for(lambda: next((item for item in collect(app, name=name) if item.get_role_name() in ("push button", "toggle button", "button", "menu item")), None),
                         "missing real GUI button: " + name)
 
     def rendered_text():
@@ -105,8 +105,9 @@ def verify_v0430_gui(env, state):
         destination_name = "GUI drag destination"
         destination = request("session.new", args={"name": destination_name})["id"]
         request("session.select", identity)
+        # Aim below the label center, as in atspi_v0441_audit.py: the nesting band is a 28px row's middle third.
         mouse_drag(lambda: sidebar_session_row_label(app, "GUI acceptance"),
-                   lambda: sidebar_session_row_label(app, destination_name), process.pid, target_fraction=0.5)
+                   lambda: sidebar_session_row_label(app, destination_name), process.pid, target_fraction=0.7)
         wait_for(lambda: row(identity).get("parent") == destination, "pointer drag did not reparent the companion")
         assert int(marker.read_text()) == pid and Path(f"/proc/{pid}").exists(), "pointer drag replaced the running program"
         capture("companion-reparented")

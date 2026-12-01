@@ -12,7 +12,7 @@ extension AppController {
                                    content.info == nil ? -1 : Int32(AppSettings.sidebarRowHeight(fontSize: content.infoFontSize, density: density)))
         guard let info = content.info else { gtk_label_set_text(label, ""); return }
         gtk_widget_set_margin_start(W(label), 6 + (content.iconVisible ? 22 : 0) + (content.indented ? (density == .compact ? 20 : 24) : 0))
-        let size = Int(max(9, content.infoFontSize - 1.5) * Double(PANGO_SCALE))
+        let size = Int(LinuxFontScale.cssPoints(max(9, content.infoFontSize - 1.5)) * Double(PANGO_SCALE))
         let markup = info.spans.map { span in
             var attributes = ["size=\"\(size)\""]
             if span.bold { attributes.append("weight=\"bold\"") }

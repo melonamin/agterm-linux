@@ -40,9 +40,9 @@ def verify_ibus_lifecycle(env):
             assert "libim-ibus.so" in maps, "the real GTK IBus module was not loaded"
             for offset in ABSOLUTE_DYS:
                 right_click(lambda: named(app, name, role="label"), process.pid, dy=offset)
-                if poll(lambda: named(app, "Delete Workspace", role="button"), timeout=1):
+                if poll(lambda: named(app, "Delete Workspace", role="menu item"), timeout=1):
                     break
-            activate(wait_for(lambda: named(app, "Delete Workspace", role="button"), "workspace menu did not open"))
+            activate(wait_for(lambda: named(app, "Delete Workspace", role="menu item"), "workspace menu did not open"))
             activate(wait_for(lambda: named(app, "Delete", role="button"), "delete confirmation did not open"))
             time.sleep(0.3)  # Drain the IBus idle queued when the dialog restores terminal focus.
             assert process.poll() is None, f"IBus crashed during workspace deletion: {process.returncode}"

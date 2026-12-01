@@ -40,64 +40,84 @@ extension AppController {
         let heldSearchEntry = searchEntryCaptureSurvives(contextMenuPopover)
         dismissContextMenu(refocus: false)
         contextMenuSession = sid
-        guard let popover = op(gtk_popover_new()) else { return }
-        attachControllerContext(to: popover, windowID: windowID)
-        contextMenuPopover = popover
-        connectContextMenuClosed(popover)
-        gtk_widget_set_parent(W(popover), W(row))
-        var rect = GdkRectangle(x: Int32(x), y: Int32(y), width: 1, height: 1)
-        gtk_popover_set_pointing_to(POPOVER(popover), &rect)
-        gtk_popover_set_position(POPOVER(popover), GTK_POS_RIGHT)
-        let box = op(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0))
         let targets = store.sidebarSelectionTargets(forContextSession: sid)
         let sessions = targets.compactMap { store.session(withID: $0) }
         let suffix = targets.count > 1 ? " \(targets.count) Sessions" : ""
-        appendSessionParityMenu(to: box, targets: targets)
-        addContextButton(box, sessions.allSatisfy(\.flagged) ? "Unflag\(suffix)" : "Flag\(suffix)",
-                         unsafeBitCast(onCtxFlag as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
+        let menu = LinuxMenu()
+        menu.section { section in appendCompanionItems(to: section, targets: targets) }
         if targets.count == 1 {
-            addContextButton(box, "Rename",
-                             unsafeBitCast(onCtxRename as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
-            addContextButton(box, "Copy Name",
-                             unsafeBitCast(onCtxCopyName as @convention(c) (OpaquePointer?, gpointer?) -> Void,
-                                           to: GCallback.self))
-            addContextButton(box, "Duplicate Session",
-                             unsafeBitCast(onCtxDuplicate as @convention(c) (OpaquePointer?, gpointer?) -> Void,
-                                           to: GCallback.self))
-            addContextButton(box, "Reveal in Files",
-                             unsafeBitCast(onCtxRevealDirectory as @convention(c) (OpaquePointer?, gpointer?) -> Void,
-                                           to: GCallback.self))
-        }
-        if sessions.contains(where: { $0.agentIndicator.status != .idle }) {
-            addContextButton(box, "Clear Status\(suffix)",
-                             unsafeBitCast(onCtxClearStatus as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
-        }
-        if targets.count == 1 {
-            addContextButton(box, store.workspace(forSession: sid)?.isRoot == true ? "Focus Top-Level Sessions" : "Focus Workspace",
-                             unsafeBitCast(onCtxFocus as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
-        }
-        for ws in store.displayWorkspaces where targets.contains(where: { store.workspace(forSession: $0)?.id != ws.id })
-            || (targets.count == 1 && sessions.first?.parentID != nil) {
-                if let btn = op(gtk_button_new_with_label("Move to \(ws.label)")) {
-                    gtk_button_set_has_frame(BUTTON(btn), 0)
-                    gtk_widget_set_halign(W(btn), GTK_ALIGN_FILL)
-                    contextMoveTargets[btn] = ws.id
-                    connect(btn, "clicked", unsafeBitCast(onCtxMove as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self), RAW(btn))
-                    gtk_box_append(cast(box), W(btn))
-                }
-        }
-        addContextButton(box, targets.count > 1 ? "Close \(targets.count) Sessions" : "Close Session",
-                         unsafeBitCast(onCtxClose as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
-        if sessions.contains(where: { AttachedOrigin($0) != nil }) {
-            appendSidebarAction(to: box, title: "Terminate on Origin") { [weak self] in
-                guard let self else { return }
-                dismissContextMenu()
-                _ = sendRemoteGUI(ControlRequest(cmd: .sessionTerminate, target: sid.uuidString,
-                    args: ControlArgs(targets: targets.map(\.uuidString), undoable: true)))
+            menu.section { section in
+                section.item("Rename", shortcut: resolvedChord(for: .renameSession)) { [weak self] in self?.contextRename() }
+                section.item("Copy Name") { [weak self] in self?.contextCopyName() }
+                section.item("Duplicate Session",
+                             shortcut: resolvedChord(for: .duplicateSession)) { [weak self] in self?.contextDuplicate() }
+                section.item("Reveal in Files") { [weak self] in self?.contextRevealDirectory() }
             }
         }
-        gtk_popover_set_child(POPOVER(popover), W(box))
+        menu.section { section in
+            section.item(sessions.allSatisfy(\.flagged) ? "Unflag\(suffix)" : "Flag\(suffix)",
+                         shortcut: targets.count == 1 ? resolvedChord(for: .toggleFlag) : nil) { [weak self] in self?.contextFlag() }
+            appendAttentionItems(to: section, targets: targets, sessions: sessions, suffix: suffix)
+            appendTintMenu(to: section, sessionIDs: targets)
+        }
+        menu.section { section in
+            if targets.count == 1 {
+                section.item(store.workspace(forSession: sid)?.isRoot == true ? "Focus Top-Level Sessions" : "Focus Workspace") { [weak self] in self?.contextFocusWorkspace() }
+            }
+            let destinations = store.displayWorkspaces.filter { ws in
+                targets.contains(where: { store.workspace(forSession: $0)?.id != ws.id })
+                    || (targets.count == 1 && sessions.first?.parentID != nil)
+            }
+            section.submenu("Move to") { submenu in
+                for ws in destinations {
+                    submenu.item(ws.label) { [weak self] in self?.contextMoveToWorkspace(ws.id) }
+                }
+            }
+        }
+        menu.section { section in
+            section.item(targets.count > 1 ? "Close \(targets.count) Sessions" : "Close Session",
+                         shortcut: targets.count == 1 ? resolvedChord(for: .closeSession) : nil) { [weak self] in self?.contextCloseSession() }
+            if sessions.contains(where: { AttachedOrigin($0) != nil }) {
+                section.item("Terminate on Origin") { [weak self] in
+                    guard let self else { return }
+                    dismissContextMenu()
+                    _ = sendRemoteGUI(ControlRequest(cmd: .sessionTerminate, target: sid.uuidString,
+                        args: ControlArgs(targets: targets.map(\.uuidString), undoable: true)))
+                }
+            }
+        }
+        presentContextMenu(menu, on: row, x: x, y: y, keepingCapture: heldSearchEntry)
+    }
+
+    /// The one way a context menu reaches the screen: pointed at the click, below-right of it like
+    /// a desktop menu, and registered in the shared slot so dismissal and deferred rebuilds see it.
+    func presentContextMenu(_ menu: LinuxMenu, on parent: OpaquePointer, x: Double, y: Double,
+                            keepingCapture heldSearchEntry: Bool) {
+        let popover = menu.makePopover()
+        attachControllerContext(to: popover, windowID: windowID)
+        contextMenuPopover = popover
+        connectContextMenuClosed(popover)
+        gtk_widget_set_parent(W(popover), W(parent))
+        var rect = GdkRectangle(x: Int32(x), y: Int32(y), width: 1, height: 1)
+        gtk_popover_set_pointing_to(POPOVER(popover), &rect)
+        gtk_popover_set_position(POPOVER(popover), GTK_POS_BOTTOM)
+        gtk_widget_set_halign(W(popover), GTK_ALIGN_START)
         popupPopover(popover, keepingCapture: heldSearchEntry)
+    }
+
+    private func appendAttentionItems(to section: LinuxMenu, targets: [UUID], sessions: [Session], suffix: String) {
+        if targets.contains(where: { store.session(withID: $0)?.agentIndicator.status == .idle }) {
+            section.item("Mark for Attention") { [weak self] in
+                guard let self else { return }
+                dismissContextMenu()
+                store.markForAttention(targets)
+                syncSidebar()
+            }
+        }
+        if sessions.contains(where: { $0.agentIndicator.status != .idle }) {
+            section.item("Clear Status\(suffix)",
+                         shortcut: targets.count == 1 ? resolvedChord(for: .clearStatus) : nil) { [weak self] in self?.contextClearStatus() }
+        }
     }
 
     /// Every popover assigned to the shared `contextMenuPopover` slot must connect this, or GTK's own
@@ -107,17 +127,10 @@ extension AppController {
             (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
     }
 
-    private func addContextButton(_ box: OpaquePointer?, _ label: String, _ handler: GCallback?) {
-        guard let button = op(gtk_button_new_with_label(label)) else { return }
-        gtk_button_set_has_frame(BUTTON(button), 0)
-        gtk_widget_set_halign(W(button), GTK_ALIGN_FILL)
-        connect(button, "clicked", handler)
-        gtk_box_append(cast(box), W(button))
-    }
-
     /// Whether a sidebar context menu is on screen right now. Visibility, not the bare handle: a missed
     /// `"closed"` emission may then let a deferred rebuild run, but can never make it defer forever.
     var contextMenuIsOpen: Bool {
+        if closingContextMenuPopover != nil { return true }
         guard let popover = contextMenuPopover else { return false }
         return gtk_widget_get_visible(W(popover)) != 0
     }
@@ -125,6 +138,7 @@ extension AppController {
     /// Programmatic dismissal: an item was activated, a new menu is opening, or the window is closing.
     /// Escape and click-away arrive at `contextMenuDidClose` instead.
     func dismissContextMenu(refocus: Bool = true) {
+        finishClosingContextMenu()
         guard let popover = contextMenuPopover else { return }
         clearContextMenuState()
         detachPopover(popover, popdown: true, refocus: refocus)
@@ -134,6 +148,25 @@ extension AppController {
     func contextMenuDidClose(_ popover: OpaquePointer?) {
         guard let popover, popover == contextMenuPopover else { return }
         clearContextMenuState()
+        // A menu row pops the menu down BEFORE it activates its action, which it resolves through the
+        // popover's widget ancestry; unparenting here would orphan the row mid-click and drop the action.
+        // Until the idle detaches it, `contextMenuIsOpen` holds rebuilds off and a dismissal detaches it now.
+        finishClosingContextMenu()
+        closingContextMenuPopover = popover
+        _ = g_object_ref(RAW(popover))
+        let address = Int(bitPattern: popover)
+        runOnMain { MainActor.assumeIsolated {
+            guard let popover = OpaquePointer(bitPattern: address) else { return }
+            defer { g_object_unref(RAW(popover)) }
+            guard gWindows[self.windowID] === self, self.closingContextMenuPopover == popover else { return }
+            self.finishClosingContextMenu()
+        } }
+    }
+
+    /// Detach a GTK-closed menu whose deferred detach has not run yet.
+    private func finishClosingContextMenu() {
+        guard let popover = closingContextMenuPopover else { return }
+        closingContextMenuPopover = nil
         detachPopover(popover, popdown: false)
     }
 
@@ -141,7 +174,6 @@ extension AppController {
     /// synchronously early-returns instead of unparenting twice.
     private func clearContextMenuState() {
         contextMenuPopover = nil
-        contextMoveTargets.removeAll()
     }
 
     func contextFocusWorkspace() {
@@ -151,8 +183,8 @@ extension AppController {
         syncSidebar()
     }
 
-    func contextMoveToWorkspace(_ data: gpointer?) {
-        guard let data, let ws = contextMoveTargets[OpaquePointer(data)], let id = contextMenuSession else { return }
+    func contextMoveToWorkspace(_ ws: UUID) {
+        guard let id = contextMenuSession else { return }
         let targets = store.sidebarSelectionTargets(forContextSession: id)
         dismissContextMenu()
         moveSessionsRespectingHost(targets, toWorkspace: ws)
@@ -200,42 +232,41 @@ extension AppController {
         let heldSearchEntry = searchEntryCaptureSurvives(contextMenuPopover)
         dismissContextMenu(refocus: false)
         contextMenuWorkspace = wsID
-        guard let popover = op(gtk_popover_new()) else { return }
-        attachControllerContext(to: popover, windowID: windowID)
-        contextMenuPopover = popover
-        connectContextMenuClosed(popover)
-        gtk_widget_set_parent(W(popover), W(parent))
-        var rect = GdkRectangle(x: Int32(x), y: Int32(y), width: 1, height: 1)
-        gtk_popover_set_pointing_to(POPOVER(popover), &rect)
-        gtk_popover_set_position(POPOVER(popover), GTK_POS_RIGHT)
-        let box = op(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0))
-        addContextButton(box, store.isSoleFocus(wsID) ? "Unfocus" : "Focus",
-                         unsafeBitCast(onCtxWorkspaceFocus as @convention(c)
-                            (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
-        addContextButton(box, store.focusedWorkspaceIDs.contains(wsID) ? "Remove from Focus" : "Add to Focus",
-                         unsafeBitCast(onCtxWorkspaceFocusMembership as @convention(c)
-                            (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
         let expanded = isWorkspaceEffectivelyExpanded(wsID)
-        appendSidebarAction(to: box, title: expanded ? "Collapse Workspace" : "Expand Workspace") { [weak self] in
-            self?.dismissContextMenu()
-            _ = self?.setWorkspaceExpansion(wsID.uuidString, window: nil, expanded: !expanded)
-        }
-        appendTintMenu(to: box, workspaceID: wsID)
         let allFlagged = store.workspaces.first { $0.id == wsID }?.sessions.allSatisfy(\.flagged) == true
-        appendSidebarAction(to: box, title: allFlagged ? "Unflag All Sessions" : "Flag All Sessions") { [weak self] in
-            guard let self else { return }
-            self.dismissContextMenu()
-            if self.sendRemoteGUI(ControlRequest(cmd: .workspaceFlag, target: wsID.uuidString,
-                                                 args: ControlArgs(mode: allFlagged ? "off" : "on"))) { return }
-            _ = self.setWorkspaceFlag(wsID.uuidString, window: nil, mode: allFlagged ? .off : .on)
+        let menu = LinuxMenu()
+        menu.section { section in
+            section.item(store.isSoleFocus(wsID) ? "Unfocus" : "Focus") { [weak self] in
+                self?.contextWorkspaceFocus()
+            }
+            section.item(store.focusedWorkspaceIDs.contains(wsID) ? "Remove from Focus" : "Add to Focus") { [weak self] in self?.contextWorkspaceFocusMembership() }
+            section.item(expanded ? "Collapse Workspace" : "Expand Workspace") { [weak self] in
+                self?.dismissContextMenu()
+                _ = self?.setWorkspaceExpansion(wsID.uuidString, window: nil, expanded: !expanded)
+            }
         }
-        addContextButton(box, "Rename", unsafeBitCast(onCtxWorkspaceRename as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
-        addContextButton(box, "Copy Name", unsafeBitCast(onCtxWorkspaceCopyName as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
+        menu.section { section in
+            section.item(allFlagged ? "Unflag All Sessions" : "Flag All Sessions") { [weak self] in
+                guard let self else { return }
+                self.dismissContextMenu()
+                if self.sendRemoteGUI(ControlRequest(cmd: .workspaceFlag, target: wsID.uuidString,
+                                                     args: ControlArgs(mode: allFlagged ? "off" : "on"))) { return }
+                _ = self.setWorkspaceFlag(wsID.uuidString, window: nil, mode: allFlagged ? .off : .on)
+            }
+            appendTintMenu(to: section, workspaceID: wsID)
+        }
+        menu.section { section in
+            section.item("Rename", shortcut: resolvedChord(for: .renameWorkspace)) { [weak self] in
+                self?.contextWorkspaceRename()
+            }
+            section.item("Copy Name") { [weak self] in self?.contextWorkspaceCopyName() }
+        }
         if store.canRemoveWorkspace {
-            addContextButton(box, "Delete Workspace", unsafeBitCast(onCtxWorkspaceDelete as @convention(c) (OpaquePointer?, gpointer?) -> Void, to: GCallback.self))
+            menu.section { section in
+                section.item("Delete Workspace") { [weak self] in self?.contextWorkspaceDelete() }
+            }
         }
-        gtk_popover_set_child(POPOVER(popover), W(box))
-        popupPopover(popover, keepingCapture: heldSearchEntry)
+        presentContextMenu(menu, on: parent, x: x, y: y, keepingCapture: heldSearchEntry)
     }
 
     func contextWorkspaceRename() {

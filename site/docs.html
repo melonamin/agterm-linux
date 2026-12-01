@@ -1337,7 +1337,7 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 <p><strong>Settings (⌘,)</strong> has six tabs. Most changes apply at once; a change of restore mode applies at the next launch.</p>
 <h3 id="settings-general">General</h3>
 <ul>
-<li>Mouse scroll speed and right-click to paste.</li>
+<li>Mouse scroll speed and right-click to paste. On Linux, with right-click to paste off, a right-click opens a terminal menu (copy, paste, find, split, zoom and scratch) unless the program in the pane is using the mouse.</li>
 <li><strong>Open links in</strong>: the browser, or a session overlay at full size, 95%, 75% or 50%, for a ⌘-clicked web link (see <a href="#links">links</a>).</li>
 <li>Whether clicking a workspace row folds and unfolds it (on by default). The disclosure triangle, the row's icon and the row's right-click Collapse/Expand Workspace always do.</li>
 <li><strong>Flagged view layout</strong> for every window: a flat list with or without each row's workspace name, or a workspace tree. The tree shares each workspace's fold state with the ordinary tree.</li>
@@ -1359,6 +1359,7 @@ The Appearance tab.
 <li><strong>Toolbar</strong>: Normal (with the working directory), Compact, or Hidden for a full-bleed terminal with no title bar or traffic lights. In Hidden mode an invisible strip along the window's top edge still drags the window. A double-click there follows Desktop &amp; Dock ▸ Double-click a window's title bar to: Zoom or Fill zooms, Minimize minimizes, Do Nothing does nothing (Zoom by default). The keyboard and the Window menu still close, minimize and zoom the window.</li>
 <li>Window background opacity and blur. Blur needs opacity below 100%.</li>
 <li>Sidebar tint, sidebar font size, and sidebar density (Default, or Compact for shorter rows and a smaller indent).</li>
+<li>On Linux, <strong>Corners</strong>: Rounded (default), Square, or Match Hyprland, which follows Hyprland's <code>decoration:rounding</code> for panes, menus and palettes and is read again on every config reload.</li>
 <li>Palette and switcher font size.</li>
 <li><strong>Inactive pane and backdrop mute</strong>: how much the terminal behind a floating panel dims, which covers the inactive half of a split and the session around a floating overlay or the quick terminal.</li>
 </ul>

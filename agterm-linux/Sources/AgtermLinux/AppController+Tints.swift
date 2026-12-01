@@ -25,12 +25,8 @@ extension AppController {
         }
     }
 
-    func appendTintMenu(to box: OpaquePointer?, sessionIDs: [UUID]? = nil, workspaceID: UUID? = nil) {
-        let button = op(gtk_menu_button_new())!
-        gtk_menu_button_set_label(button, "Tint")
-        gtk_menu_button_set_has_frame(button, 0)
-        let popover = op(gtk_popover_new())!
-        let options = op(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0))!
+    /// A swatch row for the named colors, then a Tint submenu for where the tint shows and Clear Tint.
+    func appendTintMenu(to menu: LinuxMenu, sessionIDs: [UUID]? = nil, workspaceID: UUID? = nil) {
         func recolor(_ color: TintColor?) {
             if let workspaceID {
                 let current = store.workspaces.first { $0.id == workspaceID }?.tint
@@ -42,68 +38,82 @@ extension AppController {
             } else { for id in sessionIDs ?? [] { setTintFromGUI(nil, id: id) } }
             syncSidebar()
         }
-        for color in TintColor.allCases {
-            appendSidebarAction(to: options, title: color.rawValue.capitalized) { recolor(color) }
-        }
-        appendSidebarAction(to: options, title: "Clear Tint") { recolor(nil) }
         let tints = workspaceID.map { id in [store.workspaces.first { $0.id == id }?.tint] }
             ?? (sessionIDs ?? []).map { store.session(withID: $0)?.tint }
-        if let custom = tints.compactMap({ $0?.color }).first, case .hex(let color) = custom {
-            appendSidebarAction(to: options, title: "✓ Custom \(color)", enabled: false) {}
-        }
-        for (title, parts) in [("Show on Icon", Set([TintPart.icon])), ("Show on Name", Set([TintPart.name])),
-                               ("Show on Icon and Name", Set(TintPart.allCases))] {
-            let enabled = !tints.isEmpty && tints.allSatisfy { $0 != nil }
-            appendSidebarAction(to: options, title: title, enabled: enabled) {
-                LinuxTintPlacement.parts = parts
-                if let workspaceID {
-                    let current = self.store.workspaces.first { $0.id == workspaceID }?.tint
-                    self.setTintFromGUI(SidebarTint.place(current, on: parts), id: workspaceID, workspace: true)
-                } else {
-                    for id in sessionIDs ?? [] { self.setTintFromGUI(SidebarTint.place(self.store.session(withID: id)?.tint, on: parts), id: id) }
+        let current: TintColor? = tints.count == 1 ? tints[0].flatMap {
+            if case .named(let color) = $0.color { return color }
+            return nil
+        } : nil
+        // The swatches sit in the menu itself: GTK attaches custom rows only to the top-level popover.
+        menu.custom(makeTintSwatches(current: current) { [weak self] color in
+            self?.dismissContextMenu()
+            recolor(color)
+        })
+        menu.submenu("Tint") { submenu in
+            submenu.section { section in
+                if let custom = tints.compactMap({ $0?.color }).first, case .hex(let color) = custom {
+                    section.item("Custom \(color)", enabled: false) {}
                 }
-                self.syncSidebar()
-            }
-        }
-        gtk_popover_set_child(cast(popover), W(options))
-        gtk_menu_button_set_popover(button, cast(popover))
-        gtk_box_append(cast(box), W(button))
-    }
-
-    func appendSidebarAction(to box: OpaquePointer?, title: String, enabled: Bool = true,
-                             action: @escaping @MainActor () -> Void) {
-        guard let button = op(gtk_button_new_with_label(title)) else { return }
-        gtk_button_set_has_frame(cast(button), 0)
-        gtk_widget_set_sensitive(W(button), enabled ? 1 : 0)
-        connectAction(button, action)
-        gtk_box_append(cast(box), W(button))
-    }
-
-    func appendSessionParityMenu(to box: OpaquePointer?, targets: [UUID]) {
-        if targets.count == 1, let id = targets.first {
-            appendCompanionPlacementMenu(to: box, session: id)
-            appendSidebarAction(to: box, title: "New Companion") { [weak self] in
-                guard let self else { return }
-                self.dismissContextMenu()
-                self.newCompanionFromGUI(target: id)
-            }
-            if store.session(withID: id)?.content == .terminal {
-                appendSidebarAction(to: box, title: "Duplicate as Companion") { [weak self] in
-                    guard let self else { return }
-                    self.dismissContextMenu()
-                    self.newCompanionFromGUI(duplicate: true, target: id)
+                let placed = tints.compactMap { $0?.parts }
+                let enabled = !tints.isEmpty && tints.allSatisfy { $0 != nil }
+                for (title, parts) in [("Show on Icon", Set([TintPart.icon])), ("Show on Name", Set([TintPart.name])),
+                                       ("Show on Icon and Name", Set(TintPart.allCases))] {
+                    section.toggle(title, checked: enabled && placed.allSatisfy { Set($0) == parts }, enabled: enabled) { [weak self] in
+                        guard let self else { return }
+                        LinuxTintPlacement.parts = parts
+                        if let workspaceID {
+                            let current = self.store.workspaces.first { $0.id == workspaceID }?.tint
+                            self.setTintFromGUI(SidebarTint.place(current, on: parts), id: workspaceID, workspace: true)
+                        } else {
+                            for id in sessionIDs ?? [] { self.setTintFromGUI(SidebarTint.place(self.store.session(withID: id)?.tint, on: parts), id: id) }
+                        }
+                        self.syncSidebar()
+                    }
                 }
             }
+            submenu.section { $0.item("Clear Tint") { recolor(nil) } }
         }
-        if targets.contains(where: { store.session(withID: $0)?.agentIndicator.status == .idle }) {
-            appendSidebarAction(to: box, title: "Mark for Attention") { [weak self] in
+    }
+
+    /// Round color buttons in one row, named for assistive technology and tooltips by their color.
+    private func makeTintSwatches(current: TintColor?, pick: @escaping @MainActor (TintColor) -> Void) -> OpaquePointer {
+        let grid = OpaquePointer(gtk_grid_new())!
+        gtk_grid_set_column_spacing(cast(grid), 4)
+        gtk_grid_set_row_spacing(cast(grid), 4)
+        gtk_widget_set_halign(W(grid), GTK_ALIGN_CENTER)
+        for margin in [gtk_widget_set_margin_top, gtk_widget_set_margin_bottom] { margin(W(grid), 4) }
+        for (index, color) in TintColor.allCases.enumerated() {
+            let button = OpaquePointer(gtk_button_new())!
+            let name = color.rawValue.capitalized
+            gtk_widget_set_tooltip_text(W(button), name)
+            setAccessibleLabel(button, name)
+            gtk_widget_add_css_class(W(button), "agterm-tint-swatch")
+            gtk_widget_add_css_class(W(button), "agterm-tint-fill-\(color.rawValue)")
+            if color == current { gtk_widget_add_css_class(W(button), "agterm-tint-current") }
+            gtk_widget_set_focus_on_click(W(button), 0)
+            connectAction(button) { pick(color) }
+            gtk_grid_attach(cast(grid), W(button), Int32(index), 0, 1, 1)
+        }
+        return grid
+    }
+
+    /// New Companion, Duplicate as Companion and the companion placement row, for a single session.
+    func appendCompanionItems(to section: LinuxMenu, targets: [UUID]) {
+        guard targets.count == 1, let id = targets.first else { return }
+        section.item("New Companion", shortcut: resolvedChord(for: .newCompanion)) { [weak self] in
+            guard let self else { return }
+            self.dismissContextMenu()
+            self.newCompanionFromGUI(target: id)
+        }
+        if store.session(withID: id)?.content == .terminal {
+            section.item("Duplicate as Companion",
+                         shortcut: resolvedChord(for: .duplicateCompanion)) { [weak self] in
                 guard let self else { return }
                 self.dismissContextMenu()
-                self.store.markForAttention(targets)
-                self.syncSidebar()
+                self.newCompanionFromGUI(duplicate: true, target: id)
             }
         }
-        appendTintMenu(to: box, sessionIDs: targets)
+        appendCompanionPlacementItem(to: section, session: id)
     }
 
     func showSessionTintPalette() {
@@ -131,9 +141,10 @@ func installLinuxTintCSS() {
                   "teal": "#219080", "pink": "#d56199", "brown": "brown_3", "indigo": "#6364c9", "mint": "#69c9a1"]
     let css = colors.map { key, value in
         let color = value.hasPrefix("#") ? value : "@" + value
-        return ".agterm-tint-\(key) { color: \(color); }"
+        return ".agterm-tint-\(key) { color: \(color); }\n.agterm-tint-swatch.agterm-tint-fill-\(key) { background: \(color); }"
     }.joined(separator: "\n")
-    gtk_css_provider_load_from_string(cast(provider), css)
+    let current = ".agterm-tint-swatch.agterm-tint-current { box-shadow: 0 0 0 2px @popover_bg_color, 0 0 0 4px @window_fg_color; }"
+    gtk_css_provider_load_from_string(cast(provider), css + "\n" + current)
     gtk_style_context_add_provider_for_display(display, provider, 652)
     g_object_unref(RAW(provider))
 }

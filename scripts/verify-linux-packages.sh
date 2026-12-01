@@ -82,7 +82,7 @@ verify_payload() {
     markdown-it-14.1.0.LICENSE highlight-11.11.1.LICENSE; do
     test -s "$payload/share/agterm/markdown/$asset"
   done
-  for license in SWIFT-MARKDOWN-LICENSE.txt SWIFT-MARKDOWN-NOTICE.txt SWIFT-CMARK-COPYING.txt; do
+  for license in SWIFT-MARKDOWN-LICENSE.txt SWIFT-MARKDOWN-NOTICE.txt SWIFT-CMARK-COPYING.txt LUCIDE-LICENSE.txt; do
     test -s "$payload/share/agterm/licenses/$license"
   done
   [[ "$(<"$payload/share/agterm/VERSION")" == "$VERSION" ]]

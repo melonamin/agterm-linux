@@ -524,6 +524,15 @@ struct AppSettingsTests {
         #expect(legacy.effectiveFlaggedViewLayout == .flat)
     }
 
+    @Test func cornerStyleDefaultsToRoundedResolvesTolerantlyAndIsNotAGhosttyKey() throws {
+        #expect(AppSettings().effectiveCornerStyle == .rounded)
+        #expect(AppSettings(cornerStyle: "hyprland").effectiveCornerStyle == .hyprland)
+        #expect(AppSettings(cornerStyle: "bogus").effectiveCornerStyle == .rounded)
+        #expect(AppSettings(cornerStyle: "square").ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"cornerStyle":"square"}"#.utf8))
+        #expect(decoded.effectiveCornerStyle == .square)
+    }
+
     @Test func sidebarDensityDefaultsToStandardResolvesTolerantlyAndIsNotAGhosttyKey() throws {
         #expect(AppSettings().effectiveSidebarDensity == .standard)
         #expect(AppSettings(sidebarDensity: "compact").ghosttyConfigLines() == AppSettings().ghosttyConfigLines())

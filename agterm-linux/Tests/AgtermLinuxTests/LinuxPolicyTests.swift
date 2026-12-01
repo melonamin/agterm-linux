@@ -204,9 +204,9 @@ struct LinuxPolicyTests {
     @Test("sidebar CSS derives row height from the shared font-size clamp")
     func sidebarCSS() {
         let standard = LinuxSidebarPolicy.sidebarCSS(fontSize: 13)
-        #expect(standard.contains(".agterm-sidebar label { font-size: 13.0pt; }"))
+        #expect(standard.contains(".agterm-sidebar label { font-size: 11.0pt; }"))
         // The rename entry's text node is not a `label`; without its own rule it renders at the GTK default.
-        #expect(standard.contains(".agterm-sidebar entry.agterm-rename > text { font-size: 13.0pt; }"))
+        #expect(standard.contains(".agterm-sidebar entry.agterm-rename > text { font-size: 11.0pt; }"))
         // The full selector, closing brace included, pins the exact libadwaita rule being lowered.
         #expect(standard.contains(".agterm-sidebar .navigation-sidebar > row { min-height: 28px; }"))
         // Only the row rule may be emitted: Adwaita's inner-box rule is AdwSidebar-scoped and never
@@ -216,16 +216,16 @@ struct LinuxPolicyTests {
         #expect(LinuxSidebarPolicy.sidebarCSS(fontSize: nil) == standard)
 
         let dense = LinuxSidebarPolicy.sidebarCSS(fontSize: 9)
-        #expect(dense.contains("font-size: 9.0pt;"))
+        #expect(dense.contains("font-size: 7.6pt;"))
         #expect(dense.contains("> row { min-height: 24px; }"))
 
         let large = LinuxSidebarPolicy.sidebarCSS(fontSize: 20)
-        #expect(large.contains("font-size: 20.0pt;"))
+        #expect(large.contains("font-size: 16.9pt;"))
         #expect(large.contains("> row { min-height: 35px; }"))
 
-        // A hand-edited fractional size keeps its exact point value while the row height rounds.
+        // A hand-edited fractional size scales to a tenth of a point while the row height rounds.
         let fractional = LinuxSidebarPolicy.sidebarCSS(fontSize: 13.6)
-        #expect(fractional.contains("font-size: 13.6pt;"))
+        #expect(fractional.contains("font-size: 11.5pt;"))
         #expect(fractional.contains("> row { min-height: 29px; }"))
 
         // Out-of-range values clamp to the shared bounds rather than emitting a degenerate row.
@@ -803,6 +803,7 @@ struct SidebarHoverCSSTests {
     @Test("the installed app CSS keeps the rename entry in the label's box")
     func appCSSInstallsRenameRule() {
         #expect(appCSS.contains(LinuxSidebarPolicy.sidebarRenameCSS))
+        #expect(appCSS.contains(LinuxPaneCard.css))
         let rule = LinuxSidebarPolicy.sidebarRenameCSS
         #expect(rule.hasPrefix(".agterm-sidebar entry.agterm-rename {"))
         for property in ["min-height: 0;", "padding: 0;", "border: none;", "background: none;", "outline-offset: 1px;"] {

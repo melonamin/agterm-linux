@@ -39,6 +39,7 @@ final class GhosttySurface: PaneRoleMutableSurface {
     /// The owning session's id (so the host can route close/title back to the model).
     let sessionID: UUID
     weak var controller: AppController?
+    var rightPressOpenedMenu = false   // its release belongs to the terminal menu, not the program
     var linkBrowserOverride = false
     var releasingLinkClick = false
     var pasteCopying = false
@@ -576,7 +577,7 @@ final class GhosttySurface: PaneRoleMutableSurface {
     }
 
     func mouseButton(_ gesture: OpaquePointer?, pressed: Bool, x: Double, y: Double) {
-        guard let surface else { return }
+        guard let surface, !terminalMenuTakesButton(gesture, pressed: pressed, x: x, y: y) else { return }
         let point = GhosttySurfaceGeometry.pointerPosition(gtkX: x, gtkY: y)
         let mods = currentMods(gesture)
         if pressed { rememberLinkModifiers(mods) }
