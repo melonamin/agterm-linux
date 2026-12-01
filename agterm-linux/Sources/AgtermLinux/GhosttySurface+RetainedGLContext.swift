@@ -36,7 +36,7 @@ extension GhosttySurface: LinuxEngineSurfaceOwner {
         guard let owner = retainedGLOwner else { preconditionFailure("a live surface always has a retained GL owner") }
         let result = LinuxRetainedGLTeardown.run(owner: owner, steps: retainedGLSteps(owner: owner, engine: engine))
         retainedGLOwner = nil
-        if !result.free.calledFree { quarantine(owner: owner) }
+        if !result.free.calledFree { quarantine(owner: owner, retired: result.free == .busy) }
         if result.free == .busy {
             let key = LinuxSurfaceQuarantine<GhosttySurfaceQuarantineRecord>.key(Unmanaged.passUnretained(self).toOpaque())
             LinuxSurfaceRetirement.shared.retire(self, engine: engine, owner: owner, key: key)
@@ -66,9 +66,10 @@ extension GhosttySurface: LinuxEngineSurfaceOwner {
             log: logRetainedGL)
     }
 
-    private func quarantine(owner: OpaquePointer) {
+    private func quarantine(owner: OpaquePointer, retired: Bool) {
         let key = LinuxSurfaceQuarantine<GhosttySurfaceQuarantineRecord>.key(Unmanaged.passUnretained(self).toOpaque())
-        gSurfaceQuarantine.transfer(key: key, storage: &configurationStorage, configs: &ownedConfigs) { storage, configs in
+        gSurfaceQuarantine.transfer(key: key, storage: &configurationStorage, configs: &ownedConfigs,
+                                    retired: retired) { storage, configs in
             GhosttySurfaceQuarantineRecord(wrapper: self, storage: storage, configs: configs, owner: owner)
         }
         onExit = nil
@@ -86,7 +87,9 @@ func surfaceWidgetDestroyed(_ data: UnsafeMutableRawPointer) {
     let reference = Unmanaged<GhosttySurface>.fromOpaque(data)
     LinuxSurfaceWidgetLifecycle.destroyed(reference.takeUnretainedValue()) {
         let key = LinuxSurfaceQuarantine<GhosttySurfaceQuarantineRecord>.key(data)
-        if gSurfaceQuarantine.contains(key) { logRetainedGL("\(LinuxRetainedGLTeardown.logPrefix) quarantined widget destroyed") }
+        if gSurfaceQuarantine.contains(key), !gSurfaceQuarantine.isRetired(key) {
+            logRetainedGL("\(LinuxRetainedGLTeardown.logPrefix) quarantined widget destroyed")
+        }
         reference.release()
     }
 }

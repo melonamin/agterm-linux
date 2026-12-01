@@ -119,6 +119,16 @@ class Harness(Case):
     def test_a_torn_record(self):
         self.assert_diag([*clean_log()[:-1], "GL_DEL", "END"], "LOG_MALFORMED")
 
+    def test_a_declined_try_free_then_the_retry_passes(self):
+        surface, gdk = "0xd0", "0xe1"
+        declined = [host("get_current", GTK, ret="0xf"), host("ref", GTK, arg="0xf"),
+                    host("make_current", OWNER, arg=gdk), host("get_current", OWNER, ret=gdk),
+                    rec(f"FREE_BEGIN surface={surface}", OWNER), rec(f"FREE_DECLINED surface={surface}", OWNER),
+                    host("make_current", GTK, arg="0xf"), host("get_current", GTK, ret="0xf"), host("unref", GTK, arg="0xf")]
+        name = PATHS[0]
+        block = [*new(surface, OWNER, gdk), f"MARK {name} begin", *declined, *free(surface, gdk, OWNER), f"MARK {name} end"]
+        self.assert_clean(clean_log({name: block}))
+
     def test_missing_path(self):
         self.assert_diag(clean_log({"hud": ["MARK hud begin", "MARK hud end"]}), "PATH_NOT_EXERCISED")
 

@@ -520,14 +520,7 @@ final class AppController {
             respawnPrimaryAdapters(id, prior: prior)
             return
         }
-        // A split hidden since a Live relaunch has a daemon but no surface; rebuilding the session's widgets gives the
-        // promoted identity a primary that attaches to that daemon.
-        if exit == .promoted, survivor == nil, store.session(withID: id) != nil {
-            removeSession(id)
-            reconcile()
-            resumeTerminalZoomAfterPrimaryPanePromotion(zoomTarget)
-            return
-        }
+        if exit == .promoted, survivor == nil, store.session(withID: id) != nil { return rebuildPromotedHiddenSplit(id, zoomTarget: zoomTarget) }
         guard store.session(withID: id) != nil, let survivor, let survivorHost,
               let paned = sessionPanes[id] else {
             reconcile()   // no split → the store closed the session; reconcile drops its widgets

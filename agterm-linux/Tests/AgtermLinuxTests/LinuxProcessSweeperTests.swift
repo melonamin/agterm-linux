@@ -22,9 +22,8 @@ struct LinuxProcessSweeperTests {
                      ProcessRecord(pid: 88, started: 3, group: 88)]
         let signals = Signals()
         let sweeper = LinuxProcessSweeper(table: { table }, signal: { signals.append($0, $1) })
-        let client = LinuxZmxClient(executablePath: "/zmx", socketDirectory: "/test", sweeper: sweeper) { request in
-            request.arguments == ["list"] ? "name=\(name)\tpid=42\tclients=1\n" : "killed session \(name)\n"
-        }
+        let client = LinuxZmxClient(executablePath: "/zmx", socketDirectory: "/test", sweeper: sweeper,
+                                    runner: { _ in "killed session \(name)\n" }, leaderScan: { _ in [name: 42] })
         #expect(client.killConfirmed(name: name) == .killed)
         #expect(signals.values == [[SIGHUP, 77]])
     }
@@ -35,9 +34,9 @@ struct LinuxProcessSweeperTests {
         let job = ProcessRecord(pid: 77, started: 2, group: 77)
         let signals = Signals()
         let sweeper = LinuxProcessSweeper(table: { [shell, job] }, signal: { signals.append($0, $1) })
-        let client = LinuxZmxClient(executablePath: "/zmx", socketDirectory: "/test", sweeper: sweeper) { request in
-            request.arguments == ["list"] ? "name=agterm-00000000000000000000000000000000\tpid=42\tclients=1\n" : "cleaned up stale session agterm-00000000000000000000000000000000\n"
-        }
+        let client = LinuxZmxClient(executablePath: "/zmx", socketDirectory: "/test", sweeper: sweeper,
+                                    runner: { _ in "cleaned up stale session agterm-00000000000000000000000000000000\n" },
+                                    leaderScan: { _ in ["agterm-00000000000000000000000000000000": 42] })
         #expect(client.killConfirmed(name: "agterm-00000000000000000000000000000000") == .staleSocket)
         let recycled = LinuxProcessSweeper(table: { [ProcessRecord(pid: 77, started: 999, group: 77)] },
                                           signal: { signals.append($0, $1) })
