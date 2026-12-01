@@ -531,3 +531,94 @@ private extension IntegrationService {
         }
     }
 }
+
+extension IntegrationService {
+    /// Copilot CLI hooks: agterm's own file in the Copilot root's `hooks` directory, beside the shared scripts.
+    func copilotHooksStatus() -> IntegrationItemStatus {
+        let base = environment.copilotDirectory
+        let path = base.appendingPathComponent("hooks").appendingPathComponent(AgentHooksInstall.Copilot.fileName)
+        guard FileManager.default.fileExists(atPath: base.path) else {
+            return IntegrationItemStatus(kind: .copilotHooks, state: .unavailable, path: path.path,
+                                         detail: "No \(base.path) directory was detected.")
+        }
+        let configuration: IntegrationItemStatus
+        do {
+            let existing = try IntegrationFilesystem.read(path)
+            switch AgentHooksInstall.Copilot.mergeHooks(existing: existing, scriptDir: environment.hooksDirectory.path) {
+            case .unchanged:
+                configuration = IntegrationItemStatus(kind: .copilotHooks, state: .installed, path: path.path,
+                                                      detail: "Copilot CLI hooks are configured.")
+            case .merged:
+                configuration = IntegrationItemStatus(kind: .copilotHooks, state: existing == nil ? .notInstalled : .updateAvailable,
+                                                      path: path.path, detail: existing == nil
+                                                          ? "Copilot CLI hooks are not installed." : "Copilot CLI hooks can be updated.")
+            case .userOwned:
+                configuration = IntegrationItemStatus(kind: .copilotHooks, state: .conflict, path: path.path,
+                                                      detail: "The hooks file runs commands that are not agterm's.")
+            case .unparseable:
+                configuration = IntegrationItemStatus(kind: .copilotHooks, state: .conflict, path: path.path,
+                                                      detail: "The hooks file is invalid JSON.")
+            }
+        } catch {
+            return IntegrationItemStatus(kind: .copilotHooks, state: .conflict, path: path.path,
+                                         detail: "The hooks file could not be read.")
+        }
+        return agentHookStatus(configuration: configuration)
+    }
+
+    /// Antigravity CLI hooks: the `agterm-status` named hook in `~/.gemini/config/hooks.json`.
+    func agyHooksStatus() -> IntegrationItemStatus {
+        let base = URL(fileURLWithPath: AgentHooksInstall.Agy.configDirectory(home: environment.homeDirectory.path), isDirectory: true)
+        let path = base.appendingPathComponent("hooks.json")
+        guard FileManager.default.fileExists(atPath: base.path) else {
+            return IntegrationItemStatus(kind: .agyHooks, state: .unavailable, path: path.path,
+                                         detail: "No ~/.gemini/config directory was detected.")
+        }
+        let configuration: IntegrationItemStatus
+        do {
+            let existing = try IntegrationFilesystem.read(path)
+            switch AgentHooksInstall.Agy.mergeHooks(existing: existing, scriptDir: environment.hooksDirectory.path) {
+            case .unchanged:
+                configuration = IntegrationItemStatus(kind: .agyHooks, state: .installed, path: path.path,
+                                                      detail: "Antigravity CLI hooks are configured.")
+            case .merged:
+                let ours = existing?.contains(AgentHooksInstall.Agy.wrapperName) == true
+                configuration = IntegrationItemStatus(kind: .agyHooks, state: ours ? .updateAvailable : .notInstalled,
+                                                      path: path.path, detail: ours
+                                                          ? "Antigravity CLI hooks can be updated." : "Antigravity CLI hooks are not installed.")
+            case .userOwned:
+                configuration = IntegrationItemStatus(kind: .agyHooks, state: .conflict, path: path.path,
+                                                      detail: "hooks.json has its own \"agterm-status\" hook.")
+            case .unparseable:
+                configuration = IntegrationItemStatus(kind: .agyHooks, state: .conflict, path: path.path,
+                                                      detail: "hooks.json is invalid JSON.")
+            }
+        } catch {
+            return IntegrationItemStatus(kind: .agyHooks, state: .conflict, path: path.path,
+                                         detail: "hooks.json could not be read.")
+        }
+        return agentHookStatus(configuration: configuration)
+    }
+
+    /// An agent's configuration together with the shared scripts it runs.
+    private func agentHookStatus(configuration: IntegrationItemStatus) -> IntegrationItemStatus {
+        let assets = hookAssetsStatus()
+        let states = [configuration.state, assets.state]
+        let state: IntegrationState
+        if states.contains(.conflict) {
+            state = .conflict
+        } else if assets.state == .unavailable {
+            state = .unavailable
+        } else if states.allSatisfy({ $0 == .installed }) {
+            state = .installed
+        } else if states.allSatisfy({ $0 == .notInstalled }) {
+            state = .notInstalled
+        } else if states.allSatisfy({ [.installed, .updateAvailable].contains($0) }) {
+            state = .updateAvailable
+        } else {
+            state = .partial
+        }
+        return IntegrationItemStatus(kind: configuration.kind, state: state, path: configuration.path,
+                                     detail: "\(configuration.detail) \(assets.detail)")
+    }
+}

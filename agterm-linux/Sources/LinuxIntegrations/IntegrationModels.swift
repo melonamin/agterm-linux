@@ -6,6 +6,8 @@ public enum IntegrationKind: String, Codable, CaseIterable, Sendable {
     case codexHooks = "codex-hooks"
     case piHooks = "pi-hooks"
     case opencodePlugin = "opencode-plugin"
+    case copilotHooks = "copilot-hooks"
+    case agyHooks = "agy-hooks"
     case agentSkill = "agent-skill"
 
     public var title: String {
@@ -15,6 +17,8 @@ public enum IntegrationKind: String, Codable, CaseIterable, Sendable {
         case .codexHooks: return "Codex Hooks"
         case .piHooks: return "Pi Extension"
         case .opencodePlugin: return "OpenCode Plugin"
+        case .copilotHooks: return "GitHub Copilot CLI Hooks"
+        case .agyHooks: return "Antigravity CLI Hooks"
         case .agentSkill: return "Agent Skill"
         }
     }

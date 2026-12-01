@@ -97,9 +97,9 @@ public enum AgentHooksInstall {
     }
 
     /// Antigravity CLI (`agy`) hooks: one named hook in `~/.gemini/config/hooks.json`, whose events the adapter maps.
-    enum Agy {
+    public enum Agy {
         /// The adapter every generated command invokes.
-        static let wrapperName = "agterm-agy-status.sh"
+        public static let wrapperName = "agterm-agy-status.sh"
         /// The named hook this installer owns in `hooks.json`.
         static let hookName = "agterm-status"
         /// The cookbook recipe's adapter, whose block under the same name an install replaces in place.
@@ -108,7 +108,7 @@ public enum AgentHooksInstall {
         static let actions: Set<String> = ["invocation", "ask", "tool-done", "stop"]
 
         /// The outcome of merging the named hook into an existing `hooks.json`.
-        enum MergeOutcome: Equatable {
+        public enum MergeOutcome: Equatable, Sendable {
             case merged(contents: String)
             case unchanged
             /// The named hook carries a handler that is neither ours nor the cookbook's.
@@ -117,7 +117,7 @@ public enum AgentHooksInstall {
         }
 
         /// The config directory agy reads, fixed beneath the home.
-        static func configDirectory(home: String) -> String {
+        public static func configDirectory(home: String) -> String {
             home + "/.gemini/config"
         }
 
@@ -137,7 +137,7 @@ public enum AgentHooksInstall {
 
         /// merge the named hook into `existing` (nil or blank = no file yet), preserving every other named hook.
         /// An existing block is replaced only when every command it holds is our adapter's or the cookbook's.
-        static func mergeHooks(existing: String?, scriptDir: String) -> MergeOutcome {
+        public static func mergeHooks(existing: String?, scriptDir: String) -> MergeOutcome {
             guard var root = try? parsedObject(existing) else { return .unparseable }
             let block = hookBlock(scriptDir: scriptDir)
             if let current = root[hookName] {
@@ -192,18 +192,18 @@ public enum AgentHooksInstall {
     /// directory, whose events the adapter maps.
     public enum Copilot {
         /// The adapter every generated command invokes.
-        static let wrapperName = "agterm-copilot-status.sh"
+        public static let wrapperName = "agterm-copilot-status.sh"
         /// The hooks file this installer owns.
-        static let fileName = "agterm-status.json"
+        public static let fileName = "agterm-status.json"
         /// The cookbook recipe's hooks file, removed by an install while it is the recipe exactly as published.
-        static let cookbookFileName = "copilot-status-hooks.json"
+        public static let cookbookFileName = "copilot-status-hooks.json"
         /// The actions the adapter takes as its one argument.
         static let actions: Set<String> = ["work", "ask", "stop", "end"]
 
         private static let handlerKeys: Set<String> = ["type", "bash", "command", "timeoutSec", "matcher"]
 
         /// The outcome of writing the hooks file over an existing one.
-        enum MergeOutcome: Equatable {
+        public enum MergeOutcome: Equatable, Sendable {
             case merged(contents: String)
             case unchanged
             /// The file holds a hook that is not our adapter's.
@@ -212,7 +212,7 @@ public enum AgentHooksInstall {
         }
 
         /// The config directory Copilot reads when `COPILOT_HOME` names none.
-        static func configDirectory(home: String) -> String {
+        public static func configDirectory(home: String) -> String {
             home + "/.copilot"
         }
 
@@ -242,7 +242,7 @@ public enum AgentHooksInstall {
 
         /// mergeHooks returns the hooks file to write over `existing` (nil or blank = no file yet), rewriting a file only
         /// while every hook in it runs our adapter with one action.
-        static func mergeHooks(existing: String?, scriptDir: String) -> MergeOutcome {
+        public static func mergeHooks(existing: String?, scriptDir: String) -> MergeOutcome {
             let contents = serialize(hooksFile(scriptDir: scriptDir), escapingSlashes: false)
             guard let existing, !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return .merged(contents: contents)
@@ -256,14 +256,14 @@ public enum AgentHooksInstall {
 
         /// isCookbookFile is true when `text` is the cookbook recipe's hooks file as published, events, matcher and timeouts
         /// included, so a recipe the user adjusted is never moved aside.
-        static func isCookbookFile(_ text: String) -> Bool {
+        public static func isCookbookFile(_ text: String) -> Bool {
             guard let root = try? parsedObject(text) else { return false }
             return serialize(root) == serialize(cookbookRecipe)
         }
 
         /// callsAgtermWrapper is true when `text` runs agterm's generic status wrapper or this adapter anywhere, so a file
         /// holding it would post statuses beside the installed hooks.
-        static func callsAgtermWrapper(_ text: String) -> Bool {
+        public static func callsAgtermWrapper(_ text: String) -> Bool {
             text.contains(AgentHooksInstall.wrapperName) || text.contains(wrapperName)
         }
 

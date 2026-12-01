@@ -188,7 +188,7 @@ What it does:
 - **Remote sessions.** Attach a session from another host through key-based SSH, including its split and companions, with `agtermctl zmx attach --companions`. Status, notifications, HUD, and context follow the origin session.
 - **Three restore modes.** Restore fresh shells, rerun cleanly captured commands, or keep primary and split processes alive with zmx. Linux packages include the pinned zmx runtime.
 - **Agent skill.** An installable skill teaches Claude Code or Codex the control model and the `agtermctl` commands, so an agent running inside agterm can build its own layout, run overlays, manage windows, and show images inline without you explaining the API. On Linux, manage it from **Preferences ▸ Integrations**.
-- **Agent status.** A coding agent reports its state (active, blocked, or completed) onto its session's row, so you can see which of many running agents needs you. On Linux, inspect and install the Claude Code, Codex, Pi, OpenCode, and shell hooks from **Preferences ▸ Integrations**.
+- **Agent status.** A coding agent reports its state (active, blocked, or completed) onto its session's row, so you can see which of many running agents needs you. On Linux, inspect and install the Claude Code, Codex, Pi, OpenCode, GitHub Copilot CLI, Antigravity CLI, and shell hooks from **Preferences ▸ Integrations**.
 
 A lot of "does it have X?" questions have the same answer: bind X yourself. A `command` line in `keymap.conf` turns any shell line into a key chord, and an overlay gives an interactive program a real terminal over the session, so a file manager, a git UI, or a database browser is one line away. Bigger workflows become scripts, which is what the [cookbook](cookbook/) collects.
 
@@ -322,7 +322,7 @@ Each row shows its status and target, and every install, update, or repair prese
 - **Command Line Tool** reports a DEB/RPM-owned `/usr/bin/agtermctl` as package-managed and never replaces it.
   A relocatable tar or development build can create an agterm-owned launcher at `~/.local/bin/agtermctl`.
   Flatpak application paths are sandbox-local, so the app does not create a host launcher into one; install a native package or use the tar archive for a persistent CLI.
-- **Agent Status Hooks** safely installs Claude Code, Codex, Pi, OpenCode, and shell lifecycle hooks, preserves existing settings and file modes, and reports malformed or user-owned conflicts for manual resolution.
+- **Agent Status Hooks** safely installs Claude Code, Codex, Pi, OpenCode, GitHub Copilot CLI, Antigravity CLI, and shell lifecycle hooks, preserves existing settings and file modes, and reports malformed or user-owned conflicts for manual resolution.
   The Preferences action and `agtermctl integration install hooks` intentionally operate offline on host configuration.
   They do not use the control socket or add a `Command` case because requiring a running agterm instance would be less reliable and would put filesystem ownership in the wrong boundary.
   Pi must have created `~/.pi/agent` first; restart Pi or run `/reload` after installation so it loads the managed extension.

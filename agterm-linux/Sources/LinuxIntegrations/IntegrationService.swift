@@ -16,7 +16,7 @@ public struct IntegrationService: Sendable {
     public func status() -> IntegrationSnapshot {
         IntegrationSnapshot(items: [
             cliStatus(), claudeHooksStatus(), codexHooksStatus(), piHooksStatus(),
-            opencodePluginStatus(), skillStatus(),
+            opencodePluginStatus(), copilotHooksStatus(), agyHooksStatus(), skillStatus(),
         ])
     }
 

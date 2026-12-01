@@ -149,6 +149,8 @@ public extension IntegrationService {
         appendClaudePlan(steps: &steps, conflicts: &conflicts, operations: &operations)
         appendShellPlans(steps: &steps, conflicts: &conflicts, operations: &operations)
         appendCodexPlan(steps: &steps, warnings: &warnings, conflicts: &conflicts, operations: &operations)
+        appendCopilotPlan(steps: &steps, warnings: &warnings, conflicts: &conflicts, operations: &operations)
+        appendAgyPlan(steps: &steps, conflicts: &conflicts, operations: &operations)
         try appendPiPlan(source: source, steps: &steps, warnings: &warnings,
                          conflicts: &conflicts, operations: &operations)
         try appendOpenCodePlan(source: source, steps: &steps, warnings: &warnings,
@@ -405,6 +407,78 @@ private extension IntegrationService {
                 conflicts.append("\(path.path) already defines custom Codex hooks.")
             case .unparseable:
                 conflicts.append("\(path.path) is invalid TOML and will not be changed.")
+            }
+        } catch {
+            conflicts.append("\(path.path) could not be read and will not be changed.")
+        }
+    }
+
+    // Only an existing Copilot root is touched; the hooks file is agterm's alone, so it gets no backup. A cookbook
+    // recipe file would post every status twice; the planner cannot remove files, so it is reported for removal.
+    func appendCopilotPlan(steps: inout [IntegrationPlanStep], warnings: inout [String],
+                           conflicts: inout [String], operations: inout [IntegrationOperation]) {
+        let base = environment.copilotDirectory
+        guard FileManager.default.fileExists(atPath: base.path) else { return }
+        let hooks = base.appendingPathComponent("hooks", isDirectory: true)
+        let path = hooks.appendingPathComponent(AgentHooksInstall.Copilot.fileName)
+        do {
+            let existing = try IntegrationFilesystem.read(path)
+            switch AgentHooksInstall.Copilot.mergeHooks(existing: existing, scriptDir: environment.hooksDirectory.path) {
+            case .merged(let contents):
+                let target = IntegrationFilesystem.resolvedWriteTarget(path)
+                operations.append(.writeText(
+                    path: path.path, target: target.path, contents: contents, backup: false,
+                    expectedPath: IntegrationFilesystem.fingerprint(path),
+                    expectedTarget: IntegrationFilesystem.fingerprint(target), expectedBackup: nil
+                ))
+                steps.append(IntegrationPlanStep(action: existing == nil ? "Create" : "Update", path: path.path,
+                                                 detail: "Configure GitHub Copilot CLI lifecycle hooks."))
+            case .unchanged:
+                break
+            case .userOwned:
+                conflicts.append("\(path.path) runs commands that are not agterm's and will not be changed.")
+            case .unparseable:
+                conflicts.append("\(path.path) is invalid JSON and will not be changed.")
+            }
+        } catch {
+            conflicts.append("\(path.path) could not be read and will not be changed.")
+        }
+        let cookbook = hooks.appendingPathComponent(AgentHooksInstall.Copilot.cookbookFileName)
+        if let text = try? IntegrationFilesystem.read(cookbook), AgentHooksInstall.Copilot.callsAgtermWrapper(text) {
+            warnings.append("Remove \(cookbook.path): it posts every Copilot CLI status a second time.")
+        }
+    }
+
+    // Only an existing agy config directory is touched, and the named hook merges beside the user's own.
+    func appendAgyPlan(steps: inout [IntegrationPlanStep], conflicts: inout [String],
+                       operations: inout [IntegrationOperation]) {
+        let base = URL(fileURLWithPath: AgentHooksInstall.Agy.configDirectory(home: environment.homeDirectory.path), isDirectory: true)
+        guard FileManager.default.fileExists(atPath: base.path) else { return }
+        let path = base.appendingPathComponent("hooks.json")
+        do {
+            let existing = try IntegrationFilesystem.read(path)
+            switch AgentHooksInstall.Agy.mergeHooks(existing: existing, scriptDir: environment.hooksDirectory.path) {
+            case .merged(let contents):
+                let backup = existing?.isEmpty == false
+                let target = IntegrationFilesystem.resolvedWriteTarget(path)
+                operations.append(.writeText(
+                    path: path.path, target: target.path, contents: contents, backup: backup,
+                    expectedPath: IntegrationFilesystem.fingerprint(path),
+                    expectedTarget: IntegrationFilesystem.fingerprint(target),
+                    expectedBackup: backup ? backupFingerprint(for: target) : nil
+                ))
+                if backup {
+                    steps.append(IntegrationPlanStep(action: "Backup", path: AgentHooksInstall.backupPath(for: target.path),
+                                                     detail: "Save the existing Antigravity CLI hooks."))
+                }
+                steps.append(IntegrationPlanStep(action: backup ? "Merge" : "Create", path: path.path,
+                                                 detail: "Configure Antigravity CLI lifecycle hooks."))
+            case .unchanged:
+                break
+            case .userOwned:
+                conflicts.append("\(path.path) has its own \"agterm-status\" hook and will not be changed.")
+            case .unparseable:
+                conflicts.append("\(path.path) is invalid JSON and will not be changed.")
             }
         } catch {
             conflicts.append("\(path.path) could not be read and will not be changed.")
