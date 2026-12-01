@@ -329,6 +329,13 @@ extension AppController {
         for controller in gWindows.values { controller.applySidebarThemeColor() }
     }
 
+    func setCornerStyleAtIndex(_ index: Int) {
+        let styles = CornerStyle.allCases
+        guard styles.indices.contains(index) else { return }
+        persist(\.cornerStyle, styles[index] == .rounded ? nil : styles[index].rawValue)
+        for controller in gWindows.values { controller.applySidebarThemeColor() }
+    }
+
     func setSidebarFontSize(_ value: Double) {
         let size = AppSettings.clampSidebarFontSize(value)
         persist(\.sidebarFontSize, size == AppSettings.defaultSidebarFontSize ? nil : size)
@@ -451,6 +458,7 @@ extension AppController {
         settings.sidebarBackgroundShift = nil
         settings.sidebarFontSize = nil
         settings.sidebarDensity = nil
+        settings.cornerStyle = nil
         settings.interfaceFontSize = nil
         settings.inactivePaneMuteStrength = nil
         settings.quickTerminalSizePercent = nil

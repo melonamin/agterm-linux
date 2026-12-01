@@ -47,74 +47,96 @@ struct GhosttyConfigThemeTests {
         #expect(colors.foreground == "#ffffff")
     }
 
-    @Test("sidebar selection keeps a distinct supplied theme color")
-    func suppliedSelectionHighlight() {
-        #expect(
-            ThemeColorResolver.selectionHighlight(background: "#303030", preferred: "#5B5B5B")
-                == "#5B5B5B")
+    @Test("theme file lines read the palette blue as the accent")
+    func paletteAccent() {
+        let lines = ["palette = 4=#89b4fa", "palette = 1 = #f38ba8", "# palette = 4=#000000"]
+        #expect(ThemeColorResolver.colors(fromLines: lines).accent == "#89b4fa")
+        #expect(ThemeColorResolver.paletteEntry(1, in: lines) == "#f38ba8")
+        #expect(ThemeColorResolver.paletteEntry(2, in: lines) == nil)
     }
 
-    @Test("sidebar selection derives contrast when the resolved color is absent")
-    func derivedSelectionHighlight() {
-        #expect(ThemeColorResolver.selectionHighlight(background: "#303030", preferred: nil) == "#555555")
-        #expect(ThemeColorResolver.selectionHighlight(background: "#FFFCF0", preferred: nil) == "#DBD9CE")
-    }
-
-    @Test("window theme CSS emits the chrome palette and the row-scoped selection tint")
+    @Test("window theme CSS re-themes libadwaita through both named colors and CSS variables")
     func windowThemeCSS() {
-        // Five distinct sentinels, so a transposed parameter cannot emit the same string.
-        let expected = """
-        @define-color window_bg_color #111111;
-        @define-color window_fg_color #222222;
-        @define-color view_bg_color #111111;
-        @define-color view_fg_color #222222;
-        @define-color headerbar_bg_color #111111;
-        @define-color headerbar_backdrop_color #111111;
-        @define-color headerbar_fg_color #222222;
-        @define-color dialog_bg_color #111111;
-        @define-color dialog_fg_color #222222;
-        @define-color card_bg_color alpha(#222222, 0.08);
-        @define-color card_fg_color #222222;
-        @define-color card_shade_color alpha(#000000, 0.25);
-        @define-color popover_bg_color #111111;
-        @define-color popover_fg_color #222222;
-        @define-color popover_shade_color alpha(#000000, 0.25);
-        @define-color shade_color alpha(#000000, 0.25);
-        @define-color sidebar_bg_color #555555;
-        @define-color sidebar_fg_color #222222;
-        .agterm-sidebar { background-color: #555555; }
-        .agterm-sidebar list, .agterm-sidebar row { background-color: transparent; }
-        .agterm-sidebar row.agterm-selected {
-            background-color: #333333;
-            border-radius: 6px;
-        }
-        .agterm-sidebar label { color: #222222; }
-        /* exact row-content path: a row-parented popover must not inherit the selection foreground */
-        .agterm-sidebar row.agterm-selected > .agterm-session-row-body > .agterm-session-row-content > label,
-        .agterm-sidebar row.agterm-selected > .agterm-session-row-body > .agterm-session-row-content > image,
-        .agterm-sidebar row.agterm-selected > .agterm-session-row-body > .agterm-session-row-content > entry,
-        .agterm-sidebar row.agterm-selected > .agterm-session-row-body > .agterm-session-row-content > stack > button.agterm-companion-disclosure,
-        .agterm-sidebar row.agterm-selected > .agterm-session-row-body > .agterm-session-info { color: #444444; }
-        .agterm-sidebar button { color: #222222; }
-        .agterm-sidebar separator { background-color: alpha(#222222, 0.22); }
-        toolbarview.agterm-sidebar-column > .top-bar,
-        toolbarview.agterm-sidebar-column > .bottom-bar { background-color: #555555; color: #222222; }
-        paned.agterm-sidebar-split > separator {
-            min-width: 1px; padding: 0 4px; background-color: alpha(#222222, 0.18); background-clip: content-box; box-shadow: none;
-        }
-        paned.agterm-terminal-split > separator {
-            background-color: mix(#111111, #222222, 0.1); background-image: none; box-shadow: none;
-        }
-        .agterm-switcher-row.agterm-switcher-current { background-color: #333333; color: #444444; }
-        """
+        let palette = LinuxChromePalette(background: "#1E1E2E", foreground: "#CDD6F4", accent: "#89B4FA")
+        let css = ThemeColorResolver.windowThemeCSS(palette)
+        #expect(css.contains("@define-color window_bg_color \(palette.chrome);"))
+        #expect(css.contains("@define-color view_bg_color #1E1E2E;"))
+        #expect(css.contains("@define-color popover_bg_color \(palette.popover);"))
+        #expect(css.contains("--window-bg-color: \(palette.chrome);"))
+        #expect(css.contains("--accent-bg-color: \(palette.accent);"))
+        #expect(!ThemeColorResolver.windowThemeCSS(palette, cssVariables: false).contains(":root"))
+        #expect(css.contains(".agterm-sidebar row.agterm-selected {\n    background-color: \(palette.selected);"))
+        #expect(css.contains("border: 1px solid \(palette.border); border-radius: 10px;"))
+        #expect(ThemeColorResolver.windowThemeCSS(palette, paneEdge: "#123456")
+            .contains("border: 1px solid #123456; border-radius: 10px;"))
+        // Without a compositor GTK marks the window solid-csd and a shadow would paint as an opaque box.
+        #expect(css.contains(".solid-csd popover > contents { border-radius: 0; box-shadow: none; }"))
+    }
 
-        let css = ThemeColorResolver.windowThemeCSS(
-            background: "#111111", foreground: "#222222", selectionBackground: "#333333",
-            selectionForeground: "#444444", sidebarBackground: "#555555")
+    @Test("menu labels override the row-parented sidebar label color")
+    func menuLabelsOutrankSidebarLabels() {
+        let palette = LinuxChromePalette(background: "#1E1E2E", foreground: "#CDD6F4", accent: "#89B4FA")
+        let css = ThemeColorResolver.windowThemeCSS(palette)
+        #expect(css.contains("popover.menu modelbutton, popover.menu modelbutton label { color: \(palette.text); }"))
+        #expect(css.contains("popover.menu modelbutton:selected label, popover.menu modelbutton:hover arrow,"))
+    }
+}
 
-        #expect(css == expected)
-        #expect(css.contains("\n.agterm-sidebar row.agterm-selected > .agterm-session-row-body > .agterm-session-row-content > label,"))
-        #expect(!css.contains("\n.agterm-selected"))
+@Suite("Chrome palette derivation")
+struct LinuxChromePaletteTests {
+    private static let themes: [(bg: String, fg: String, accent: String?)] = [
+        ("#1E1E2E", "#CDD6F4", "#89B4FA"),   // Catppuccin Mocha
+        ("#EFF1F5", "#4C4F69", "#1E66F5"),   // Catppuccin Latte
+        ("#000000", "#FFFFFF", "#0000FF"),   // unreadable blue on black
+        ("#FDF6E3", "#657B83", "#268BD2"),   // Solarized Light
+        ("#303030", "#FFFFFF", nil),         // agterm default, no palette
+    ]
+
+    @Test("text tones hold their contrast floors on every surface they appear on", arguments: themes.indices)
+    func textFloors(index: Int) {
+        let theme = Self.themes[index]
+        let p = LinuxChromePalette(background: theme.bg, foreground: theme.fg, accent: theme.accent)
+        // A floor above the theme's own foreground contrast is unreachable; the tone then stays at it.
+        for surface in [p.card, p.chrome, p.popover] {
+            let reachable = LinuxChromePalette.contrast(p.text, surface)
+            #expect(LinuxChromePalette.contrast(p.textSecondary, surface) >= min(4.5, reachable) - 0.3)
+            #expect(LinuxChromePalette.contrast(p.textTertiary, surface) >= min(2.6, reachable) - 0.3)
+        }
+        #expect(LinuxChromePalette.contrast(p.onAccent, p.accentFill) >= 3)
+        #expect(LinuxChromePalette.contrast(p.accent, p.card) >= 3)
+    }
+
+    @Test("dark themes put the chrome below the terminal and float menus above it")
+    func darkHierarchy() {
+        let p = LinuxChromePalette(background: "#1E1E2E", foreground: "#CDD6F4", accent: "#89B4FA")
+        #expect(p.isDark)
+        #expect(LinuxChromePalette.luminance(p.chrome) < LinuxChromePalette.luminance(p.card))
+        #expect(LinuxChromePalette.luminance(p.popover) > LinuxChromePalette.luminance(p.card))
+        #expect(p.accent == "#89B4FA")
+        #expect(p.accentFill != p.accent)   // pastel blue deepened under white text
+        #expect(p.onAccent == "#FFFFFF")
+    }
+
+    @Test("the Sidebar Tint wash shifts the whole chrome")
+    func chromeShift() {
+        let neutral = LinuxChromePalette(background: "#1E1E2E", foreground: "#CDD6F4", accent: nil)
+        let lighter = LinuxChromePalette(background: "#1E1E2E", foreground: "#CDD6F4", accent: nil,
+                                         chromeShift: AppSettings.sidebarShiftAmount(strength: 0))
+        #expect(LinuxChromePalette.luminance(lighter.chrome) > LinuxChromePalette.luminance(neutral.chrome))
+    }
+
+    @Test("an unreadable theme blue falls back to a fixed one")
+    func accentFallback() {
+        #expect(LinuxChromePalette(background: "#000000", foreground: "#FFFFFF", accent: "#0000FF").accent == "#5294E2")
+        #expect(LinuxChromePalette(background: "#FFFFFF", foreground: "#000000", accent: "#FFFF00").accent == "#1C71D8")
+    }
+
+    @Test("color math")
+    func colorMath() {
+        #expect(LinuxChromePalette.mix("#000000", "#FFFFFF", 0.5) == "#808080")
+        #expect(LinuxChromePalette.normalized("#abcdef") == "#ABCDEF")
+        #expect(LinuxChromePalette.normalized("abcdef") == nil)
+        #expect(abs(LinuxChromePalette.contrast("#000000", "#FFFFFF") - 21) < 0.01)
     }
 }
 

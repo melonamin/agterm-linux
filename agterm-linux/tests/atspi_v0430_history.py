@@ -12,7 +12,7 @@ def verify_attached_history(origin_env, viewer_env, process, app, window, root, 
 
     def menu(name):
         mouse_click(lambda: sidebar_session_row(app, "History origin"), process.pid, button="right")
-        activate(wait_for(lambda: next(iter(collect(app, role="push button", name=name)), None), "missing history GUI action: " + name))
+        activate(wait_for(lambda: next(iter(collect(app, role="menu item", name=name)), None), "missing history GUI action: " + name))
 
     def palette(name):
         frame = collect(app, role="frame")[-1]

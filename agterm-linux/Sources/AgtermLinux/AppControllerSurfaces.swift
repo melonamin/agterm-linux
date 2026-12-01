@@ -84,8 +84,9 @@ extension AppController {
         if let title = GhosttyApp.shared.staticTitle { surf.applyTitle(title) }
         surfaces[s.id] = surf
         installPaneExitHandler(surf, sessionID: s.id)
-        let paneHost = OpaquePointer(gtk_overlay_new())
+        let paneHost = OpaquePointer(gtk_overlay_new())!
         gtk_overlay_set_child(paneHost, W(surf.rootWidget))
+        LinuxPaneCard.install(on: paneHost)
         primaryPaneHosts[s.id] = paneHost
         gtk_paned_set_start_child(paned, W(paneHost))
         "main".withCString { _ = gtk_stack_add_named(stack, W(paned), $0) }
@@ -110,6 +111,7 @@ extension AppController {
         if s.scratchActive {
             if scratchSurfaces[s.id] == nil {
                 let sc = makeScratchSurface(s)
+                LinuxPaneCard.install(on: sc.rootWidget)
                 s.scratchSurface = sc
                 scratchSurfaces[s.id] = sc
                 "scratch".withCString { _ = gtk_stack_add_named(stack, W(sc.rootWidget), $0) }
@@ -412,8 +414,9 @@ extension AppController {
             if let title = GhosttyApp.shared.staticTitle { split.applyTitle(title) }
             splitSurfaces[s.id] = split
             installPaneExitHandler(split, sessionID: s.id)
-            let paneHost = OpaquePointer(gtk_overlay_new())
+            let paneHost = OpaquePointer(gtk_overlay_new())!
             gtk_overlay_set_child(paneHost, W(split.rootWidget))
+            LinuxPaneCard.install(on: paneHost)
             splitPaneHosts[s.id] = paneHost
         }
         if let split = splitSurfaces[s.id] {

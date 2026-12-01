@@ -47,7 +47,7 @@ struct SidebarSnapshot: Equatable {
         var disconnected: Bool { remote && notice != nil }
 
         var leadIconName: String {
-            guard remote else { return "utilities-terminal-symbolic" }
+            guard remote else { return "agterm-terminal-symbolic" }
             return disconnected ? "agterm-remote-disconnected-symbolic" : LinuxRemoteGlyph.connected
         }
     }

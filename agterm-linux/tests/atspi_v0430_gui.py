@@ -25,7 +25,7 @@ def verify_v0430_gui(env, state):
         return next(iter(row(identity).get("htmlOverlays", [])), {}).get("text", {})
 
     def button(name):
-        return wait_for(lambda: next((item for item in collect(app, name=name) if item.get_role_name() in ("push button", "toggle button", "button")), None),
+        return wait_for(lambda: next((item for item in collect(app, name=name) if item.get_role_name() in ("push button", "toggle button", "button", "menu item")), None),
                         "missing real GUI button: " + name)
 
     def rendered_text():

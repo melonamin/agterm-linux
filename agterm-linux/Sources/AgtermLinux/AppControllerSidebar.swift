@@ -107,11 +107,13 @@ extension AppController {
         let metrics = InterfaceMetrics(fontSize: linuxSettingsStore().load().effectiveInterfaceFontSize)
         let css = """
         .agterm-interface-panel, .agterm-interface-panel entry, .agterm-interface-panel label {
-            font-size: \(metrics.base)pt;
+            font-size: \(LinuxFontScale.cssPoints(metrics.base))pt;
         }
         .agterm-interface-panel .dim-label, .agterm-interface-panel .agterm-palette-badge {
-            font-size: \(metrics.secondary)pt;
+            font-size: \(LinuxFontScale.cssPoints(metrics.secondary))pt;
         }
+        popover.menu modelbutton label { font-size: \(LinuxFontScale.cssPoints(metrics.base))pt; }
+        popover.menu modelbutton accelerator { font-size: \(LinuxFontScale.cssPoints(metrics.secondary))pt; }
         """
         if Self.interfaceFontProvider == nil {
             let provider = OpaquePointer(gtk_css_provider_new())
@@ -219,7 +221,7 @@ extension AppController {
                 gtk_widget_add_css_class(W(name), "heading")
                 gtk_box_append(cast(row), W(name))
             }
-            if let button = op(gtk_button_new_from_icon_name("list-add-symbolic")) {
+            if let button = op(gtk_button_new_from_icon_name("agterm-plus-symbolic")) {
                 add = button
                 gtk_button_set_has_frame(BUTTON(button), 0)
                 gtk_widget_set_focus_on_click(W(button), 0)
@@ -292,7 +294,7 @@ extension AppController {
     }
 
     static func disclosureIconName(expanded: Bool) -> String {
-        expanded ? "pan-down-symbolic" : "pan-end-symbolic"
+        expanded ? "agterm-chevron-down-symbolic" : "agterm-chevron-right-symbolic"
     }
 
     static func applyAddSessionTooltip(_ button: OpaquePointer, workspace: String) {
@@ -486,7 +488,7 @@ extension AppController {
         let entries = library.attentionAcrossWindows
         gtk_widget_set_sensitive(W(button), entries.isEmpty ? 0 : 1)
         let hasBlocked = entries.contains { $0.session.agentIndicator.status == .blocked }
-        gtk_button_set_icon_name(BUTTON(button), hasBlocked ? "dialog-warning-symbolic" : "emblem-important-symbolic")
+        gtk_button_set_icon_name(BUTTON(button), hasBlocked ? "agterm-attention-blocked-symbolic" : "agterm-attention-symbolic")
         if !enabled || entries.isEmpty, sessionPickerPopover != nil, sessionPickerShowsAttention {
             dismissSessionPicker(refocus: refocusOnDismiss)
         }

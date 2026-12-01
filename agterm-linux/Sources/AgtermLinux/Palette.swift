@@ -6,15 +6,8 @@ import agtermCore
 
 @MainActor
 extension AppController {
-    private func paletteActionList() -> [LinuxPaletteItem] {
-        // The fixed commands, their titles and their rebindable built-ins all come from the shared
-        // PaletteCommand catalog; this file adds ONLY the Linux closure. That switch is EXHAUSTIVE, so
-        // adding a catalog case fails to compile until it's wired here — the compiler is the keep-in-sync
-        // check.
-        // Each fixed command carries its current keybind (kitty syntax) in the row's SHORTCUT field, which
-        // filterPalette renders as a separate right-aligned dim label. Searching still matches the chord
-        // (LinuxPaletteRow.searchKeys keeps a composite key), so you can find by chord.
-        // Omit fixed commands that would be no-ops in the current UI state (shared visibility predicates).
+    /// The UI state the shared catalog's visibility and titles read, for the palette and the terminal menu.
+    func currentPaletteContext() -> (PaletteContext, recent: Bool) {
         let activeSession = store.selectedSessionID.flatMap { store.session(withID: $0) }
         let remoteActions = LinuxRemoteCatalogs.windows[windowID]?.actions
         let recent = if let remoteActions {
@@ -22,7 +15,7 @@ extension AppController {
         } else {
             !library.recentClosedItems.isEmpty || !library.remoteRecentClosedItems.isEmpty
         }
-        let paletteContext = PaletteContext(canRemoveWorkspace: store.canRemoveWorkspace,
+        let context = PaletteContext(canRemoveWorkspace: store.canRemoveWorkspace,
                                             hasFlaggedSessions: !store.flaggedSessions.isEmpty,
                                             sidebarShowsWorkspaceTree: store.sidebarMode == .tree,
                                             sidebarShowsWorkspaceRows: store.rendersWorkspaceRows(flaggedLayout: store.flaggedLayout),
@@ -54,9 +47,23 @@ extension AppController {
                                             remoteConnected: remoteActions?.mirror.state == .connected,
                                             activeWorkspaceIsRoot: store.isCurrentWorkspaceRoot,
                                             hasRootWorkspace: store.rootWorkspace != nil)
+        return (context, recent)
+    }
+
+    private func paletteActionList() -> [LinuxPaletteItem] {
+        // The fixed commands, their titles and their rebindable built-ins all come from the shared
+        // PaletteCommand catalog; this file adds ONLY the Linux closure. That switch is EXHAUSTIVE, so
+        // adding a catalog case fails to compile until it's wired here — the compiler is the keep-in-sync
+        // check.
+        // Each fixed command carries its current keybind (kitty syntax) in the row's SHORTCUT field, which
+        // filterPalette renders as a separate right-aligned dim label. Searching still matches the chord
+        // (LinuxPaletteRow.searchKeys keeps a composite key), so you can find by chord.
+        // Omit fixed commands that would be no-ops in the current UI state (shared visibility predicates).
+        let (paletteContext, recent) = currentPaletteContext()
+        let activeSession = store.selectedSessionID.flatMap { store.session(withID: $0) }
         var items: [LinuxPaletteItem] = PaletteCommand.allCases.filter { $0.isVisible(in: paletteContext) }.map { cmd in
             let row = LinuxPaletteRow.action(cmd, in: paletteContext, chord: cmd.builtinAction.flatMap(resolvedChord(for:)))
-            return (row: row, run: run(for: cmd))
+            return (row: row, run: paletteRun(for: cmd))
         }
         if recent {
             items.append((row: LinuxPaletteRow(title: "Clear Recent Items"), run: { self.clearRecentHistory() }))
@@ -120,7 +127,7 @@ extension AppController {
     /// with the shared catalog. The command's rebindable built-in (what the shortcut column resolves a
     /// chord from) is deliberately NOT restated here — `PaletteCommand.builtinAction` already owns that
     /// mapping in agtermCore, and a second copy could silently drift from it.
-    private func run(for cmd: PaletteCommand) -> () -> Void {
+    func paletteRun(for cmd: PaletteCommand) -> () -> Void {
         switch cmd {
         case .newCompanion: return { self.newCompanionFromGUI() }
         case .duplicateCompanion: return { self.newCompanionFromGUI(duplicate: true) }
@@ -231,6 +238,7 @@ extension AppController {
         guard let win = op(gtk_window_new()) else { return }
         installPaneLeadReleaseCapture(on: win)
         attachControllerContext(to: win, windowID: windowID)
+        gtk_widget_add_css_class(W(win), "agterm-palette-window")
         paletteWindow = win
         suppressAutoFollow()
         connect(win, "destroy", unsafeBitCast(onPaletteDestroyed, to: GCallback.self),

@@ -368,7 +368,7 @@ struct SidebarRemoteRowTests {
         #expect(!row.remote)
         #expect(row.notice == nil)
         #expect(!row.disconnected)
-        #expect(row.leadIconName == "utilities-terminal-symbolic")
+        #expect(row.leadIconName == "agterm-terminal-symbolic")
     }
 
     @Test("a remote row follows its stream: notice and slashed icon while down, plain cloud when up")

@@ -45,6 +45,15 @@ extension AppController {
         let opacities = Self.paneSurfaceOpacities(
             isSplit: s.isSplit, splitFocused: s.splitFocused,
             dimmed: dimmed, backdropActive: backdropActive)
+        for (host, focused) in [(primaryPaneHosts[s.id], s.isSplit && !s.splitFocused),
+                                (splitPaneHosts[s.id], s.isSplit && s.splitFocused)] {
+            guard let host else { continue }
+            if focused {
+                gtk_widget_add_css_class(W(host), "agterm-pane-focused")
+            } else {
+                gtk_widget_remove_css_class(W(host), "agterm-pane-focused")
+            }
+        }
         if let main = surfaces[s.id] { gtk_widget_set_opacity(W(main.rootWidget), opacities.left) }
         if let split = splitSurfaces[s.id] { gtk_widget_set_opacity(W(split.rootWidget), opacities.right) }
         if let wash = leftOverlayWashes[s.id] {

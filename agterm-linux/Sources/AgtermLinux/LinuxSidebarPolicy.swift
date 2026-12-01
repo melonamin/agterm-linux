@@ -1,6 +1,14 @@
 import Foundation
 import agtermCore
 
+/// Shared font settings are macOS points (1px, 13pt body); GTK points are 4/3px over an 11pt body. The
+/// ratio keeps the default on the desktop body size, matching the pixel row heights the model derives.
+enum LinuxFontScale {
+    static func cssPoints(_ macPoints: Double) -> Double {
+        (macPoints * 11 / 13 * 10).rounded() / 10
+    }
+}
+
 enum LinuxSidebarPolicy {
     /// The CSS that scales the sidebar rows to the configured sidebar font size (nil = the shared
     /// default): the row text size, plus a `min-height` derived from the shared
@@ -9,11 +17,12 @@ enum LinuxSidebarPolicy {
     static func sidebarCSS(fontSize: Double?, density: SidebarDensity = .standard) -> String {
         let size = AppSettings.clampSidebarFontSize(fontSize ?? AppSettings.defaultSidebarFontSize)
         let rowHeight = Int(AppSettings.sidebarRowHeight(fontSize: size, density: density))
+        let text = LinuxFontScale.cssPoints(size)
         let padding = density == .compact ? ".agterm-sidebar .navigation-sidebar > row { padding-top: 0; padding-bottom: 0; }" : ""
         return """
             \(padding)
-            .agterm-sidebar label { font-size: \(size)pt; }
-            .agterm-sidebar entry.agterm-rename > text { font-size: \(size)pt; }
+            .agterm-sidebar label { font-size: \(text)pt; }
+            .agterm-sidebar entry.agterm-rename > text { font-size: \(text)pt; }
             .agterm-sidebar .navigation-sidebar > row { min-height: \(rowHeight)px; }
             """
     }

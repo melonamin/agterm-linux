@@ -14,7 +14,10 @@ enum GhosttyConfigTheme {
     }
 
     static func colors(from config: ghostty_config_t) -> ThemeColors {
-        colors { color(from: config, key: $0) }
+        var resolved = colors { color(from: config, key: $0) }
+        let palette = palette(from: config)
+        if palette.count > 4 { resolved.accent = palette[4] }
+        return resolved
     }
 
     static func colors(read: (String) -> RGB?) -> ThemeColors {

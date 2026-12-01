@@ -97,7 +97,7 @@ def verify_viewer_handoffs(origin_env, viewer_env, first_process, first_app, loc
         wait_for(lambda: row(viewer_env, attached, local_window).get("status") == "blocked", "origin status did not mirror")
         request(viewer_env, "window.select", local_window)
         mouse_click(lambda: sidebar_session_row(first_app, row(viewer_env, attached, local_window)["name"]), first_process.pid, button="right")
-        activate(wait_for(lambda: next(iter(collect(first_app, role="push button", name="Clear Status")), None), "GUI Clear Status missing"))
+        activate(wait_for(lambda: next(iter(collect(first_app, role="menu item", name="Clear Status")), None), "GUI Clear Status missing"))
         wait_for(lambda: row(origin_env, origin).get("status") != "blocked", "clearing mirrored status stayed local")
         request(origin_env, "notify", origin, {"title": "Origin badge", "body": "Mirrored badge acceptance"})
         wait_for(lambda: row(viewer_env, attached, local_window).get("unseen") == 1, "origin unseen badge did not mirror")
