@@ -26,6 +26,10 @@ struct LinuxChromePalette: Equatable, Sendable {
     /// deepened until white text holds on them, as Rex's own selection does.
     let accentFill: String
     let onAccent: String
+    /// libadwaita's destructive red for this brightness, pushed toward the text until it reads on every
+    /// surface, including its own tinted button fill; the stock values assume the system scheme.
+    let destructive: String
+    let destructiveFill: String
 
     /// `chromeShift` is the Sidebar Tint setting's wash (`AppSettings.sidebarShiftAmount`), applied on top
     /// of the derived chrome so the setting keeps its meaning.
@@ -56,6 +60,19 @@ struct LinuxChromePalette: Equatable, Sendable {
         let fill = Self.deepened(accent, forWhiteText: 4.0)
         accentFill = fill
         onAccent = Self.contrast(fill, "#FFFFFF") >= 3 ? "#FFFFFF" : (dark ? chrome : "#000000")
+        let red = dark ? "#FF7B63" : "#C30000"
+        destructive = Self.legible(red, toward: fg, on: surfaces + [Self.mix(popover, red, 0.15)], minimum: 4.5)
+        destructiveFill = Self.deepened(dark ? "#C01C28" : "#E01B24", forWhiteText: 4.5)
+    }
+
+    private static func legible(_ color: String, toward fg: String, on surfaces: [String], minimum: Double) -> String {
+        var t = 0.0
+        while t < 1 {
+            let candidate = mix(color, fg, t)
+            if surfaces.allSatisfy({ contrast(candidate, $0) >= minimum }) { return candidate }
+            t += 0.04
+        }
+        return normalized(fg) ?? fg
     }
 
     private static func deepened(_ color: String, forWhiteText minimum: Double) -> String {

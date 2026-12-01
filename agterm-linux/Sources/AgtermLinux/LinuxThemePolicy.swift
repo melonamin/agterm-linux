@@ -108,6 +108,8 @@ enum ThemeColorResolver {
             ("sidebar_backdrop_color", p.chrome), ("sidebar_shade_color", "transparent"),
             ("sidebar_border_color", "transparent"),
             ("accent_bg_color", p.accentFill), ("accent_fg_color", p.onAccent), ("accent_color", p.accent),
+            ("destructive_color", p.destructive), ("destructive_bg_color", p.destructiveFill),
+            ("destructive_fg_color", "#FFFFFF"),
         ]
         var css = named.map { "@define-color \($0.0) \($0.1);" }.joined(separator: "\n")
         if cssVariables {
