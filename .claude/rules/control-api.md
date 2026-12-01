@@ -47,18 +47,46 @@ paths:
 - Xcode's CLI phase builds Release, copies/signs `agtermctl`, then deep re-signs the app; shallow signing
   fails with `agterm.debug.dylib`. The Help installer links into `/usr/local/bin`, directly or through one
   admin prompt. Host-free `CLIInstall` owns paths/quoting; app code owns filesystem/auth.
-- Agent Hooks installation copies generic, Claude, Codex, Pi, OpenCode, and shell assets under
+- Agent Hooks installation copies generic, Claude, Codex, agy, Copilot, Pi, OpenCode, and shell assets under
   `~/.config/agterm/agent-status`, baking the bundled CLI. Marker merges are idempotent and preserve
   unrelated config; unreadable config is never treated as absent.
+- Every generated status hook carries `AgentHooksInstall.statusHookTimeout` (5 s); Claude Code and Codex
+  otherwise wait 600 s, holding the agent's step on a stalled socket. A re-run adds it to a Claude entry
+  that matches the generated command byte for byte and has no `timeout`; a re-run regenerates the
+  Codex managed block whole.
 - Claude maps prompt/tool work to `active --blink`, Stop to `completed --auto-reset`, and a permission
   request to blocked. `PermissionRequest` fires as the prompt opens.
   `Notification[permission_prompt]` waits about six idle seconds and stays for the sandboxed network
   prompt, which `PermissionRequest` skips. The main thread's PostToolUse clears a prior block because there is
   no answer event; a subagent's cannot, being `--if-idle`.
-  `agterm-claude-status.sh` reads the hook payload (non-terminal stdin, 2-second bound, plutil or jq key paths):
+  `agterm-claude-status.sh` reads the hook payload (non-terminal stdin, 2-second bound, plutil key paths on macOS and
+  jq on Linux, picked by `$OSTYPE` because a Linux `/usr/bin/plutil` may be GNUstep's, which has no `-extract raw`):
   an event carrying `agent_id` adds `--if-idle` to `active`, and a Stop whose `background_tasks` lists a
   running subagent, workflow or shell posts `active --blink` in place of `completed`, dropping the caller's flags
   so `--auto-reset` cannot idle the row. Anything else, an unreadable payload included, posts argv.
+  `AGTERM_CLAUDE_IGNORE_SHELLS=1` (exactly `1`) in Claude's environment drops shells from that running set; it is a
+  hook-local knob because the hook decides before the status reaches the app, and agterm-server has no settings to read.
+- `agent-owner.sh` holds the worker walk the Claude, Codex, agy and Copilot adapters source
+  (Codex after its watcher entry, before any token or status write); its `is_agent` list must keep every
+  hook-driven agent and the `AGTERM_AGENT_RE` default, which `ClaudeStatusHookTests` pins.
+- agy (installed only when `~/.gemini/config` exists) maps PreInvocation to `active --blink`, PreToolUse on
+  `ask_question|ask_permission` to blocked, and Stop to completed, or `active --blink` while `fullyIdle` is false
+  unless `AGTERM_AGY_IGNORE_BACKGROUND=1`. agy parses every hook's stdout as JSON, so the adapter prints its reply
+  first. Measured on 1.5.16: PreToolUse's `allow` leaves the tool to agy's own permission prompt (the bundled hooks
+  reference says it auto-approves; it does not), SessionStart fires only with the first prompt, Esc and exit fire no
+  hook, and a daemon server leaves `fullyIdle` true. The named hook `agterm-status` is replaced only when every
+  command in it is `AgentHooksInstall.Agy.isAdapterCommand`: our adapter's or the cookbook's path plus one action.
+- Copilot CLI (installed only when `~/.copilot`, or `COPILOT_HOME` resolved like `CODEX_HOME`, exists) gets
+  its own `hooks/agterm-status.json`, rewritten only while every hook in it is our adapter plus one action.
+  The adapter reads the payload as the Claude one does and maps prompt and finished tools to `active --blink`
+  (`--if-idle` with `agentId`),
+  `notification[permission_prompt]` to blocked, the main agent's `agentStop` to completed, and `sessionEnd` to idle
+  unless its reason is `complete` (`-p`). It prints nothing: stdout is parsed as hook output.
+  Measured on 1.0.116: a subagent fires its own `agentStop`, and Autopilot answers `ask_user` itself and fires
+  `elicitation_dialog` after the tool's postToolUse, so questions stay unmapped.
+  A subagent's permission `notification` carries no `agentId` (1.0.117), so only the answering key or the main
+  agent clears its block.
+  A cookbook `copilot-status-hooks.json` identical to the published recipe is moved to `.bak`.
 - Codex maps SessionStart idle; prompt/pre/post tool active; Stop ending `?` blocked, otherwise completed.
   Those first four report nothing for a null `transcript_path`: Codex's ephemeral memory consolidation
   thread fires them but never a user Stop, so they would leave the pane active.
@@ -109,6 +137,11 @@ paths:
   Support. CLI `--socket` overrides. Explicit short paths avoid Unix `sun_path` near 104 bytes. Use 0600.
 - Each connection sets `SO_NOSIGPIPE` and a 5-second receive timeout. Close on non-EINTR read failure,
   including EAGAIN. Start is idempotent and logs bind failure without blocking launch.
+- While `listener` is set, `ControlServer` holds a `userInitiatedAllowingIdleSystemSleep` activity, so the app
+  never naps while it serves. A napped app runs at priority 4, and under CPU load its idle accept and main
+  threads waited 23-40 s for a core (#1108); no request-side change helps, since the clamp is process-wide.
+  The display and the system still sleep on idle. Measured on Debug builds, a napped instance and one holding the
+  activity drew a 20 Hz full-screen redraw at the same 1.1% CPU and idled within noise (1.0% and 0.9%).
 - `agtermctl events` branches on the connect errno: once it holds a cursor it retries `ECONNREFUSED`
   with that cursor, bounded by `EventStreamState.retryBudget`, and treats every other failure as fatal.
   A change to what a refused or absent server returns must keep that path in step.
@@ -191,7 +224,7 @@ renumbering. Do not reintroduce a count anywhere.
   `.expand`, `.tint`
 - `session.new`, `.duplicate`, `.remote.new`, `.companion.new`, `.companion.page`, `.companion.duplicate`, `.companion.convert`, `.companion.move`, `.companion.promote`, `.companion.page.attach`, `.page`, `.collapse`, `.expand`, `.close`, `.terminate`, `.select`, `.rename`, `.reveal`, `.move`, `.type`, `.split`,
   `.split.close`, `.swap`, `.lead`,
-  `.scratch`, `.focus`, `.resize`, `.go`, `.copy`, `.paste`, `.selectall`, `.text`, `.search`, `.status`,
+  `.scratch`, `.focus`, `.resize`, `.go`, `.copy`, `.paste`, `.paste.text`, `.selectall`, `.text`, `.search`, `.status`,
   `.flag`, `.tint`, `.info`, `.seen`, `.restore`, `.restart`, `.background`, `.overlay.open`, `.overlay.close`, `.overlay.resize`,
   `.overlay.reload`, `.overlay.navigate`,
   `.overlay.result`, `.overlay.submit`, `.overlay.copy`, `.overlay.text`, `.overlay.job.run`, `.overlay.page.serve`, `.overlay.hide`,
@@ -344,9 +377,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   the free can land on that address and take the old child's exit, which closed the pane (measured: the
   event carried the old shell's run time). The same call spawns a pane the deck does not lay out, since
   libghostty creates a surface for a view outside any window. The reply waits up to 10 s for a new
-  leader pid read per daemon from the kernel (`ZmxDaemonForeground.leaderPID` on the Mac, `ProcDaemon` by argv and
-  `ZMX_DIR` on agterm-server, where a socket's peer pid names the process that called `listen`), never `zmx list`,
-  which waits on every daemon (#1055). Past that it answers unverified, and a follow keeps the pane's restart hold and
+  leader pid read per daemon from the kernel (the leader-scan bullet below, #1055). Past that it answers unverified, and a follow keeps the pane's restart hold and
   publishes the respawn once the shell shows up, within 60 s of the launch. Holds are counted, one per restart, so a
   refused retry releases only its own. A later restart's confirmed kill, the pane closing, a parent respawn
   (`primaryRespawns`) or, on the server, a recorded exit ends the follow without publishing; a confirmed pane is
@@ -355,7 +386,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   hold. agterm-server announces the respawn as soon as the new daemon is attachable, before `exec`, since a viewer's
   attach is what releases it; the Mac publishes after confirmation. A confirmed reply carries `result.restart` (`paneID`, `oldPid`, `newPid`); they are shell pids, the program
   reads back as `foreground`. With no `command` the host replays the pane's foreground program: the
-  argv `tree` reports, read through `ForegroundProcess.observed` from a fresh leader listing, filtered by
+  argv `tree` reports, read through `ForegroundProcess.observed` from a fresh leader scan, filtered by
   host-free `RestartReplay.resolve` and launched through `attachCommand(replaying:)`. It starts in that
   process's own working directory, never `session.cwd`: the shell-reported cwd can be stale before the
   first prompt. A process that IS the daemon leader and a shell is refused, to prevent replaying the
@@ -377,7 +408,15 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   also lands during app termination and before panes mount. A stale-socket or failed kill sends nothing.
   This is what a closed terminal does: `nohup`, `disown`ed and other background jobs are never signalled,
   and a foreground program that ignores hangups survives a close. Do not widen it to the shell's process
-  tree. `ProcessSweeper` is nil by default because a test's fake listing names real pids.
+  tree. `ProcessSweeper` is nil by default because a test's fake leaders name real pids.
+- Runtime leader reads never run `zmx list`, which probes daemons one at a time, so a few stalled ones time out
+  every pane's answer. The tree, companion duplicate, restart's old and new shell, and the foreground job of a pane
+  or session kill read `ZmxClient.sessionLeaderPIDs` on the Mac (each daemon socket's peer pid,
+  `ZmxDaemonForeground.leaders`) and `ServerPanes.daemonShells` on agterm-server (one `/proc` pass,
+  `ProcDaemon.leaders`, since a Linux socket's peer pid names the process that called `listen`), where `zmx.kill`'s
+  leader comes from it too. `zmx.list`, `zmx.tree`, prune, the reset and launch reap, the Mac's `zmx.kill` inventory
+  and the server's observer keep the listing, since they need client counts, unclaimed daemons and unreadable rows;
+  the reap, reset and server prune also hang up the foreground jobs of the leader pids that listing read.
 - `session.scratch` is a third login shell with on/off/toggle; in Live sessions mode it is the daemon
   `Session.ScratchDaemon` names, saved and restored hidden, claimed, reaped and reset like a pane's, and
   ended by its shell's exit or `--command`; a requested-Live fallback keeps it for the next Live launch. It spawns lazily, survives
@@ -502,7 +541,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   sessions): that Mac shows the page's asks in its own window.
 - `session.companion.duplicate` is its own wire command for the same older-app reason.
   `ControlServer.duplicateCompanion` plans every pane through `ForegroundProcess.replayObservation` and host-free
-  `DuplicateReplay` from one fresh leader listing before creating anything; `AppStore.duplicateAsCompanion` then
+  `DuplicateReplay` from one fresh leader scan before creating anything; `AppStore.duplicateAsCompanion` then
   stores each program as `initialCommand`/`splitInitialCommand`, so it runs as a `--command` pane does, ungated by
   restore mode. It stores them only after the copy and its split exist, rewriting the source's session id, pane ids
   and their zmx daemon names to the copy's: an argv carrying its own pane identity, as a codex started with
@@ -622,6 +661,15 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `session.copy` read-back having no pane either. Omitted, and for select-all always, the pane is
   `Session.addressableSurface = surface ?? splitSurface`, never focus-aware `activeSurface`, so select-all
   and copy share one pane. Read paste through text and select-all through copy.
+- `session.paste.text` (CLI `session paste --stdin`) is its own wire command, never a `text` field on
+  `session.paste`: an older app already decodes `args.text` and would ignore it, pasting the clipboard instead.
+  It goes through `bindingSurface` plus `--pane-id` (`Session.paneAddress`), then `insertPasted`, which is
+  `ghostty_surface_text`: bracketed when the program set mode 2004, no paste-protection prompt, and selected control
+  bytes, including ESC, BS, DEL, Ctrl-C, Ctrl-Z, Ctrl-U and Ctrl-W, replaced with spaces by libghostty's paste encoder, so
+  the text cannot close the bracket; other C0 bytes and tab pass through, and LF becomes CR without mode 2004.
+  `insertPasted` returns nothing, so the arm checks `isRealized` after the expedite. Not in `waitsOnNetwork`:
+  it copies nothing. agterm-server refuses it (`ServerCommandPolicy`) by approved exception: only the daemon's
+  terminal knows mode 2004, so parity needs a zmx patch. Read back through `session.text --pane-id`.
 - Keep standard SwiftUI Edit routing. `GhosttySurfaceView` implements Copy/Paste/Select All and validation;
   focused text fields retain their behavior, terminal Cut stays absent. Do not replace the combined
   pasteboard command group. Remove the separate Undo/Redo group because Command-Z belongs to Reopen Closed
@@ -1084,6 +1132,13 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   The close is deferred one task because releasing the page clears the delegate WebKit is calling through.
   A session in an undoable close has no slot to find, so the page keeps the request and `apply` finishes
   it at the next mount.
+- An Esc a page leaves unhandled reaches `HtmlOverlayWebView.cancelOperation`, which never passes it up the chain
+  (#753, full screen) and reports it to `AppStore.closeViewerOnEscape`: only an `HtmlPageKind.isViewer` page on top of
+  a terminal session closes, since a web page owns Esc for its forms and a page row is its session. The reply is
+  asynchronous, so the close also requires the web view to still be its window's first responder. AppKit sends ⌘. as
+  the same cancel, so `text.js`'s layers take both chords. A viewer drops a repeated cancel before WebKit (Esc in
+  `keyDown`, ⌘. in `performKeyEquivalent`), because a flag read at `cancelOperation` would describe a later event.
+  Once the page closes, later repeats reach whatever takes focus. It is a gesture over `overlay.close` with no control twin.
 - A synthetic `a.click()` reaches the policy exactly like a real click (`.linkActivated`, button 0, no
   flags), so every hand-off the page starts goes through `HtmlBrowser.confirm`, a nonblocking sheet with
   Cancel as default; nothing in control dispatch waits on it. One pending prompt per page, a decline silences the
@@ -1540,7 +1595,11 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   fall back on, and `result.id` is the resolved `surface:<session>:<position>`. `ControlActions` keeps
   the two-argument requirement and defaults the overload to refuse a token by name.
 - Each tree surface node carries `paneID`, the live surface's token, omitted for a slot whose surface
-  carries none (an overlay, or a pane whose surface is not created yet).
+  carries none (an overlay, or a pane whose surface is not created yet). A Live split hidden since a relaunch reports
+  its identity while its daemon runs (the mail predicate): `msg` and `zmx.kill.pane` take it, and
+  `Session.paneRole(forToken:)` resolves a surfaceless slot by its identity, so a command needing a surface
+  refuses it rather than answering `unknown pane id`. `paneToken(for:)` keeps the daemon gate, the server's
+  mail predicate. A token that matched a primary with no surface never falls back to the split.
 - `session.status --pane-id` (#199) falls back to the role for an absent or unknown token and adds no
   read-back field: it reports only the resolved `statusPane`.
 - Auto-reset clears both session entered and session left. Status renders on selected sessions too.
@@ -1601,8 +1660,14 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   shapes the reply; `ControlActions` only resolves an address to a live pane, lists the `--all` panes and
   reports a queued message. A host without the bus answers `MessagePaneError.unsupported`, which refuses the
   whole command; only `.unresolved` becomes a per-recipient `unknown pane` rejection.
-- A live pane is a realized surface with a parseable token, the one definition recipients, identities and
-  `--all` share; a split hidden since launch has none. `ControlServer+Messages` resolves the session across
+- A live pane is a realized surface with a parseable token, or, in a Live launch, a locally owned pane with no
+  realized surface whose daemon the kernel finds (`AppStore.daemonProbe`): the one definition recipients, identities,
+  `--all` and the tree's daemon-based `paneID` fallback share; a realized surface's token and `scratchPaneID` stay
+  identity metadata, published whatever a probe answers. Such a pane's leader pid is recorded and checked on every mail access, a
+  realized surface included, since its attach can still replace the daemon: an unknown probe refuses and drops
+  nothing, an absent one (no socket at the pane's name) and a different pid drop the earlier mail first. A primary exit
+  promotes a surfaceless split unless its probe is absent. The queued event routes by the recipient's canonical
+  session and never re-probes. `ControlServer+Messages` resolves the session across
   every open store with `window: nil`, never the frontmost default, then asks `AppStore.messagePane`.
 - An identity is `SESSION:PANE-ID` only and must be a live pane of that session, on send, read and ack alike.
   There is no fallback to a role or the active pane, and a stale or incomplete identity never becomes an
@@ -2146,8 +2211,12 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
 - The runner is async behind an injected seam. `ControlActions` is `@MainActor`, so a blocking wait would
   freeze the UI for the whole network deadline, and the fake is what lets the end-to-end tests run without
   a second Mac.
-- Commands leave the accept thread in two ways. `zmx.tree`, `zmx.attach` and `zmx.attach.group` wait on the network,
+- Commands leave the accept thread in two ways. One main-actor entry, `inlineDisposition`, decides first: a remote
+  window's route is captured there, against the state the request arrived to, and sent from a worker; then
+  `zmx.tree`, `zmx.attach`, `zmx.attach.group` and the rest of `waitsOnNetwork` wait on the network,
   so `handleConnection` moves each to a worker thread and that thread's descriptor close moves with it.
+  When no route is prepared and the command waits on the network, its worker starts dispatch later.
+  Dispatch resolves the target it executes on the main actor.
   `zmx.present`, `session.overlay.job.run` and `session.overlay.page.serve` are streaming hand-offs: each is
   dispatched inline, its
   ordinary reply is written, and on ok the descriptor passes to a `ControlStreamOwner` whose reader thread
@@ -2210,7 +2279,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   origin had reported a role or the attach it replaced dropped before its first report, and
   `remotePaneResumed`. Re-running the attach in the shell was rejected: it
   would claim the lead on every retry and skip that cleanup. A key on a waiting pane retries now; Command
-  chords pass. `RemoteLinkObserver` calls `ControlServer.retryRemoteLinksNow` on the display wake
+  chords pass. A click on the reconnecting panel, or on a lead cover still up over a waiting pane, retries too
+  (`PaneLead.coverClicked`, `noticeClicked`) and never claims; a dashboard cell's panel takes no clicks. `RemoteLinkObserver` calls `ControlServer.retryRemoteLinksNow` on the display wake
   `SystemWakeObserver` bridges, which a dark wake or a headless Mac never posts, and on every
   `NWPathMonitor` path change that leaves the path usable, a hand-off that stayed usable included;
   the first path report is the state at start. That makes
@@ -2651,9 +2721,10 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   before and is never covered. A role change emits `tree.changed`.
 - A pane that does not lead is covered (`PaneLeadCover`), by every host of its terminal: the deck, where
   it sits BELOW the pane's own pane overlay and hides while one is up, terminal zoom, and the dashboard.
+  A dashboard cell's cover takes no click and offers no takeover, since the cell owns its clicks and keys.
   The daemon ignores a session switch while its leader is managed: the client's nonce, its generation and
   what it reads and types through the daemon are all bound to that one session. Taking the lead is always a FRESH attach into a
-  new surface, by the first key on the cover, by `session.lead`, or by itself when the role turns
+  new surface, by the first key or a click on the cover, by `session.lead`, or by itself when the role turns
   `unowned`. The automatic one omits the claim, so it leads only if the daemon is still unowned when it
   arrives and cannot take a lead someone claimed meanwhile.
   A reconnect after a dropped link, an attached row's origin scratch included, also sets `ZMX_MANAGED_RECLAIM` to
@@ -2726,9 +2797,9 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   bracketed paste.
 - A covered pane ATTACHED from another Mac refuses all three with `pane is in use on the Mac it runs
   on; take the lead to drive it from here`: its daemon is an ssh away and these reads are synchronous.
-- `session.lead [--pane]` is the control twin of the cover's key. A pane that already leads answers ok;
+- `session.lead [--pane]` is the control twin of the cover's key and click. A pane that already leads answers ok;
   one still attaching without the claim (a reconnect, the unowned retry) answers ok and takes the lead on
-  its first report, as a key on its cover does; one with no reported role answers `pane has no lead to take`; a scratch outside Live
+  its first report, as a key or click on its cover does; one with no reported role answers `pane has no lead to take`; a scratch outside Live
   sessions is refused.
   Read back `lead`.
   It has no menu item or chord: the cover is its GUI surface.

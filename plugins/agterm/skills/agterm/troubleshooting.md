@@ -169,11 +169,22 @@ Check these in order:
   On macOS, `agtermctl zmx list` marks such rows
   `outdated`; Agterm ▸ Reset Live Sessions… (or `agtermctl zmx reset --force`) recreates them on the current
   zmx, with the same cost as any reset: running work stops and agent conversations need resuming.
-- **An older live session cannot reach the local network after an update, or reports `No user exists for
-  uid 501` after a forced logout.** A changed helper build or a new login gets its own session host, and a session
-  keeps the host it started under; `agtermctl tree --json` marks it `liveHostStale`. Agterm ▸ Reset Live
-  Sessions… (or `agtermctl zmx reset --force`) moves it to the current host, with the same cost as any reset;
+- **An older live session cannot use the microphone or reach the local network after an update, or after a
+  logout cannot reach services of the ended login** (`No user exists for uid 501`, no keychain or codesign
+  identities, `pgrep` reports `sysmond service not found`, `launchctl managername` prints
+  `Could not get manager name`). A changed helper build or a new login gets its own session host, and a session
+  keeps the host it started under while that host runs; `agtermctl tree --json` marks a pane still supervised by
+  an earlier host `liveHostStale` (or `splitLiveHostStale` for its right pane). On macOS 27 and later the host can run inside the login session
+  and end with it at logout; a surviving session then reads `orphaned`, and the same reset or restart moves it. An update deletes the earlier host's program file, and macOS can then
+  refuse that session's microphone requests; a new live session still works. The mark alone is no reason to
+  reset. Agterm ▸ Reset Live Sessions… (or `agtermctl zmx reset --force`) moves it to the current host: it ends
+  and recreates the panes it selects, which can include working panes, with the same cost as any reset;
   at every launch agterm asks each earlier host to stop, and one stops once no live session runs under it.
+  One pane moves alone with `agtermctl session restart --target 'SESSION_ID' --pane left --command 'COMMAND'`,
+  the session's ID from `agtermctl tree` and the command to start (`--pane right` for the split), run from
+  another pane: it ends that pane's shell and program and starts the
+  command in a new shell; without `--command` it refuses a pane at a shell prompt. After a successful
+  restart the pane should read `supervisor` with no stale mark.
 - **Live sessions close about 30 seconds after a GUI program starts from one.** macOS force-quits a program
   switched off in System Settings ▸ General ▸ Login Items ▸ Allow in the Background, together with the
   coalition it started in (#985). On macOS 27 and later the session host runs as its own launchd job, so
@@ -317,6 +328,13 @@ The selected directory must already exist. An empty `OPENCODE_CONFIG_DIR` skips 
 Re-run it after switching major versions: v2 removes the marked v1 plugin in its selected directory; v1 leaves the v2 directory alone.
 User-owned or unreadable v1 files are preserved and reported in the install result.
 The v2 CLI plugin follows the selected session and its descendants, excluding background tabs and headless runs.
+For agy (Antigravity CLI), restart it to load the `agterm-status` hook in `~/.gemini/config/hooks.json`; it installs only
+after agy has created `~/.gemini/config`. A session held active by agy's background work releases when that work ends,
+but not when agy exits first: press Esc or Ctrl-C in that pane, or clear the status. Export
+`AGTERM_AGY_IGNORE_BACKGROUND=1` before starting agy to complete each turn regardless.
+For GitHub Copilot CLI, restart it to load `~/.copilot/hooks/agterm-status.json` (under `COPILOT_HOME` when set); it
+installs only after Copilot has created that directory. A cookbook `copilot-status-hooks.json` beside it reports every
+status twice; the installer moves an unchanged one aside.
 The installed wrapper resolves the bundled `agtermctl` itself; a bare development build instead needs
 `agtermctl` on `PATH`. Moving or replacing agterm.app invalidates the path the installer baked in — the
 wrapper then falls back to `agtermctl` on `PATH`, and with nothing there the glyph silently stops
@@ -397,7 +415,8 @@ Claude Code's hyperlink allowlist lacks that name, so it prints the URL. agterm 
 Workaround: `FORCE_HYPERLINK=1 claude` (Claude Code reads it before any terminal check), or
 `env = FORCE_HYPERLINK=1` in `~/.config/agterm/ghostty.conf` for every new shell, after a config reload
 (`agtermctl config reload` or File ▸ Reload Config) and a new session; that form also forces links into
-redirected output. `env = TERM_PROGRAM=ghostty` there does nothing: agterm applies its identity after the
+redirected output. Open rules skip OSC 8 file links, so `FORCE_HYPERLINK=0 claude` keeps printed paths
+reaching them. `env = TERM_PROGRAM=ghostty` there does nothing: agterm applies its identity after the
 config file. Do not file an agterm issue for it; the fix belongs upstream (Claude Code recognizing `agterm`
 or `TERM=xterm-ghostty`).
 
