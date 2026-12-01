@@ -85,9 +85,45 @@ final class LinuxMenu {
             g_object_unref(RAW(widget))
         }
         owner.customWidgets.removeAll()
+        Self.labelOnMap(popover)
         // The popover holds the group; the builder's reference goes with the model.
         g_object_set_data_full(cast(popover), "agterm-menu-model", RAW(model), { g_object_unref($0) })
         return popover
+    }
+
+    /// GTK 4.14's menu rows point `labelled-by` at a label that yields no name, so screen readers (and the
+    /// AT-SPI suites) see nameless rows. Each menu and nested submenu relabels its rows from their own text
+    /// when it maps, after GTK has built them.
+    private static func labelOnMap(_ popover: OpaquePointer) {
+        guard g_object_get_data(cast(popover), "agterm-menu-labels") == nil else { return }
+        g_object_set_data(cast(popover), "agterm-menu-labels", UnsafeMutableRawPointer(bitPattern: 1))
+        connect(popover, "map", unsafeBitCast(onMenuPopoverMap, to: GCallback.self))
+    }
+
+    fileprivate static func labelModelButtons(in widget: UnsafeMutablePointer<GtkWidget>?) {
+        guard let widget else { return }
+        if let type = g_type_name_from_instance(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GTypeInstance.self)) {
+            switch String(cString: type) {
+            case "GtkModelButton":
+                var text = GValue()
+                g_value_init(&text, GType(64))   // G_TYPE_STRING
+                g_object_get_property(UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GObject.self), "text", &text)
+                if let label = g_value_get_string(&text), label.pointee != 0 {
+                    gtk_accessible_reset_relation(OpaquePointer(widget), GTK_ACCESSIBLE_RELATION_LABELLED_BY)
+                    setAccessibleLabel(OpaquePointer(widget), String(cString: label))
+                }
+                g_value_unset(&text)
+            case "GtkPopoverMenu":
+                labelOnMap(OpaquePointer(widget))
+            default:
+                break
+            }
+        }
+        var child = gtk_widget_get_first_child(widget)
+        while let current = child {
+            labelModelButtons(in: current)
+            child = gtk_widget_get_next_sibling(current)
+        }
     }
 
     private func decorate(_ item: OpaquePointer, shortcut: Chord?) {
@@ -146,6 +182,10 @@ private let onMenuAction: @convention(c) (OpaquePointer?, OpaquePointer?, gpoint
     }
 }
 
+private let onMenuPopoverMap: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { popover, _ in
+    MainActor.assumeIsolated { LinuxMenu.labelModelButtons(in: W(popover)) }
+}
+
 /// GTK accelerator strings for the menu's shortcut column. Display only: the window's own key handling
 /// still owns every chord.
 enum LinuxMenuAccelerator {
@@ -172,4 +212,15 @@ enum LinuxMenuAccelerator {
         }
         return accel
     }
+}
+
+/// Name a widget for assistive technology.
+@MainActor
+func setAccessibleLabel(_ widget: OpaquePointer, _ text: String) {
+    var property = GTK_ACCESSIBLE_PROPERTY_LABEL
+    var value = GValue()
+    gtk_accessible_property_init_value(property, &value)
+    text.withCString { g_value_set_string(&value, $0) }
+    gtk_accessible_update_property_value(widget, 1, &property, &value)
+    g_value_unset(&value)
 }

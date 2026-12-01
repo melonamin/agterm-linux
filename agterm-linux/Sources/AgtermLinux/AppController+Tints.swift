@@ -86,12 +86,7 @@ extension AppController {
             let button = OpaquePointer(gtk_button_new())!
             let name = color.rawValue.capitalized
             gtk_widget_set_tooltip_text(W(button), name)
-            var property = GTK_ACCESSIBLE_PROPERTY_LABEL
-            var value = GValue()
-            gtk_accessible_property_init_value(property, &value)
-            name.withCString { g_value_set_string(&value, $0) }
-            gtk_accessible_update_property_value(button, 1, &property, &value)
-            g_value_unset(&value)
+            setAccessibleLabel(button, name)
             gtk_widget_add_css_class(W(button), "agterm-tint-swatch")
             gtk_widget_add_css_class(W(button), "agterm-tint-fill-\(color.rawValue)")
             if color == current { gtk_widget_add_css_class(W(button), "agterm-tint-current") }

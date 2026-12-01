@@ -142,7 +142,7 @@ enum ThemeColorResolver {
             toolbarview.agterm-sidebar-column > .bottom-bar button { color: \(p.textTertiary); }
             toolbarview.agterm-sidebar-column > .bottom-bar button:hover { color: \(p.text); background-color: \(p.hover); }
             paned.agterm-sidebar-split > separator {
-                min-width: 1px; padding: 0 2px; background-color: transparent; background-image: none; box-shadow: none;
+                min-width: 1px; padding: 0 4px; background-color: transparent; background-image: none; box-shadow: none;
             }
             paned.agterm-terminal-split > separator {
                 min-width: \(LinuxPaneCard.gap)px; min-height: \(LinuxPaneCard.gap)px;
