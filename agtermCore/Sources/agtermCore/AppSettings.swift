@@ -20,6 +20,23 @@ public enum FlaggedViewLayout: String, Codable, Sendable, CaseIterable {
     case tree
 }
 
+/// CornerStyle is the Linux chrome's corner rounding (pane cards, menus, palettes, row highlights).
+/// `hyprland` follows the compositor's `decoration:rounding`. macOS draws native chrome and ignores it.
+public enum CornerStyle: String, Codable, Sendable, CaseIterable {
+    case rounded = "default"
+    case hyprland
+    case square
+
+    /// displayName is the Settings picker's label for the value.
+    public var displayName: String {
+        switch self {
+        case .rounded: "Rounded"
+        case .hyprland: "Match Hyprland"
+        case .square: "Square"
+        }
+    }
+}
+
 /// SidebarDensity is the sidebar's row spacing: `standard` (raw "default") or `compact`, which tightens the
 /// row padding, indent and info-line gap. App-wide. Raw-stored, resolved by `effectiveSidebarDensity`.
 public enum SidebarDensity: String, Codable, Sendable, CaseIterable {
@@ -444,6 +461,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Whether a GUI session close (⌘W, the File/palette Close Session, the sidebar row's Close) confirms
     /// first; nil = off. Read on demand; the control channel's `session.close` never prompts.
     public var confirmCloseSession: Bool?
+    /// Whether ⌘Q / menu Quit asks "Quit Agterm?" first; nil = on. Its "Don't ask again" box stores false.
+    public var confirmQuit: Bool?
     /// Whether GUI closes keep a short undo grace period before final teardown; nil = on. When off they
     /// are immediate but still enter File > Open Recent.
     public var closeGraceUndoEnabled: Bool?
@@ -485,6 +504,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var sessionInfoDisplay: String?
     /// sidebarDensity is the raw `SidebarDensity`; nil = default. Resolved by `effectiveSidebarDensity`.
     public var sidebarDensity: String?
+    /// cornerStyle is the raw `CornerStyle` (Linux only); nil = rounded. Resolved by `effectiveCornerStyle`.
+    public var cornerStyle: String?
     /// Raw `LinkOpenMode`; nil = browser. Resolved by `effectiveLinkOpenMode`.
     public var linkOpenMode: String?
     /// terminalInputSource is the keyboard input source id held while an agterm window has the keyboard;
@@ -518,7 +539,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 workspaceRowClickExpands: Bool? = nil,
                 newSessionDirectory: String? = nil, newSessionCustomDirectory: String? = nil,
                 newSessionPlacement: String? = nil,
-                confirmCloseSession: Bool? = nil, closeGraceUndoEnabled: Bool? = nil,
+                confirmCloseSession: Bool? = nil, confirmQuit: Bool? = nil, closeGraceUndoEnabled: Bool? = nil,
                 autoFollowAttention: String? = nil,
                 autoFollowStayOnActive: Bool? = nil, attentionIncludesActive: Bool? = nil,
                 attentionNavigationAcrossWindows: Bool? = nil, sidebarFontSize: Double? = nil,
@@ -527,9 +548,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 autoHideSidebarInactiveWindows: Bool? = nil, flaggedViewLayout: String? = nil,
                 linkOpenMode: String? = nil, terminalInputSource: String? = nil,
                 htmlOverlayZoom: Double? = nil, welcomeShown: Bool? = nil, sessionInfoDisplay: String? = nil,
-                sidebarDensity: String? = nil) {
+                sidebarDensity: String? = nil, cornerStyle: String? = nil) {
         self.sessionInfoDisplay = sessionInfoDisplay
         self.sidebarDensity = sidebarDensity
+        self.cornerStyle = cornerStyle
         self.fontFamily = fontFamily
         self.fontSize = fontSize
         self.theme = theme
@@ -569,6 +591,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.newSessionCustomDirectory = newSessionCustomDirectory
         self.newSessionPlacement = newSessionPlacement
         self.confirmCloseSession = confirmCloseSession
+        self.confirmQuit = confirmQuit
         self.closeGraceUndoEnabled = closeGraceUndoEnabled
         self.autoFollowAttention = autoFollowAttention
         self.autoFollowStayOnActive = autoFollowStayOnActive
@@ -754,6 +777,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// The resolved palette/switcher text size, clamped. The single read point.
     public var effectiveInterfaceFontSize: Double {
         Self.clampInterfaceFontSize(interfaceFontSize ?? Self.defaultInterfaceFontSize)
+    }
+
+    /// The resolved corner style: the explicit `cornerStyle` when a KNOWN raw value, else `rounded`.
+    public var effectiveCornerStyle: CornerStyle {
+        cornerStyle.flatMap(CornerStyle.init(rawValue:)) ?? .rounded
     }
 
     /// The resolved sidebar density: the explicit `sidebarDensity` when a KNOWN raw value, else `standard`.

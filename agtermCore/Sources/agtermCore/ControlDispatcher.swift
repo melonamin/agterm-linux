@@ -12,6 +12,25 @@ public struct ControlDispatcher {
         self.bus = bus
     }
 
+    /// Hosts whose UI loop cannot drive Swift's main-actor executor can route these synchronous
+    /// command families through the same validators as the asynchronous entry point.
+    public func dispatchSynchronous(_ request: ControlRequest) -> ControlResponse? {
+        switch request.cmd {
+        case .msgSend, .msgRead, .msgAck: return dispatchMessageCommand(request)
+        case .sessionInfo: return dispatchSessionInfo(request)
+        case .sidebarDensity: return dispatchAppCommand(request)
+        case .sessionTint, .workspaceTint: return dispatchTint(request)
+        case .pickOpen, .pickResult, .pickCancel: return dispatchPickCommand(request)
+        case .askOpen, .askResult, .askCancel: return dispatchAskCommand(request)
+        case .sessionOverlayOpen, .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayResult,
+             .sessionOverlayReload, .sessionOverlayNavigate, .sessionOverlaySubmit, .sessionOverlayCopy,
+             .sessionOverlayText, .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle,
+             .sessionOverlayJobRun, .sessionOverlayPageServe:
+            return dispatchSessionOverlayCommand(request)
+        default: return nil
+        }
+    }
+
     public func dispatch(_ request: ControlRequest) async -> ControlResponse? {
         // a receipt the host never keeps would read as a durable answer
         if request.args?.opID != nil, !actions.takesOperationReceipts {
@@ -32,7 +51,7 @@ public struct ControlDispatcher {
             return await dispatchSessionRestart(request)
         case .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus,
                 .sessionResize, .surfaceZoom, .surfaceCursor, .sessionType,
-                .sessionCopy, .sessionPaste, .sessionSelectAll, .sessionSearch, .sessionOverlayOpen,
+                .sessionCopy, .sessionPaste, .sessionPasteText, .sessionSelectAll, .sessionSearch, .sessionOverlayOpen,
                 .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayReload, .sessionOverlayNavigate,
                 .sessionOverlayResult, .sessionOverlaySubmit, .sessionOverlayCopy, .sessionOverlayText,
                 .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle, .sessionOverlayFollow,
@@ -408,16 +427,7 @@ public struct ControlDispatcher {
         case .sessionFocus:
             return actions.focusSessionPane(request.target, window: request.args?.window, pane: request.args?.pane)
         case .sessionResize:
-            switch (request.args?.ratio, request.args?.ratioDelta) {
-            case (nil, nil):
-                return ControlResponse(ok: false, error: "session.resize requires --split-ratio, --grow-left, or --grow-right")
-            case (.some, .some):
-                return ControlResponse(ok: false, error: "session.resize: --split-ratio is mutually exclusive with --grow-left/--grow-right")
-            case (.some(let ratio), nil):
-                return actions.resizeSplit(request.target, window: request.args?.window, resize: .ratio(ratio))
-            case (nil, .some(let delta)):
-                return actions.resizeSplit(request.target, window: request.args?.window, resize: .delta(delta))
-            }
+            return dispatchSessionResize(request)
         case .surfaceZoom:
             guard let mode = ControlToggleMode.parse(request.args?.mode, on: "show", off: "hide") else {
                 return ControlResponse(ok: false, error: "invalid surface zoom mode: \(request.args?.mode ?? "toggle")")
@@ -449,6 +459,17 @@ public struct ControlDispatcher {
             switch parsePane(request.args?.pane) {
             case .pane(let parsed):
                 return await actions.pasteSession(request.target, window: request.args?.window, pane: parsed)
+            case .rejected(let rejection): return rejection
+            }
+        case .sessionPasteText:
+            guard let text = request.args?.text, !text.isEmpty else {
+                return ControlResponse(ok: false, error: "session.paste.text requires text")
+            }
+            if let rejection = nulRejection(text) { return rejection }
+            switch parsePane(request.args?.pane) {
+            case .pane(let parsed):
+                return await actions.pasteSessionText(request.target, window: request.args?.window,
+                                                      pane: parsed, paneID: request.args?.paneID, text: text)
             case .rejected(let rejection): return rejection
             }
         case .sessionSelectAll:

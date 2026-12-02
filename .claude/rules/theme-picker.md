@@ -4,9 +4,17 @@ paths:
   - "agterm/SettingsModel.swift"
   - "agterm/SettingsCatalog.swift"
   - "agterm/AppActions*.swift"
+  - "agterm-linux/Sources/AgtermLinux/ThemePicker.swift"
+  - "agterm-linux/Sources/AgtermLinux/GhosttyConfigTheme.swift"
 ---
 
 ## Theme picker
+
+- Linux previews through the unpersisted `AppController.themePreviewSettings` override. Every preview
+  reader must resolve `preview ?? persisted`; otherwise libghostty config/color callbacks repaint chrome
+  with the old stored theme. Commit and the single teardown path clear the override. Cancel, window close,
+  and an empty-query Enter must also reapply the persisted theme before closing so terminal and chrome do
+  not diverge. GTK4 does not destroy a transient picker with its parent.
 
 - `.themes` is the live-preview `PaletteMode` beside `.actions` and `.sessions`. It reuses
   `CommandPalette`; `AppActions.paletteThemes()` supplies "default ghostty" (`nil`), catalog themes, and
@@ -53,6 +61,9 @@ paths:
   `settings-theme-dark` appears only while following and edits the other appearance. The primary picker
   offers nil only when not following because dual conditionals need two named themes.
 - Palette preview writes the visible slot; commit persists it and restores the captured off-screen slot.
+  Every settings write goes through `SettingsModel.save()`, which takes both theme slots from the last commit,
+  so a non-theme setter run mid-preview never persists the preview. Only the theme setters and the palette
+  commit move that committed pair.
   The effective row opens selected, so its initial preview is a no-op. A config-changing preview also
   clears per-session font zoom, and cancel does not restore zoom; this matches Settings because
   libghostty has no cheap colors-only reload.

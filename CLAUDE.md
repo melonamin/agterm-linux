@@ -1,9 +1,10 @@
 # agterm project notes
 
-agterm is a native macOS SwiftUI terminal on libghostty with a workspace-to-session sidebar.
+agterm is upstream's native macOS SwiftUI terminal on libghostty; this fork also maintains the native
+GTK4/libadwaita Linux frontend under `agterm-linux/`.
 Read `site/docs.html` for product behavior and `ARCHITECTURE.md` for modules, surface ownership, and
 C-boundary concurrency before changing the bridge.
-`README.md` is the product synopsis, not the reference.
+`README.md` is the Linux fork, installation, and maintenance synopsis, not the full product reference.
 
 ## Working norms
 
@@ -103,8 +104,8 @@ C-boundary concurrency before changing the bridge.
 
 ## Toolchain and gates
 
-- Xcodegen creates the app project; Xcode 26 builds it. Call `xcodegen`, `xcodebuild`, and `swift`
-  directly through repository scripts; `mise` is unused.
+- Upstream macOS uses Xcodegen and Xcode 26. Linux CI and releases use the workflow-pinned Swift and
+  SwiftLint versions through `mise`; repository scripts remain the source of truth.
 - Swift 6 `agtermCore` uses complete concurrency checking and has no Xcode/libghostty dependency.
 - `scripts/setup.sh` builds pinned libghostty and zmx with Homebrew `zig@0.17` and uses Xcode's
   Metal Toolchain.
@@ -150,7 +151,8 @@ C-boundary concurrency before changing the bridge.
 - After the helper binary is replaced, nehelper refuses Local Network for about 30 s while it rebuilds its
   UUID cache (`Caching 0 UUID(s)`, then `Caching 1 UUID(s) for com.umputun.agterm`); retry a failed LAN
   probe after that before treating it as a failure.
-- For maintainer work, ask before splitting a touched long file and do not raise limits reflexively.
+- For maintainer work, ask before splitting a touched long file, except in an autopilot run, which splits
+  it as needed and names the split in its report; never raise limits reflexively.
   Contributors need not refactor preexisting length; mention it without blocking or suggesting a limit bump.
 
 ## Worktrees and local builds
@@ -188,6 +190,9 @@ C-boundary concurrency before changing the bridge.
 - Debug Swift code lives in `agterm.debug.dylib`; inspect it or object files, not the stub executable.
 - For throwaway launch-time probes, append to a temp file. `NSLog` from `open -n` is unreliable; production
   logging uses `os.Logger`.
+- An instance whose control socket is bound never enters App Nap: `ControlServer` holds a
+  `userInitiatedAllowingIdleSystemSleep` activity for exactly that time (`control-api.md`).
+  An instance not serving its socket (refused, or its bind failed) can still nap, about 70 to 95 s after it is hidden.
 - `scripts/run.sh` activates an existing instance instead of loading a rebuild. Use a distinct isolated
   launch for current code.
 - Stop an isolated Live-mode Debug instance and its daemons before rebuilding the same DerivedData.
@@ -366,11 +371,9 @@ C-boundary concurrency before changing the bridge.
   Edge cases, minor bugs, and other small findings never block the PR: approve and merge, leaving a note
   for the contributor. That note is where a recipe finding ends: never file it in `docs/backlog/`, which
   is for code the project owns, and never edit a recipe's prose unprompted.
-- A recipe's Limits list only what the recipe causes or cannot do, never general agent behavior.
-  State what the recipe guarantees before a side effect, so the side effect never reads as misrouting.
-- agterm runs only on macOS, so POSIX portability is never a finding by itself. A shellcheck SC3xxx on a
-  recipe is a CI lint gate, not a runtime defect: `/bin/sh` there is bash 3.2 and `printf %q` works.
-  Never propose a bash shebang as the fix; the mac shell is zsh, and CI's `.zsh` path is `zsh -n`.
+- Upstream cookbook recipes may intentionally target macOS shells, while Linux-owned scripts and
+  adapters must meet the Linux fork's portability and packaging contracts. A shellcheck finding is a CI
+  gate, but do not change a recipe's declared shell without validating its authored platform intent.
 
 ## Website
 
@@ -382,9 +385,10 @@ C-boundary concurrency before changing the bridge.
 - Browsers cache `style.css` for 4 hours, so a page change that depends on a `style.css` change bumps the
   `?v=` on its `<link>` in every page, or cached visitors get new HTML with old CSS.
 - Hero images must match the fixed `1187 / 696` ratio, about 1.70:1; capture dense dashboards at that
-  ratio before WebP conversion; existing shots are 2374x1392. Dashboard images may floor near 200k versus
-  85-172k for single-window shots. Crossfade duration is slides times 5 seconds, delays advance by
-  5 seconds, and the opaque keyframe plateau is about `1/slides`.
+  ratio before WebP conversion; existing shots are 2374x1392. Dense shots (dashboard, agent pair) run
+  230-305k at WebP quality 70, single-window shots 90-205k at 82.
+  The index page's `#shots` grid is the one ordered list of full-window shots: its script pages the grid
+  and rotates the hero through the same figures, so a shot is added or reordered there alone.
 - Auto-fit feature grids can strand orphan cards. Use a fixed column count, explicit spans, and narrow
   media fallbacks as in `.surfaces-grid`.
 - Demo and screenshot staging shows two or three agent statuses at most, and never notification badges
@@ -393,6 +397,12 @@ C-boundary concurrency before changing the bridge.
   on agterm itself with nothing private in it. A feature that serves agents is shown with real agents on agterm,
   other sessions with made-up output; never another project's content, private folder or host names.
   Start codex with `--no-daemon`: a bare `codex` runs its hooks in the background service, which reports no status.
+- Site and README shots are staged by `agtermUITests/ScreenshotUITests` and captured with
+  `scripts/screenshots.sh [method...]` into `build/screenshots`; the script sets
+  `TEST_RUNNER_AGTERM_SCREENSHOTS=1`, without which the suite skips, and takes over the screen and
+  keyboard. Retake a shot by rerunning its scene.
+  A WKWebView's AX frame can span the whole document, so a scene positions its target relative to
+  `app.windows.firstMatch.frame`; a scroll loop bounded by the web view's own frame can scroll past it.
 
 ## Path-scoped rules
 
@@ -411,6 +421,9 @@ spans intact, and format long catalogs as lists.
 - `ui-tests.md`: launch isolation including FB11763863, AppKit/XCUITest traps, cadence.
 - `tests.md`: shared state, clocks, waits, ptys and stubs that keep any suite from flaking on CI.
 - `libghostty.md`: surfaces, rendering, AppKit, theme, overlays, cursor.
+- `main-loop.md`: pre-GTK-init GDK environment assignments, GTK/GLib deferred-work seam, main-thread hops,
+  cancellation, teardown, and Linux keyboard focus ownership across chrome construction, destructive
+  rebuilds, popovers, and terminal mode changes.
 - `app-icon.md`: adaptive Icon Composer build.
 - `ci.md`: jobs, filters, coverage, badge.
 - `release.md`: local signing, notarization, release, Homebrew, changelog.

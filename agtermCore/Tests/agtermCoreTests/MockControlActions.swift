@@ -69,7 +69,6 @@ final class MockControlActions: ControlActions {
         case hooksReload
         case hooksList
         case recentList
-        case recentClear
         case recentOpen(target: String?, window: String?)
         case browserClear
         case browserLinks(LinkOpenMode?)
@@ -104,6 +103,7 @@ final class MockControlActions: ControlActions {
         case sessionType(target: String?, window: String?, ControlSessionTypeOptions)
         case sessionCopy(target: String?, window: String?)
         case sessionPaste(target: String?, window: String?, pane: StatusPane?)
+        case sessionPasteText(target: String?, window: String?, pane: StatusPane?, paneID: String?, text: String)
         case sessionSelectAll(target: String?, window: String?)
         case sessionSearch(target: String?, window: String?, text: String?, to: String?)
         case overlayOpen(target: String?, window: String?, ControlSessionOverlayOpenOptions)
@@ -149,6 +149,7 @@ final class MockControlActions: ControlActions {
         case askResult(target: String, window: String?)
         case askCancel(target: String, window: String?)
         case restoreClear
+        case recentClear
         case restoreCapture
     }
 
@@ -745,6 +746,12 @@ final class MockControlActions: ControlActions {
 
     func pasteSession(_ target: String?, window: String?, pane: StatusPane?) -> ControlResponse {
         calls.append(.sessionPaste(target: target, window: window, pane: pane))
+        return nextSessionPasteResponse
+    }
+
+    func pasteSessionText(_ target: String?, window: String?, pane: StatusPane?, paneID: String?,
+                          text: String) -> ControlResponse {
+        calls.append(.sessionPasteText(target: target, window: window, pane: pane, paneID: paneID, text: text))
         return nextSessionPasteResponse
     }
 

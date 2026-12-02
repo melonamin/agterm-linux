@@ -230,6 +230,14 @@ struct AppSettingsTests {
             == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
     }
 
+    @Test func confirmQuitRoundTripsAndIsNotAConfigLine() throws {
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(AppSettings(confirmQuit: false)))
+        #expect(decoded.confirmQuit == false)
+        let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"theme":"Nord"}"#.utf8))
+        #expect(legacy.confirmQuit == nil)
+        #expect(AppSettings(confirmQuit: false).ghosttyConfigLines() == ["mouse-scroll-multiplier = 3", "right-click-action = paste"])
+    }
+
     @Test func confirmCloseSessionRoundTripsAndIsNotAConfigLine() throws {
         let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(AppSettings(confirmCloseSession: true)))
         #expect(decoded.confirmCloseSession == true)
@@ -522,6 +530,15 @@ struct AppSettingsTests {
         let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{ "fontSize": 16 }"#.utf8))
         #expect(legacy.flaggedViewLayout == nil)
         #expect(legacy.effectiveFlaggedViewLayout == .flat)
+    }
+
+    @Test func cornerStyleDefaultsToRoundedResolvesTolerantlyAndIsNotAGhosttyKey() throws {
+        #expect(AppSettings().effectiveCornerStyle == .rounded)
+        #expect(AppSettings(cornerStyle: "hyprland").effectiveCornerStyle == .hyprland)
+        #expect(AppSettings(cornerStyle: "bogus").effectiveCornerStyle == .rounded)
+        #expect(AppSettings(cornerStyle: "square").ghosttyConfigLines() == AppSettings().ghosttyConfigLines())
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"cornerStyle":"square"}"#.utf8))
+        #expect(decoded.effectiveCornerStyle == .square)
     }
 
     @Test func sidebarDensityDefaultsToStandardResolvesTolerantlyAndIsNotAGhosttyKey() throws {

@@ -38,16 +38,26 @@ You are inside agterm (`AGTERM_ENABLED=1`). Use:
   `agtermctl terminfo install <host>` (local-only, no socket; `-p`, `-i`, `-J`, `-F` pass through, other
   connection settings belong in `~/.ssh/config`, and the execution settings are the installer's own). The symptom it fixes is `less`, `vim` or `apt` on the remote
   warning that the terminal is not fully functional, because `TERM=xterm-ghostty` is unknown there.
-- **Logs** (unified logging, subsystem `com.umputun.agterm`):
+- **Logs** — split by platform. macOS uses unified logging with subsystem `com.umputun.agterm`:
   ```bash
   log show --predicate 'subsystem == "com.umputun.agterm"' --info --last 30m
   ```
   Categories: `GhosttyApp`, `GhosttySurfaceView`, `WatermarkRenderer`, `NotificationManager`,
-  `SettingsView`, `SettingsModel`, `CustomCommandRunner`, `ControlServer`, `launch` (startup
-  milestones, once per process).
+  `SettingsView`, `SettingsModel`, `CustomCommandRunner`, `ControlServer`, `launch` (startup milestones, once per process).
+  Linux ControlServer: GLib structured logging — journald stores the fields when the process is
+  journal-connected; otherwise GLib writes to stderr (launch agterm from a terminal to keep it).
+  Other Linux diagnostics may still write directly to stderr. ControlServer diagnostics:
+  ```bash
+  journalctl --user -t agterm GLIB_DOMAIN=ControlServer --since "30 minutes ago"
+  ```
 - **Files** — keymap `~/.config/agterm/keymap.conf`; agterm-scoped ghostty config
-  `~/.config/agterm/ghostty.conf`; settings `~/Library/Application Support/agterm/settings.json`;
-  socket path in `$AGTERM_SOCKET`.
+  `~/.config/agterm/ghostty.conf`; settings in the platform application-support directory
+  (`~/Library/Application Support/agterm/settings.json` on macOS); socket path in `$AGTERM_SOCKET`.
+- **Linux integrations** — `agtermctl integration status --json` is local and works without the app.
+  A `conflict` means agterm found unrelated content and refused to replace it. Preview repairs with
+  `agtermctl integration install hooks --dry-run --json` or `integration install skill --dry-run --json`.
+  Multi-target installs may still apply independent safe targets; the conflicting target remains untouched and exit status is `2`.
+  Pi must have created `~/.pi/agent` first; restart Pi or run `/reload` after installing or updating hooks.
 
 ### "Keymap editor won't open"
 
@@ -62,7 +72,7 @@ also no-ops with no session selected or an overlay already open.
 
 Causes, in order: a parse error (see the diagnostics); the chord conflicts with a built-in or another
 custom command and was dropped to palette-only (it still runs from `⌃⇧P`, tagged `custom`); a reserved
-chord (`ctrl+tab`, `ctrl+1`/`ctrl+2`); a first chord without a modifier or function key
+chord (`ctrl+tab`, `ctrl+1`/`ctrl+2`, or Linux `ctrl+,`); a first chord without a modifier or function key
 (`f1` through `f20`); it does not fire while a text field (inline rename, a palette, Settings)
 has keyboard focus,
 though it DOES fire from a terminal pane or an empty window (every session closed); it runs in a non-interactive
@@ -87,25 +97,39 @@ key before the terminal sees it. The items enable only when the terminal can ser
 selection, Paste needs something pasteable on the clipboard (text, or a file/web URL, which pastes as a
 shell-escaped path), Select All needs a live surface. Cut stays disabled for the terminal (it still works in
 a text field, such as the inline rename or a palette's search box). Undo and Redo are not in the menu at all:
-agterm has no undo, and ⌘Z belongs to File ▸ Reopen Closed Item. Because these are standard menu shortcuts,
-⌘C/⌘V/⌘A are NOT rebindable through `ghostty.conf`.
+agterm has no undo, and ⌘Z belongs to File ▸ Reopen Closed Item. Because these are standard macOS
+menu shortcuts, the menu's ⌘C/⌘V/⌘A equivalents are not rebindable through `ghostty.conf`. On Linux
+there is no menu layer — the bundled binds below are the only layer, and every one of them IS
+rebindable there.
 
-agterm's bundled ghostty defaults are the **fallback**, binding all three to the physical key POSITIONS
-(`super+key_c`/`super+key_v`/`super+key_a`), matched by keycode regardless of the character the layout
-prints. They fire whenever the menu equivalent does not: on a Russian/Greek/etc. layout the physical C key
-yields `с`, so the menu's ⌘C never matches and the keycode bind runs instead; likewise a ⌘C with no
-selection, or a ⌘V with nothing pasteable, leaves the menu item disabled and reaches the bind on ANY
-layout. The three binds deliberately omit ghostty's `performable:` prefix so they always consume the key,
-and one that cannot act simply does nothing. With that prefix the unperformed press fell through to key
-encoding — invisible under legacy encoding, which drops ⌘ chords on macOS, but the kitty keyboard protocol
-reports them and the program renders a stray `^[[…u` as text. This is why copy, paste, and select-all all
-keep working on a non-Latin layout. (ghostty's own
-`super+c`/`super+v`/`super+a` match the produced CHARACTER, so alone they would miss there — `super+key_a`
-in particular exists because without it ⌘A would silently do nothing on a Cyrillic layout.)
+agterm's bundled macOS ghostty defaults are the **fallback**, binding all three to the physical key
+POSITIONS (`super+key_c`/`super+key_v`/`super+key_a`), matched by keycode regardless of the character the
+layout prints. They fire whenever the menu equivalent does not: on a Russian/Greek/etc. layout the
+physical C key yields `с`, so the menu's ⌘C never matches and the keycode bind runs instead; likewise a
+⌘C with no selection, or a ⌘V with nothing pasteable, leaves the menu item disabled and reaches the
+bind on ANY layout. The three macOS fallback binds deliberately omit ghostty's `performable:` prefix so
+they always consume the key, and one that cannot act simply does nothing. With that prefix the
+unperformed press would fall through to key encoding — invisible under legacy encoding, which drops ⌘
+chords on macOS, but the kitty keyboard protocol reports them and the program renders a stray `^[[…u` as
+text. (ghostty's own `super+c`/`super+v`/`super+a` match the produced CHARACTER, so alone they would miss
+on a non-Latin layout — `super+key_a` in particular exists because without it ⌘A would silently do
+nothing on a Cyrillic layout.)
+
+On Linux there is no menu layer. The bundled layer is the ONLY layer and uses
+`performable:ctrl+shift+key_c`/`performable:ctrl+shift+key_v`/`performable:ctrl+shift+key_a`, since bare
+Ctrl+C is SIGINT. The physical-key form works across layouts when the action is available. The
+`performable:` prefix preserves ghostty's native fall-through when copy, paste, or select all cannot run.
+All three bindings are rebindable through `ghostty.conf`.
 
 To remap a shortcut ghostty still owns: a physical key name (`key_c`, `key_v`, …) matches by position on
 any layout; a bare letter (`c`, `v`) matches the produced character. Edit `~/.config/agterm/ghostty.conf`,
-then `agtermctl config reload`.
+then `agtermctl config reload`. On Linux each bundled `ctrl+shift+key_c/v/a` bind needs its own override
+line — C, V, and A are three separate binds. For example, to move copy off Ctrl+Shift+C:
+
+```
+keybind = ctrl+shift+key_c=unbind
+keybind = ctrl+shift+c=copy_to_clipboard
+```
 
 ### "My live session came back as a fresh shell"
 
@@ -129,9 +153,9 @@ Check these in order:
 - **A missing daemon is recreated, running the captured command.** A reboot or a stale daemon leaves nothing
   to attach, so agterm creates one under the saved name and replays the command that pane was running at the
   last clean quit. A fresh shell instead means no capture applied: the window was closed before the quit, the
-  machine lost power or was force-quit, the process exited before quitting, SIGTERM was used, or the command
-  is refused by `restore-denylist.conf`. `agtermctl zmx kill` is not one of these — it closes a shown split
-  or promotes a primary rather than leaving a daemon to recreate. To check what was captured, read
+  machine lost power or was force-quit, the process exited before quitting, SIGTERM was used on macOS, or the
+  command is refused by `restore-denylist.conf`. `agtermctl zmx kill` is not one of these — it closes a shown
+  split or promotes a primary rather than leaving a daemon to recreate. To check what was captured, read
   `foregroundCommand` in `windows/<id>.json` while agterm is STOPPED: the next launch moves it into memory
   and rewrites the file with nil, so a running app always shows null there.
 - **A tool asks for the microphone again after every update.** The pane was created before the session
@@ -141,14 +165,26 @@ Check these in order:
   possible, and the notification afterwards says how many sessions were covered. A session whose old process
   could not be confirmed gone gets no command restarted and the reset can be run again.
 - **After an update, an attached session still needs a key press, or a zmx change seems missing.** A live
-  session keeps the zmx it was created with through app updates. `agtermctl zmx list` marks such rows
+  session keeps the zmx it was created with through app updates.
+  On macOS, `agtermctl zmx list` marks such rows
   `outdated`; Agterm ▸ Reset Live Sessions… (or `agtermctl zmx reset --force`) recreates them on the current
   zmx, with the same cost as any reset: running work stops and agent conversations need resuming.
-- **An older live session cannot reach the local network after an update, or reports `No user exists for
-  uid 501` after a forced logout.** A changed helper build or a new login gets its own session host, and a session
-  keeps the host it started under; `agtermctl tree --json` marks it `liveHostStale`. Agterm ▸ Reset Live
-  Sessions… (or `agtermctl zmx reset --force`) moves it to the current host, with the same cost as any reset;
+- **An older live session cannot use the microphone or reach the local network after an update, or after a
+  logout cannot reach services of the ended login** (`No user exists for uid 501`, no keychain or codesign
+  identities, `pgrep` reports `sysmond service not found`, `launchctl managername` prints
+  `Could not get manager name`). A changed helper build or a new login gets its own session host, and a session
+  keeps the host it started under while that host runs; `agtermctl tree --json` marks a pane still supervised by
+  an earlier host `liveHostStale` (or `splitLiveHostStale` for its right pane). On macOS 27 and later the host can run inside the login session
+  and end with it at logout; a surviving session then reads `orphaned`, and the same reset or restart moves it. An update deletes the earlier host's program file, and macOS can then
+  refuse that session's microphone requests; a new live session still works. The mark alone is no reason to
+  reset. Agterm ▸ Reset Live Sessions… (or `agtermctl zmx reset --force`) moves it to the current host: it ends
+  and recreates the panes it selects, which can include working panes, with the same cost as any reset;
   at every launch agterm asks each earlier host to stop, and one stops once no live session runs under it.
+  One pane moves alone with `agtermctl session restart --target 'SESSION_ID' --pane left --command 'COMMAND'`,
+  the session's ID from `agtermctl tree` and the command to start (`--pane right` for the split), run from
+  another pane: it ends that pane's shell and program and starts the
+  command in a new shell; without `--command` it refuses a pane at a shell prompt. After a successful
+  restart the pane should read `supervisor` with no stale mark.
 - **Live sessions close about 30 seconds after a GUI program starts from one.** macOS force-quits a program
   switched off in System Settings ▸ General ▸ Login Items ▸ Allow in the Background, together with the
   coalition it started in (#985). On macOS 27 and later the session host runs as its own launchd job, so
@@ -292,6 +328,13 @@ The selected directory must already exist. An empty `OPENCODE_CONFIG_DIR` skips 
 Re-run it after switching major versions: v2 removes the marked v1 plugin in its selected directory; v1 leaves the v2 directory alone.
 User-owned or unreadable v1 files are preserved and reported in the install result.
 The v2 CLI plugin follows the selected session and its descendants, excluding background tabs and headless runs.
+For agy (Antigravity CLI), restart it to load the `agterm-status` hook in `~/.gemini/config/hooks.json`; it installs only
+after agy has created `~/.gemini/config`. A session held active by agy's background work releases when that work ends,
+but not when agy exits first: press Esc or Ctrl-C in that pane, or clear the status. Export
+`AGTERM_AGY_IGNORE_BACKGROUND=1` before starting agy to complete each turn regardless.
+For GitHub Copilot CLI, restart it to load `~/.copilot/hooks/agterm-status.json` (under `COPILOT_HOME` when set); it
+installs only after Copilot has created that directory. A cookbook `copilot-status-hooks.json` beside it reports every
+status twice; the installer moves an unchanged one aside.
 The installed wrapper resolves the bundled `agtermctl` itself; a bare development build instead needs
 `agtermctl` on `PATH`. Moving or replacing agterm.app invalidates the path the installer baked in — the
 wrapper then falls back to `agtermctl` on `PATH`, and with nothing there the glyph silently stops
@@ -372,7 +415,8 @@ Claude Code's hyperlink allowlist lacks that name, so it prints the URL. agterm 
 Workaround: `FORCE_HYPERLINK=1 claude` (Claude Code reads it before any terminal check), or
 `env = FORCE_HYPERLINK=1` in `~/.config/agterm/ghostty.conf` for every new shell, after a config reload
 (`agtermctl config reload` or File ▸ Reload Config) and a new session; that form also forces links into
-redirected output. `env = TERM_PROGRAM=ghostty` there does nothing: agterm applies its identity after the
+redirected output. Open rules skip OSC 8 file links, so `FORCE_HYPERLINK=0 claude` keeps printed paths
+reaching them. `env = TERM_PROGRAM=ghostty` there does nothing: agterm applies its identity after the
 config file. Do not file an agterm issue for it; the fix belongs upstream (Claude Code recognizing `agterm`
 or `TERM=xterm-ghostty`).
 

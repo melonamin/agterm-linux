@@ -7,15 +7,16 @@ Full detail for every `agtermctl` command. See `SKILL.md` for the model and addr
 
 - **Socket resolution** (when `--socket` is omitted): `AGTERM_SOCKET` is the path the running app
   bound; agtermctl resolves the same rendezvous: `<AGTERM_STATE_DIR>/agterm.sock`, else
-  `<$HOME>/Library/Application Support/agterm/agterm.sock`. Passing `--socket "$AGTERM_SOCKET"` is the
-  safe explicit form.
+  `<$HOME>/Library/Application Support/agterm/agterm.sock` on macOS or
+  `${XDG_DATA_HOME:-$HOME/.local/share}/agterm/agterm.sock` on Linux. Passing
+  `--socket "$AGTERM_SOCKET"` is the safe explicit form.
 - **`--json`**: prints the raw response object. Without it, ordinary mutations print `ok`, batch
   close/move prints the affected session count, and `tree`/`window list` print a human listing. Use
   `--json` when you need to read ids or values back.
 - **Response shape**: `{"ok": true, "result": {…}}` or `{"ok": false, "error": "<message>"}`.
   `result` carries one of: `id` (affected/new session/workspace/window), `text` (session copy/text),
   `exitCode` (overlay result), `count` (diagnostics/search), `restore` (the restore-mode policy),
-  `zmx` (the daemon inventory), `remote` (another Mac's attachable sessions, for `zmx tree`),
+  `zmx` (the daemon inventory), `remote` (another SSH host's attachable sessions, for `zmx tree`),
   `affected` (things actually changed: sessions
   for a batch close/move, daemons killed for `zmx prune`), `undoable` (beside `id` or `affected`, for
   `session close --undoable`), `tree` (the tree), `windows` (window list), `app` (the serving app's identity, for
@@ -194,14 +195,13 @@ none is held),
 read THIS to decide whether a session has a split, because a hidden split reports `split: false` while
 its pane stays alive, and it is present exactly when `splitRatio`/`splitFocused` can be),
 `splitAxis` (`vertical` for left/right or `horizontal` for top/bottom; omitted when there is no split),
-`splitRatio` (the primary-pane fraction 0.05-0.95 of the area below the titlebar, left or top, of a
-session that HAS a split,
-shown or hidden; omitted when there's no split, or while the split has never been shown — a shown split
-always reports a value, 0.5 when nothing set one) — the read side
+`splitRatio` (the primary-role pane fraction 0.05-0.95 of a session that HAS a split, shown or
+hidden; on macOS the measured area excludes the titlebar. Omitted when there is no split or it has
+never been shown; a shown split reports 0.5 when nothing set one) — the read side
 of `session resize`, record it to restore the exact divider position),
-`splitFocused` (which pane holds focus in a session that HAS a split: `true` = the split/right/bottom pane,
-`false` = the primary/left/top pane; omitted when there's no split; the read side of `session focus`, record it
-to restore focus via `session focus left|right`),
+`splitFocused` (which MODEL role holds focus in a session that HAS a split: `true` = split, `false` = primary;
+omitted when there's no split; the read side of `session focus`, record it to restore focus via
+`session focus primary|split`),
 `commandWait`/`splitCommandWait` (whether either pane's `--command` was created with `--wait` to hold open
 after exit, the read side of `session new --wait`; each omitted for a plain or non-holding pane),
 `overlay` (overlay shown),
@@ -298,7 +298,9 @@ of `{id, kind, active, visible, backedByZmx?, lead?, reconnect?, attachEnded?, p
 `left`|`right`|`scratch`|`overlay`|`overlay-left`|`overlay-right`).
 Primary/split surfaces report `backedByZmx`, a Live scratch reports `true`, and other scratches and overlays omit it. `paneID` is the surface's
 stable token, the value `--pane-id` takes; it follows the terminal through a swap and is omitted for an
-overlay or a pane whose surface is not created yet. `pendingMessages` counts the messages waiting in the
+overlay or a pane whose surface is not created yet. In Live mode a split hidden since a relaunch reports it
+while its program runs. That id names the pane even before its surface exists: `msg` and `zmx kill --pane-id` reach it,
+and a command that needs a surface refuses it until the surface exists. `pendingMessages` counts the messages waiting in the
 pane's [msg](#msg) mailbox and is omitted at zero. `remote` is `true` on an origin's main or split pane whose
 next ask, overlay or page goes to an attached Mac (see Remote sessions), omitted otherwise. `lead` is `leader`, `follower`
 or `unowned`: whether this Mac's window size is the one the pane's program sees. A pane that does not
@@ -306,7 +308,7 @@ lead is covered. Absent until the pane's terminal reports one (see Remote sessio
 `attachEnded` is `true` while a remote pane shows the "SESSION on HOST ended" panel, omitted otherwise.
 `reconnect` is present on a remote pane whose ssh lost its connection while agterm waits to attach it
 again: `failures` is the retry streak, the probes of its host that failed in a row plus one for a link
-that dropped again soon after attaching, started over by a key on the pane, a wake or a network change,
+that dropped again soon after attaching, started over by a key on the pane, a click on its panel, a wake or a network change,
 and `reason` is what ssh said on the last failed probe, omitted
 when it said nothing. Its message can help distinguish an offline host from a refused login. It goes
 when the pane is attached again or closed.
@@ -594,7 +596,8 @@ workspace (rename, delete, select, move, collapse, expand, tint and detach) refu
   target copying its split axis and ratio, and start another copy of each pane's foreground program in that
   program's working directory; a pane where a shell holds the foreground gets a plain login shell in its
   directory. Each program becomes the pane's creation command, as `session new --command` sets one, so the pane
-  closes when it exits. Every pane is checked before anything is created; a refused pane is named
+  closes when it exits. Session/pane IDs and zmx daemon names embedded in program arguments are rebound to
+  the copy's identities. Every pane is checked before anything is created; a refused pane is named
   (`left pane: vim is on the restore denylist; nothing was created`): a denylisted program, an unreadable
   foreground or working directory, unreplayable arguments or one containing a backslash, a program started by a
   name that its own PATH or directory no longer holds, a pane under a visible
@@ -741,7 +744,8 @@ error keeps those names for compatibility.
   `session text`, no `other` value. `--pane-id` takes a stable pane token (`$AGTERM_PANE_ID`, or
   `surfaces[].paneID` from `tree --json`) and types into that terminal wherever it sits now, overriding
   `--pane`. An unknown token without `--pane` fails with `unknown pane id: <id>`; with `--pane` it uses
-  that pane. `result.pane` names the pane typed into. `--select` realizes the MAIN pane only — a split pane must
+  that pane. A split still hidden since a Live relaunch has no terminal yet, so its id answers
+  `session not realized` until the surface exists, as `--pane right` does. `result.pane` names the pane typed into. `--select` realizes the MAIN pane only — a split pane must
   already exist. Also like `session text`, there is no overlay value: every `--pane` types into the surface
   UNDER a covering overlay, so the keystrokes reach the hidden shell and run there unseen until the overlay
   closes — the call still answers `ok`. That is deliberate: the panes stay drivable whatever is drawn over
@@ -769,6 +773,13 @@ error keeps those names for compatibility.
   nothing, and a second paste while the pane is copying answers `a paste is still copying`. Claude Code attaches
   a pasted image path, so ⌘V, not Ctrl-V, pastes a screenshot into Claude Code in a remote pane: its own Ctrl-V
   reads the clipboard of the host it runs on. A ghostty.conf paste binding, and the bundled one at the V position on a Latin alternative layout, paste text only there.
+- `session paste --stdin [--pane left|right|scratch] [--pane-id ID] [--target] [--window W]` — paste the text
+  read from stdin as a paste (wire `session.paste.text`), leaving the clipboard alone: bracketed when the program
+  turned bracketed paste on, so it lands unsubmitted; otherwise each newline submits. `--pane-id` takes
+  `$AGTERM_PANE_ID` and wins over `--pane`, as in `session type`. Selected control bytes, including ESC, BS, DEL, Ctrl-C,
+  Ctrl-Z, Ctrl-U and Ctrl-W, become spaces; other control bytes and tab pass through, and without bracketed paste each LF
+  arrives as CR. Empty stdin and NUL are refused. An app predating it rejects the request before pasting, usually with `the running app is too old for text paste`. agterm-server
+  refuses it directly; a Mac showing a server row pastes through its own pane.
 - `paste receive` — internal, run by agterm over ssh on the host where a pasted file must land; never run it by
   hand.
 - `session select-all [--target] [--window W]` — select the session's entire terminal buffer (main pane),
@@ -825,7 +836,8 @@ error keeps those names for compatibility.
   builtin or a loop included), when the program cannot be read (`sudo`, `top`), when its directory is
   unavailable or when it is in `restore-denylist.conf`; pass `--command` then. An empty `--command`
   is an error, never a replay. The pane keeps its place, stable id and `AGTERM_*` environment and
-  starts blank; nothing is typed. Works on a hidden split and in a background window. Reply after the new
+  starts blank; nothing is typed. Works on a hidden split and in a background window, except that a split still
+  hidden since a Live relaunch on the Mac running it answers `session not realized` until its surface exists. Reply after the new
   shell exists: `restart.oldPid`, `restart.newPid`, `restart.paneID`, `pane`. Those are the pane's shells;
   read the program from `tree`'s `foreground`/`splitForeground`. Live sessions mode, a local pane or a row of
   an agterm-server window (its server restarts it; an Ended row there takes `--command` on the left pane), or a
@@ -844,7 +856,7 @@ error keeps those names for compatibility.
   surface is not ready. The new primary supplies `tree`'s `cwd`/`title`/`foreground`/`restoreCommand`/
   `commandWait`; the other side supplies `splitCwd`/`splitForeground`/`splitRestoreCommand`/`splitCommandWait`.
 - `session lead [--pane left|right|scratch] [--target] [--window W]`: take the lead of a pane for this Mac, as a
-  key press on its cover does; the pane is then covered on the other Mac. Ok when it already leads,
+  key press or click on its cover does; the pane is then covered on the other Mac. Ok when it already leads,
   `pane has no lead to take` when its terminal reports none, `the scratch terminal has no lead` for a scratch
   outside Live sessions. Read back `surfaces[].lead`.
 - `session scratch [on|off|toggle] [--command CMD] [--follow] [--target] [--window W]` — a third, full-coverage
@@ -864,14 +876,15 @@ error keeps those names for compatibility.
   is refused while the session is not connected, or when that host's agterm is too old to show its scratch.
 - `session focus [primary|split|left|right|top|bottom|other] [--target] [--window W]` - move keyboard focus between the two
   split panes (`other` toggles, the default). Errors when the session has no split. Works whether the
-  split is shown in either orientation or hidden (maximized). When hidden, focusing a pane swaps which one shows.
+  split is shown in either orientation or hidden (maximized). When hidden, focusing a pane swaps which one
+  shows. Primary/split address model roles; left/right/top/bottom address physical sides.
 - `session resize (--split-ratio R | --grow-left D | --grow-right D | --grow-primary D | --grow-split D | --grow-top D | --grow-bottom D) [--target] [--window W]` - move the
   split DIVIDER (the divider is otherwise mouse-only: drag it, or double-click it for an even split. No
   GUI/menu/keymap action reaches any other fraction, so bind a key by mapping a
   `command "agtermctl session resize …"` custom action). Provide exactly one form:
-  `--split-ratio` sets the absolute primary-pane fraction of the area below the titlebar (`0..1`, left
-  or top). The grow options are
-  equivalent role/position aliases: primary/left/top versus split/right/bottom. The result is clamped to
+  `--split-ratio` sets the absolute primary-role pane fraction (`0..1`; on macOS the pane area excludes
+  the titlebar). Primary/split grow selectors follow model roles; left/right/top/bottom follow physical
+  sides. The result is clamped to
   `0.05..0.95` and persisted, and the applied (clamped) fraction is printed (and returned as `result.ratio`
   under `--json`). Errors when the session has no split. Resizing a hidden split updates the stored
   fraction; it takes effect when the split is next shown.
@@ -1162,7 +1175,7 @@ error keeps those names for compatibility.
   program overlay; a page stays up until it is closed. `--companion` opens the page as a companion session
   instead of in the overlay slot; see the entry after `--url`. The panel carries a strip
   naming the file shown or the page's origin, then the page title dimmed, with a close button; `--navigation` adds
-  back, forward, reload, open in browser, and Show in Finder for a file or Copy Link for a URL, worth it
+  back, forward, reload, open in browser, and Show in Finder (macOS) or Show in Files (Linux) for a file or Copy Link for a URL, worth it
   when the page links to others. `--chromeless` drops the strip so the page fills its panel (the session or
   pane without `--size-percent`; the sidebar and title bar stay); it closes with ⌘W (`close_session`,
   rebindable), a `data-agterm="session.overlay.close"` button of its own, or `session overlay close`.
@@ -1598,6 +1611,32 @@ Two simpler routes fail and are why the overlay is needed: emitting graphics esc
 tool stdout (the harness escapes the control bytes) and running an image viewer in the agent's tool
 shell (no controlling terminal — `/dev/tty` errors). See examples.md for usage.
 
+## Linux integration management
+
+These Linux-only commands inspect or install local files and never connect to the agterm control
+socket. They work when the app is stopped, ignore `--socket`, and operate separately from the runtime control commands above.
+
+- `integration status [--json]` — inspect the command-line tool, Claude Code hooks, Codex hooks, Pi hooks, OpenCode plugin, and
+  agent skill in that stable order. JSON is `{"items":[...]}`; each item has `kind`, `state`, `path`,
+  optional `version`, and `detail`. `state` is `not-installed`, `installed`, `update-available`,
+  `partial`, `conflict`, or `unavailable`.
+- `integration install hooks [--dry-run] [--json] [--opencode-version v1|v2|skip]` — preview or safely apply the agent
+  hook plan. OpenCode uses the detected major or an existing managed entrypoint; an unknown major is skipped unless chosen. It preserves settings, symlinks, file modes, and backups; malformed files or unrelated
+  custom hooks are conflicts.
+- `integration install skill [--dry-run] [--json]` — preview or safely install/update the bundled
+  skill in detected Claude Code and Codex destinations. It replaces only agterm-managed content.
+
+Install JSON contains `kind`, `steps`, `warnings`, `conflicts`, and `canApply`; applied output also
+contains structured per-operation results and protected targets skipped while independent safe targets were applied.
+`--dry-run` never writes. Exit `2` means a protected
+conflict, `4` means a write failed after preview, `1` means unavailable bundled resources, and `64`
+means a malformed command line.
+
+DEB/RPM installations report `/usr/bin/agtermctl` as package-managed and leave updates to the package
+manager. Tar and development builds can create an agterm-owned `~/.local/bin/agtermctl` launcher from
+Preferences ▸ Integrations. AppImage and Flatpak builds do not create a launcher into a temporary or
+sandbox-local executable path.
+
 ## window
 
 - `window new [name] [--minimized]` — create and open a window; returns its id. It replies only once
@@ -1614,14 +1653,16 @@ shell (no controlling terminal — `/dev/tty` errors). See examples.md for usage
   height, display}` in the SAME units `window move`/`window resize` take — `x`/`y` top-left relative to
   `display`, y down — omitted for a closed window; the read side of `window move`/`window resize`, so
   record it, move/resize, then restore the exact frame), plus `fullscreen`, `zoomed` and `minimized`
-  (whether the window is in native full screen / zoomed-to-screen / minimized to the Dock — the read side
+  (whether the window is in native full screen / zoomed-to-screen / minimized — the read side
   of `window fullscreen` / `window zoom` / `window minimize`, so a script can act idempotently; all omitted
-  for a closed window). A MINIMIZED window still reports its `geometry` — the frame it comes back to — so a
+  for a closed window). On macOS, a minimized window still reports its `geometry` — the frame it comes back to — so a
   re-align script can include one. The `geometry`/`fullscreen`/`zoomed`/`minimized` fields stay current —
   the cache is refreshed when a window moves/resizes/zooms/enters or exits full screen/minimizes or
   restores, so a hand-drag or GUI toggle is reflected without needing another command. (`autoFollowMs`
   still reflects the last cache refresh, since a settings change is rare; and unlike `tree`, `window.list`
   does NOT carry `idleMs` — the live idle metric would freeze in the cache.)
+  The GTK Linux frontend omits `geometry`: it restores and clamps size, but GTK4 does not provide
+  reliable restorable x/y placement on Wayland or X11.
 - `window select <id>` — raise it if open, else open it.
 - `window go --to next|prev` — raise the next/previous OPEN window in library order, wrapping. Relative
   to the active window, so it takes no id and no `--window`. Only open windows are stepped through: a
@@ -1644,7 +1685,7 @@ shell (no controlling terminal — `/dev/tty` errors). See examples.md for usage
   The window must be open. This is the control half of the double-click-on-header gesture (a plain green-button
   click does native full screen, not zoom — Option-click the green button to zoom); `resize`/`move` are
   control-native, but `zoom` mirrors a GUI action.
-- `window fullscreen <id>` — toggle NATIVE macOS full screen (a separate Space, auto-hidden menu bar),
+- `window fullscreen <id>` — toggle native full screen (a separate Space on macOS; desktop full screen on Linux),
   via `NSWindow.toggleFullScreen`. A second call exits. The window must be open. This is the control half
   of ⌃⌘F (rebindable as `toggle_fullscreen`), View ▸ Enter/Exit Full Screen, and the green
   traffic-light button — distinct from `zoom`, which only maximizes the frame in the same Space.
@@ -1814,7 +1855,7 @@ own pane overlay shows a label instead: `HTML overlay` with the page's file or o
 it has one, or `Program overlay` with its command when available. The page or program is not rendered in
 the grid. HUDs and floating overlays do not produce covers.
 
-The most-recently-used grid also has a GUI opener: **⌘⇧G** (the `dashboard` built-in action, rebindable
+The most-recently-used grid also has a GUI opener: **⌘⇧G** on macOS or **Ctrl⇧M** on Linux (the `dashboard` built-in action, rebindable
 in `keymap.conf`), **Navigate ▸ Dashboard**, and the command palette's **Dashboard** entry all TOGGLE the
 frontmost window's dashboard: open it over the window's most-recently-used sessions auto-sized (identical to
 `dashboard --mru --auto-size`) when closed, close it when open. It is a no-op while terminal zoom is active.
@@ -1835,10 +1876,10 @@ font untouched. The applied size and mode read back on the tree's top-level `das
 `dashboardHighlighted` (each a `<session-id>:left`/`<session-id>:right` pane ref).
 
 The dashboard and terminal zoom are **mutually exclusive**: opening a dashboard closes any active zoom,
-and a zoom becoming active while the dashboard is open closes the dashboard. Opening (and closing) the
-dashboard resizes each pane's pty to (and back from) its cell, so a running program receives a resize
-event and may redraw — "view-only" means no input reaches the cell, not that the pane's process is
-untouched.
+and a zoom becoming active while the dashboard is open closes the dashboard. On macOS, opening (and
+closing) reparents each pane and resizes its pty to (and back from) its cell. Linux instead mirrors each
+live pane at its existing geometry without reparenting its GL surface; fixed and automatic font modes can
+still resize the pane's grid temporarily. In either case, "view-only" means no input reaches a cell.
 
 Invalid invocations error (rejected at the CLI and re-checked server-side): `--font-size` with
 `--auto-size`, a non-positive `--font-size`, `--close` combined with ids, `--mru`, or a font option,
@@ -2072,7 +2113,7 @@ expect points to convert to columns without one.
 
 ## notify
 
-`agtermctl notify <body> [--title T] [--target] [--window W]` — post a macOS desktop notification
+`agtermctl notify <body> [--title T] [--target] [--window W]` — post a desktop notification
 attributed to a session (default: the active session of the frontmost window). `--title` defaults to
 the session name. Clicking the banner reveals that session. A session keeps one such banner: a newer
 `notify` replaces it, the session's OSC 9/777 banners do not, and focusing the session removes it.
@@ -2102,10 +2143,10 @@ terminal, and the receiver reads it when it chooses. Mailboxes live in the runni
 is drawn on screen.
 
 - `agtermctl msg send TEXT|--stdin (--to SESSION:PANE ... | --all [--workspace W]) [--as SESSION:PANE-ID]`
-  (`msg.send`). PANE is a pane id (`surfaces[].paneID` from `tree --json`) or `left` (alias `primary`, `top`), `right`
+  (`msg.send`). PANE is a pane id (`surfaces[].paneID` from `tree --json`, or the session's `scratchPaneID` for a hidden scratch) or `left` (alias `primary`, `top`), `right`
   (`split`, `bottom`) or `scratch`, resolved once at send time; a bare session is an error. Aliases of one pane are delivered
   once. `--all` reaches every live pane in every open window except the sender and remote rows;
-  `--workspace` narrows it (`root` for the top-level sessions). A split hidden since launch has no terminal yet and is not a live pane.
+  `--workspace` narrows it (`root` for the top-level sessions). In Live mode a pane with no terminal yet, such as a split or scratch hidden since a relaunch, is live while its program runs.
   The reply carries `messageID` (shared by every copy), `delivered` (canonical `SESSION:PANE-ID`
   addresses) and `rejected` (`{address, reason, detail?}`, reason `mailbox full` or `unknown pane`; `detail`
   says more, as `remote session` does). The CLI prints the id, one stderr line per rejection (the detail when
@@ -2233,7 +2274,7 @@ Key Mapping). Four verbs, line-based; blank lines and `#` comments ignored:
   (`ctrl+a>ctrl+l ctrl+l`); holding the tail autorepeats it. Any other key ends the window and is matched
   afresh. A tail without a modifier (`ctrl+a>n`) takes that letter when typed within the window. Only a
   leader sequence can repeat: `keymap list` reports `repeats` true only when one survived.
-- `global-hotkey <chord>` — bind ONE system-wide chord that summons the quick terminal while any
+- `global-hotkey <chord>` — on macOS, bind ONE system-wide chord that summons the quick terminal while any
   application is frontmost. Unset unless the line is present. Exactly one chord: no alternatives, no
   leader sequence, and it needs a modifier unless it is a function key.
   A second line replaces the first.
@@ -2262,6 +2303,9 @@ Key Mapping). Four verbs, line-based; blank lines and `#` comments ignored:
   a renderer must not feed the file's HTML unescaped to `overlay open --html`, whose page drives agterm
   through `data-agterm` tags; show the file itself with `--markdown` or `--text`.
 
+On Linux, the verb is accepted for shared configuration compatibility but is not registered with the
+desktop or compositor. Quick Terminal remains in-window and its ordinary `quick_terminal` map is app-local.
+
 Custom commands keep banner-only failure reporting by default, subject to the notification setting.
 To add a ten-second failure panel, put `--error-hud` after the optional chord, before the shell body:
 
@@ -2288,7 +2332,7 @@ Either verb's chord token may hold **alternatives** joined by `|`, with no space
 `map cmd+t|ctrl+space>s toggle_split` fires the action from either. A built-in's first single-chord alternative the menu can carry becomes its menu shortcut (one that
 names a reserved chord or a bare arrow is diagnosed and dropped, and the next single chord takes the slot);
 every other alternative, and every alternative of a `command`, is delivered by a key monitor and so must
-start with a modifier or a function key. `global-hotkey` is outside all of this:
+start with a modifier or a function key. On macOS, `global-hotkey` is outside all of this:
 the OS owns it and wins, agterm frontmost included, so a chord it shares with a menu action
 fires the panel and the menu binding never sees it. A `map` line with no single-chord alternative
 (`map ctrl+a>s toggle_split`) leaves the action with NO menu shortcut — its shipped default is gone, not
@@ -2336,6 +2380,12 @@ so `{AGT_SESSION_NAME}` and `{AGT_SESSION_PWD}` are as untrusted as `{AGT_SELECT
   the command must find the same shell later. A chord fired inside an overlay carries the token of the
   pane the overlay covers, the one `{AGT_PANE}` names. Empty for a launcher fired with no session.
 - Plus the other `$AGT_*` context vars the runner exports.
+
+Linux runs custom commands detached with stdin and stdout connected to `/dev/null`.
+A spawn error or non-zero exit appears as a transient toast in the originating window while that
+controller incarnation remains open.
+With `--error-hud`, stderr is captured and a short-lived HUD shows the failure and diagnostic on the
+target session or pane; without that option stderr is discarded.
 
 Built-in action names for `map` include: `new_window`, `new_workspace`, `new_session`,
 `open_directory`, `rename_session`, `duplicate_session`, `new_companion`, `duplicate_companion`, `convert_companion`, `close_session`, `reopen_recent`, `undo_close`, `clear_status`, `increase_font_size`,
@@ -2458,6 +2508,13 @@ output prints `ok`. App-global (no `--window`). The GUI's live-preview picker (V
 is keyboard-only — committing it replaces the CURRENT appearance's side when syncing (the pair is
 kept); over the socket `theme set` is the commit, with no preview.
 
+## recent
+
+`agtermctl recent clear` — clear the app-wide list of recently closed sessions and workspaces.
+The same operation is available as **Clear Recent Items** in the Linux command palette and
+**File ▸ Open Recent ▸ Clear Menu** on macOS.
+Returns `result.affected`, the number of entries removed; app-global (no `--window`).
+
 ## restore modes
 
 **Settings ▸ General ▸ Restore sessions** chooses one global launch mode. The process keeps the mode it
@@ -2472,9 +2529,9 @@ Closing agterm or sending it SIGTERM ends the attach clients and leaves live dae
 also captures each live pane's foreground command, so a daemon missing after an orderly machine restart is
 recreated under the same name running that command. Four cases still come back as a
 fresh shell: a pane in a window closed before the quit, a hard power loss or force quit that never reached
-capture, a command refused by `restore-denylist.conf` or carrying control bytes, and SIGTERM, which leaves
-the daemons running but skips the clean-quit capture. A session or split that is explicitly deleted has its
-daemon killed after the undo grace period.
+capture, a command refused by `restore-denylist.conf` or carrying control bytes, and SIGTERM on macOS, which
+leaves the daemons running but skips the clean-quit capture (Linux quits cleanly on SIGTERM). A session
+or split that is explicitly deleted has its daemon killed after the undo grace period.
 Switching to Fresh shells or Re-run commands and restarting ends every detached live process in the state
 directory. A launch that still requests Live sessions but cannot use it preserves those processes.
 
@@ -2529,7 +2586,8 @@ clients. That is the resting state after you close a window, not a leak, which i
 state is its own column. A claim's `pane` is `left`, `right`, or `scratch` for a Live scratch's daemon. `unknown` means the pane inventory was incomplete, so no row can be called an orphan.
 The header also carries `endpoint.executable` and `endpoint.socketDirectory`, which is what another machine
 needs to reach these daemons; a server older than remote sessions omits the key. A row whose daemon was
-created before the recorded first launch with this zmx build carries `outdated: true` (omitted otherwise).
+created before the recorded first launch with this zmx build carries `outdated: true` (omitted otherwise;
+macOS only, Linux never sets it).
 
 `agtermctl zmx screen NAME [--all|--lines N]` — print one daemon's screen as plain text. NAME is the
 daemon name `zmx list` prints, not a session id, so it reaches a pane whose window is closed;
@@ -2559,14 +2617,15 @@ the role now names another pane, and an app too old for it refuses with
 `the running app is too old for a pinned pane kill`. On a session attached from another host the kill runs on that
 host, pinned to its pane.
 
-`agtermctl zmx reset --force` — Agterm ▸ Reset Live Sessions… without the dialog. A live session created
+`agtermctl zmx reset --force` — macOS only; Linux answers unsupported.
+Agterm ▸ Reset Live Sessions… without the dialog. A live session created
 before the session host existed keeps its own macOS permission identity, so every new version of a tool in
 it asks for the microphone again; the reset ends those sessions' processes at the next launch and recreates
 them under the host, starting their captured commands again where possible. It also covers every session
 whose daemon predates the recorded first launch with this zmx build: live sessions keep the zmx they started
 with through updates, so they miss a zmx change until recreated. It also moves every session still under
-the session host of an earlier agterm build or login, which can block local network access after an
-update, to the current host; at every launch agterm asks each earlier host to stop, and one stops once no live session runs under it. agterm quits and reopens itself
+the session host of an earlier agterm build or login, which can block microphone or local network access
+after an update, to the current host; at every launch agterm asks each earlier host to stop, and one stops once no live session runs under it. agterm quits and reopens itself
 right after answering, so running work in the affected sessions stops and agent conversations may need to be
 resumed by hand; run from inside one of those sessions it kills the calling shell. Other supervised
 sessions are left alone. It refuses outside Live sessions mode, while a mode change waits for a restart,
@@ -2583,6 +2642,10 @@ same answer a target that does not exist gets.
 `agtermctl zmx tree [HOST]` — attachable sessions across EVERY open window. With a `HOST` it reads another
 Mac over ssh; with none it reports this app's own, which is exactly the form the remote call runs on the
 far side, so it is also how to see what another machine would answer without sshing anywhere.
+The Linux port supports `zmx tree`, `attach`, `present`, and `session lead` between Linux hosts with
+the same protocol and presenter behavior described below. In that workflow, references to a Mac mean
+the corresponding origin or attaching Linux host. The origin must run Live sessions with bundled zmx,
+and noninteractive SSH must find its `agtermctl`.
 `result.remote` carries `endpoint` (the zmx `executable` and `socketDirectory`), `host` when one was given,
 `presentation` (the presentation protocol version, absent from an app too old to stream),
 and `sessions`, each with `id`, `name`, `windowID`/`windowName` and `workspaceID`/`workspaceName` (show the
@@ -2780,7 +2843,7 @@ every pane at once; the same panes on the Mac the session runs on are covered ("
 Each pane's `lead` in `tree` reads `leader`, `follower` or `unowned`. It is absent when the pane has no
 daemon to lead, which is every local pane outside Live sessions mode (`agtermctl restore mode`), and when
 an agterm on either side predates the lead. `agtermctl session lead [--pane left|right]` takes the lead
-for this Mac, as pressing a key on the cover does.
+for this Mac, as a key press or click on the cover does.
 
 A pane or scratch that reconnects after its ssh dropped takes the lead back when this Mac led it at the drop and
 nobody has used it since: this Mac's lost connection still holds the lead, or another Mac took it only

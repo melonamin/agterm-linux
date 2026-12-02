@@ -40,7 +40,7 @@
     <meta name="theme-color" content="#191d20" />
     <link rel="preload" href="/assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/assets/fonts/ibm-plex-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="/style.css?v=3" />
+    <link rel="stylesheet" href="/style.css?v=4" />
     <style>
       .doc-v2 h2 { font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 28px; letter-spacing: -0.02em;
         margin: 0 0 16px; padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
@@ -280,10 +280,10 @@
               margin: 0 0 20px;
             "
           >
-            agterm
+            agterm-linux
           </h1>
           <p style="font-size: 19px; line-height: 1.6; color: #bfbab0; margin: 0 0 8px">
-            A native macOS terminal with a deliberately small interface and a full control API.
+            The GTK4/libadwaita Linux port of agterm, tracking the upstream terminal and control model.
           </p>
 
           <!-- OVERVIEW -->
@@ -316,6 +316,12 @@
               For the real terminal work — rendering, VT parsing, and shell I/O — agterm embeds
               <a href="https://ghostty.org" style="color: #6d82f3">Ghostty</a>'s engine (libghostty); everything above is agterm's
               own.
+            </p>
+            <p style="font-size: 16px; line-height: 1.7; color: #cbc6bc; margin: 0 0 24px">
+              The maintained Linux branch tracks exact upstream v0.39.1, including companion sessions, row tints,
+              overlay visibility and point sizing, native ask forms, remote file pages, and Live sessions with zsh or fish.
+              GTK4 restores window size but not position: Wayland compositors own placement,
+              and the Linux frontend omits unsupported x/y geometry on both Wayland and X11.
             </p>
             <div
               style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 8px"
@@ -384,63 +390,212 @@
           </section>
 
           <!-- INSTALL -->
-          <section id="install" class="doc-v2" style="scroll-margin-top: 88px; padding-top: 56px">
-<h2>Install</h2>
-<p>Signed, notarized builds for Apple Silicon (arm64) Macs running macOS 14 or later are published on the <a href="https://github.com/umputun/agterm/releases">releases page</a>. They open without any Gatekeeper workaround.</p>
-<p><strong>Homebrew</strong></p>
-<pre class="bash"><code>brew install --cask umputun/apps/agterm</code></pre>
-<p>The cask also installs the <code>agtermctl</code> command-line tool, so cask users do not need the in-app installer for it.</p>
-<p><strong>Direct download.</strong> Download the latest <code>.dmg</code> from the <a href="https://github.com/umputun/agterm/releases">releases page</a>, open it, and drag agterm.app into <code>/Applications</code>.</p>
-<h3 id="install-updates">Updates</h3>
-<p>On its second launch a published release asks once whether to check for updates automatically; allowed, it checks once a day. <strong>agterm ▸ Check for Updates…</strong> checks at once either way. A Homebrew install updates itself the same way, and <code>brew upgrade</code> acts only when the cask is newer than the installed app. A build you make yourself never updates itself.</p>
-<ul>
-<li>A version a background check finds while you work shows as a blue arrow at the right end of the title bar; right after launch, or when you come back after a while away, agterm opens the update window instead. Click the arrow for the release notes and Install.</li>
-<li>With <strong>Update available</strong> off in <a href="#settings-interface">Settings ▸ Interface</a>, or the toolbar hidden, a new find opens the update window. Turning it off while the arrow shows only hides the arrow: the update waits for <strong>Check for Updates…</strong>.</li>
-<li>Installing asks to restart. With <a href="#restore-live">Live sessions</a> the dialog says your sessions keep running and reconnect; otherwise it says which shells end. <strong>Later</strong> keeps agterm open, and the next quit asks again.</li>
-<li>Started with a custom <code>AGTERM_STATE_DIR</code>, agterm comes back without it after the restart; reopen it with the same <code>AGTERM_STATE_DIR</code> to reconnect, as the dialog says.</li>
-<li><code>agtermctl update check</code> checks from a script with no alert of its own and opens the update window only when there is something to install; <code>agtermctl version</code> shows whether checks are automatic and when the last one ran.</li>
-</ul>
-<h3 id="install-help">Optional Help-menu installers</h3>
-<p>None is needed to use agterm as a terminal; each connects it to a wider workflow, and you can run any of them later. The first launch on a Mac points them out in a welcome dialog that offers the skill and the status hooks and never appears again.</p>
-<table>
-<colgroup>
-<col style="width: 50%" />
-<col style="width: 50%" />
-</colgroup>
-<thead>
-<tr>
-<th>Help menu item</th>
-<th>What it does</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>Install Command Line Tool…</strong></td>
-<td>puts the bundled <code>agtermctl</code> on your PATH as a link in <code>/usr/local/bin</code>. When it can write there it links without a prompt; otherwise, as on a clean Apple Silicon Mac where that folder is root-owned, macOS asks once for an administrator password. The Homebrew cask already installs it</td>
-</tr>
-<tr>
-<td><strong>Install Agent Status Hooks…</strong></td>
-<td>lets a coding agent (Claude Code, Codex, Pi, OpenCode and others) report its state on its session's row, so you can tell which of several agents is working, blocked or finished (<a href="#status">Agent status</a>)</td>
-</tr>
-<tr>
-<td><strong>Install Agent Skill…</strong></td>
-<td>teaches Claude Code or Codex to drive agterm through <code>agtermctl</code>, so an agent in a session can build its own layout, run overlays and manage windows without you explaining the API. It also knows the <a href="https://github.com/umputun/agterm/tree/master/cookbook">cookbook</a>: ask it to list the recipes, set one up, or read one for reference. It needs the command-line tool</td>
-</tr>
-</tbody>
-</table>
-<p><strong>The skill as a plugin.</strong> The same skill is published as a plugin from the repository: <code>claude plugin marketplace add umputun/agterm</code>, then <code>claude plugin install agterm@agterm</code>, or the matching <code>codex plugin</code> commands.</p>
-<ul>
-<li>Use the plugin or the Help menu installer, not both: with two copies of the skill, which one the agent picks is undefined.</li>
-<li>Adding the marketplace clones this whole repository. Both CLIs take <code>--sparse</code> on <code>marketplace add</code> to limit the checkout; it has to cover the marketplace manifest as well as <code>plugins/agterm</code>.</li>
-</ul>
-<h3 id="install-source">Build from source</h3>
-<p>Requires macOS 14+, Xcode 26 with <code>xcodegen</code> on PATH (plus its Metal Toolchain), and Homebrew.</p>
-<pre class="bash"><code>scripts/setup.sh              # build libghostty and stage resources (safe to rerun)
-scripts/run.sh                # generate the Xcode project, build Debug, launch
-cd agtermCore &amp;&amp; swift test   # unit tests, no Xcode needed</code></pre>
-<p>The app bundles the CLI, but <code>agtermctl</code> also builds on its own from the <code>agtermCore</code> Swift package, without Xcode or libghostty:</p>
-<pre class="bash"><code>cd agtermCore &amp;&amp; swift build -c release   # binary at agtermCore/.build/release/agtermctl</code></pre>
-</section>
+          <section id="install" style="scroll-margin-top: 88px; padding-top: 56px">
+            <h2
+              style="
+                font-family: &quot;JetBrains Mono&quot;, monospace;
+                font-weight: 700;
+                font-size: 28px;
+                letter-spacing: -0.02em;
+                margin: 0 0 16px;
+                padding-bottom: 12px;
+                border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+              "
+            >
+              Install
+            </h2>
+            <div
+              style="
+                background: rgba(109, 130, 243, 0.08);
+                border: 1px solid rgba(109, 130, 243, 0.28);
+                border-radius: 10px;
+                padding: 14px 18px;
+                margin: 0 0 22px;
+                font-size: 14px;
+                color: #b9c1f5;
+                line-height: 1.6;
+              "
+            >
+              <strong style="color: #6d82f3; font-family: &quot;JetBrains Mono&quot;, monospace">Linux fork</strong> — Relocatable
+              Linux artifacts are published on the
+              <a href="https://github.com/melonamin/agterm-linux/releases" style="color: #6d82f3">agterm-linux releases page</a>.
+              macOS users should use the upstream agterm releases.
+            </div>
+            <p style="font-size: 16px; line-height: 1.7; color: #cbc6bc; margin: 0 0 20px">
+              Linux artifacts bundle agterm, the Swift runtime, libghostty, zmx, and Ghostty resources. GTK4, libadwaita, and WebKitGTK 6.0 come from
+              the host distribution. Extract the tarball and run <code>./agterm-linux/bin/agterm-linux</code>.
+            </p>
+            <h3
+              style="
+                font-family: &quot;JetBrains Mono&quot;, monospace;
+                font-weight: 600;
+                font-size: 17px;
+                color: #e6e1d7;
+                margin: 28px 0 12px;
+              "
+            >
+              macOS upstream (Homebrew)
+            </h3>
+            <div
+              style="
+                background: #15191c;
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                border-radius: 10px;
+                padding: 16px 18px;
+                font-family: &quot;JetBrains Mono&quot;, monospace;
+                font-size: 14px;
+                color: #e6e1d7;
+                overflow-x: auto;
+              "
+            >
+              <span style="color: #6d82f3">$ </span>brew install --cask umputun/apps/agterm
+            </div>
+            <p style="font-size: 15px; line-height: 1.65; color: #949ba4; margin: 14px 0 0">
+              The cask also installs the
+              <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #e6e1d7">agtermctl</span> command-line tool,
+              so cask users shouldn't run the in-app installer as well.
+            </p>
+            <h3
+              style="
+                font-family: &quot;JetBrains Mono&quot;, monospace;
+                font-weight: 600;
+                font-size: 17px;
+                color: #e6e1d7;
+                margin: 28px 0 12px;
+              "
+            >
+              Direct download
+            </h3>
+            <p style="font-size: 15px; line-height: 1.65; color: #949ba4; margin: 0">
+              Download the latest
+              <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">.dmg</span> from the
+              <a href="https://github.com/umputun/agterm/releases" style="color: #6d82f3">releases page</a>, open it, and drag
+              <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">agterm.app</span> into
+              <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">/Applications</span>.
+            </p>
+            <h3
+              style="
+                font-family: &quot;JetBrains Mono&quot;, monospace;
+                font-weight: 600;
+                font-size: 17px;
+                color: #e6e1d7;
+                margin: 28px 0 12px;
+              "
+            >
+              Optional Help-menu installers
+            </h3>
+            <p style="font-size: 15px; line-height: 1.65; color: #949ba4; margin: 0 0 14px">
+              None are needed to use agterm as a terminal; each connects it to a wider workflow, and you can run any of them later. The
+              first launch on a machine points them out in a welcome dialog, which offers the skill and the status hooks and never
+              appears again.
+            </p>
+            <ul style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 12px">
+              <li style="font-size: 15px; line-height: 1.6; color: #cbc6bc; padding-left: 22px; position: relative">
+                <span
+                  style="position: absolute; left: 0; top: 1px; color: #6d82f3; font-family: &quot;JetBrains Mono&quot;, monospace"
+                  >›</span
+                ><strong style="color: #e6e1d7">Install Command Line Tool…</strong> puts the bundled
+                <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">agtermctl</span> on your PATH (a
+                symlink in <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">/usr/local/bin</span>)
+                so you can script the app. When that directory is writable by you it links with no prompt; when it is root-owned,
+                which is the case on a clean Apple Silicon Mac, macOS asks once for an administrator password. The Homebrew cask
+                already installs it.
+              </li>
+              <li style="font-size: 15px; line-height: 1.6; color: #cbc6bc; padding-left: 22px; position: relative">
+                <span
+                  style="position: absolute; left: 0; top: 1px; color: #6d82f3; font-family: &quot;JetBrains Mono&quot;, monospace"
+                  >›</span
+                ><strong style="color: #e6e1d7">Install Agent Status Hooks…</strong> lets a coding agent (Claude Code, Codex, Pi, OpenCode, or
+                others) report its state onto its session's row, so you can tell which of several running agents is active,
+                blocked, or finished.
+              </li>
+              <li style="font-size: 15px; line-height: 1.6; color: #cbc6bc; padding-left: 22px; position: relative">
+                <span
+                  style="position: absolute; left: 0; top: 1px; color: #6d82f3; font-family: &quot;JetBrains Mono&quot;, monospace"
+                  >›</span
+                ><strong style="color: #e6e1d7">Install Agent Skill…</strong> teaches Claude Code or Codex how to drive agterm
+                through <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">agtermctl</span>, so an
+                agent inside a session can build its own layout, run overlays, and manage windows without you explaining the API.
+                It also knows the cookbook, so you can ask it to list the available recipes, set one up for you, or read one for
+                reference when a workflow is hard to get right.
+                It drives the app through the CLI, so install that one too. The same skill is also published as a plugin from the
+                repository — <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc"
+                  >claude plugin marketplace add umputun/agterm</span
+                >
+                then
+                <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc"
+                  >claude plugin install agterm@agterm</span
+                >, or the matching
+                <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">codex plugin</span> commands. Use
+                one route or the other, not both: a machine with two copies of the skill leaves it undefined which one the agent
+                picks. Adding the marketplace clones this whole repository, which is an app rather than a skill library; both CLIs
+                take <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">--sparse</span> on
+                <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">marketplace add</span> to limit the
+                checkout, and it has to cover the marketplace manifest as well as
+                <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">plugins/agterm</span>.
+              </li>
+            </ul>
+            <h3
+              style="
+                font-family: &quot;JetBrains Mono&quot;, monospace;
+                font-weight: 600;
+                font-size: 17px;
+                color: #e6e1d7;
+                margin: 28px 0 12px;
+              "
+            >
+              Build from source
+            </h3>
+            <p style="font-size: 15px; line-height: 1.65; color: #949ba4; margin: 0 0 14px">
+              Requires macOS 14+, Xcode 26 with
+              <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">xcodegen</span> on PATH (plus its
+              Metal Toolchain), and Homebrew.
+            </p>
+            <div
+              style="
+                background: #15191c;
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                border-radius: 10px;
+                padding: 16px 18px;
+                font-family: &quot;JetBrains Mono&quot;, monospace;
+                font-size: 14px;
+                color: #e6e1d7;
+                line-height: 1.9;
+                overflow-x: auto;
+              "
+            >
+              <span style="color: #6b727a"># build libghostty + stage resources (idempotent)</span><br /><span
+                style="color: #6d82f3"
+                >$ </span
+              >scripts/setup.sh<br /><span style="color: #6b727a"># generate the Xcode project, build Debug, launch</span
+              ><br /><span style="color: #6d82f3">$ </span>scripts/run.sh<br /><span style="color: #6b727a"
+                ># host-free unit tests, no Xcode needed</span
+              ><br /><span style="color: #6d82f3">$ </span>cd agtermCore &amp;&amp; swift test
+            </div>
+            <p style="font-size: 15px; line-height: 1.65; color: #949ba4; margin: 14px 0">
+              The app bundles the CLI, but it also lives in the
+              <span style="font-family: &quot;JetBrains Mono&quot;, monospace; color: #cbc6bc">agtermCore</span> Swift package and
+              builds standalone, without Xcode or libghostty:
+            </p>
+            <div
+              style="
+                background: #15191c;
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                border-radius: 10px;
+                padding: 16px 18px;
+                font-family: &quot;JetBrains Mono&quot;, monospace;
+                font-size: 14px;
+                color: #e6e1d7;
+                line-height: 1.9;
+                overflow-x: auto;
+              "
+            >
+              <span style="color: #6d82f3">$ </span>cd agtermCore &amp;&amp; swift build -c release<br /><span
+                style="color: #6b727a"
+                ># binary at agtermCore/.build/release/agtermctl</span
+              >
+            </div>
+          </section>
 
           <!-- EXTEND -->
           <section id="extend" class="doc-v2" style="scroll-margin-top: 88px; padding-top: 56px">
@@ -490,7 +645,7 @@ command &quot;Session here&quot; ctrl+a&gt;n agtermctl session new --cwd &quot;$
 <h3 id="workspaces-sidebar">The sidebar</h3>
 <ul>
 <li>The sidebar is a two-level tree: the top-level sessions first, with no row above them, then the workspaces, each holding sessions. A workspace row has a filled folder icon, a session row an outlined terminal.</li>
-<li>A session is named after its working directory's last folder. Renaming pins a name of your own; clearing it restores automatic naming. Rename inline by double-clicking a row's name.</li>
+<li>An unnamed terminal session uses the focused pane's terminal title when it has one, or else the last folder of its working directory. In a local window, a split reopens with focus on its left or top pane. Renaming pins a name of your own; clearing it restores automatic naming. Rename inline by double-clicking a row's name.</li>
 <li>The four icons at the bottom of the sidebar add a workspace, add a session, and toggle the workspace filter and the flagged view.</li>
 <li>A click on a workspace's icon folds it at once.</li>
 <li><strong>Copy Name</strong> on a session or workspace row copies its name.</li>
@@ -664,6 +819,7 @@ agtermctl session overlay open --html report.html --page</code></pre>
 <li>⌥⌘← and Ctrl-1 focus the left or top pane, ⌥⌘→ and Ctrl-2 the right or bottom one. On a hidden split they swap which pane is shown. <code>agtermctl session focus</code> with no pane switches to the other one.</li>
 <li>The divider follows the axis and remembers its position. Drag it to resize, double-click it for an even split.</li>
 <li><strong>Close Split</strong> in the action palette ends the second pane, whatever it is running.</li>
+<li>When the first pane's shell exits, the second pane takes its place and the session stays. In Live mode that includes a split still hidden since a relaunch, while its program runs.</li>
 <li><strong>Swap Panes</strong> (View or the action palette) exchanges the two terminals without restarting them. The primary and split roles follow the positions, focus follows its terminal, and the divider stays put. <code>agtermctl session swap</code> does the same, also while the split is hidden.</li>
 </ul>
 <h3 id="terminals-quick">Quick terminal</h3>
@@ -879,7 +1035,7 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 <p>The program in a pane sees the window size of the one Mac that leads it.</p>
 <ul>
 <li>Attaching takes the lead in every pane, so the session arrives at your size with nothing to press.</li>
-<li>On the other Mac, those panes are covered with a note that they are in use elsewhere. A key press on the cover, or <code>agtermctl session lead</code>, takes the lead back and covers the pane here.</li>
+<li>On the other Mac, those panes are covered with a note that they are in use elsewhere. A key press or click on the cover, or <code>agtermctl session lead</code>, takes the lead back and covers the pane here.</li>
 <li>Scripts typing into a covered pane on the other Mac still work, and so do their screen reads: both go through the session, not the covered view.</li>
 <li>Closing the session here uncovers the panes over there.</li>
 <li>When the connection drops and a pane or the scratch terminal reconnects, it takes the lead back if this Mac led it when the link dropped and nobody has used it since: the lead is still held by this Mac's lost connection, or another Mac took it only because the pane was free and nothing has been typed, pasted or clicked there since. Otherwise the pane comes back covered. After a relaunch or a reopened window, each pane this Mac led when it left takes the lead back the same way: in a session attached from another Mac, in a remote window, and in this Mac's own sessions while another Mac shows them. Opening a window of another Mac takes the lead outright, as the next item says. A session started on the host by an agterm without this behavior keeps leaving the lead where it is until it ends.</li>
@@ -969,7 +1125,7 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 <p>Close and reattach the session to retry by hand.</p>
 <p><strong>A pane's ssh connection.</strong> The pane keeps its last screen, and what happened shows in a small panel at the bottom of the pane rather than as terminal text.</p>
 <ul>
-<li>If ssh itself failed (exit 255, which a refused login also gives), the panel reads <strong>Connection to HOST lost</strong> and says it is reconnecting. agterm attaches again once the host answers, on the stream's schedule; any key, waking the Mac or a network change retries at once and restarts the schedule. ⌘W still closes the session.</li>
+<li>If ssh itself failed (exit 255, which a refused login also gives), the panel reads <strong>Connection to HOST lost</strong> and says it is reconnecting. agterm attaches again once the host answers, on the stream's schedule; any key, a click on the panel, waking the Mac or a network change retries at once and restarts the schedule. ⌘W still closes the session.</li>
 <li>While the host keeps refusing, the panel adds what ssh said last, such as a changed host key or a rejected login.</li>
 <li>When the host answers, the last screen is replaced before the new connection is up, so a link that drops again right away leaves an empty pane with only the panel.</li>
 <li>The pane takes the lead back only as <a href="#remote-sessions-lead">Who leads a pane</a> describes; otherwise it arrives covered.</li>
@@ -1020,6 +1176,8 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 <p><strong>Agent hooks on the host.</strong></p>
 <ul>
 <li>The Codex hooks need jq on the host; without it they are skipped and the install reports the hooks incomplete.</li>
+<li>Copilot CLI's hooks go to <code>COPILOT_HOME</code> when it is set and not empty, resolved like <code>CODEX_HOME</code>, otherwise to <code>~/.copilot</code>, and only when that directory exists.</li>
+<li>The Claude Code and Copilot CLI hooks read their payload with jq on the host to tell a subagent from the main agent. Without it, a Claude Code subagent's activity replaces the main agent's status and a turn that leaves background agents running reports completed; a Copilot CLI subagent's tool clears a pending permission prompt, its stop reports completed during the turn, and a <code>copilot -p</code> run ends idle.</li>
 <li>Codex's hooks and skill go to <code>CODEX_HOME</code> when it is set and not empty (a relative one is resolved against the working directory), otherwise to <code>~/.codex</code>. A <code>CODEX_HOME</code> that does not exist is reported and skipped.</li>
 <li>OpenCode's plugin is installed only where its config directory exists, for the version <code>opencode --version</code> reports or the one <code>--opencode v1|v2</code> names.</li>
 </ul>
@@ -1182,13 +1340,14 @@ agtermctl session new --remote srv --window &quot;$win&quot;                   #
 <p><strong>Settings (⌘,)</strong> has six tabs. Most changes apply at once; a change of restore mode applies at the next launch.</p>
 <h3 id="settings-general">General</h3>
 <ul>
-<li>Mouse scroll speed and right-click to paste.</li>
+<li>Mouse scroll speed and right-click to paste. On Linux, with right-click to paste off, a right-click opens a terminal menu (copy, paste, find, split, zoom and scratch) unless the program in the pane is using the mouse.</li>
 <li><strong>Open links in</strong>: the browser, or a session overlay at full size, 95%, 75% or 50%, for a ⌘-clicked web link (see <a href="#links">links</a>).</li>
 <li>Whether clicking a workspace row folds and unfolds it (on by default). The disclosure triangle, the row's icon and the row's right-click Collapse/Expand Workspace always do.</li>
 <li><strong>Flagged view layout</strong> for every window: a flat list with or without each row's workspace name, or a workspace tree. The tree shares each workspace's fold state with the ordinary tree.</li>
 <li>Where a new session opens: your home directory (default), the current session's directory, or a folder you pick; and whether New Session adds it at the end of the workspace or right after the current session.</li>
 <li><strong>Restore mode</strong>: fresh shells, re-run commands, or Live sessions (<a href="#restore">Restore &amp; persistence</a>).</li>
 <li>An optional confirmation before closing a session.</li>
+<li><strong>Confirm before quitting</strong> (on by default). Ticking <strong>Don't ask again</strong> in the Quit Agterm? dialog and quitting turns it off; turn it back on here (on Linux, Preferences ▸ General).</li>
 <li>Whether to load your global Ghostty config (<a href="#ghostty">Ghostty config</a>).</li>
 </ul>
 <h3 id="settings-appearance">Appearance</h3>
@@ -1204,6 +1363,7 @@ The Appearance tab.
 <li><strong>Toolbar</strong>: Normal (with the working directory), Compact, or Hidden for a full-bleed terminal with no title bar or traffic lights. In Hidden mode an invisible strip along the window's top edge still drags the window. A double-click there follows Desktop &amp; Dock ▸ Double-click a window's title bar to: Zoom or Fill zooms, Minimize minimizes, Do Nothing does nothing (Zoom by default). The keyboard and the Window menu still close, minimize and zoom the window.</li>
 <li>Window background opacity and blur. Blur needs opacity below 100%.</li>
 <li>Sidebar tint, sidebar font size, and sidebar density (Default, or Compact for shorter rows and a smaller indent).</li>
+<li>On Linux, <strong>Corners</strong>: Rounded (default), Square, or Match Hyprland, which follows Hyprland's <code>decoration:rounding</code> for panes, menus and palettes and is read again on every config reload.</li>
 <li>Palette and switcher font size.</li>
 <li><strong>Inactive pane and backdrop mute</strong>: how much the terminal behind a floating panel dims, which covers the inactive half of a split and the session around a floating overlay or the quick terminal.</li>
 </ul>
@@ -1235,7 +1395,7 @@ The Interface tab: title-bar and sidebar controls, plus the quick terminal's siz
 <p>The folder holding <code>keymap.conf</code>, a list of parse errors, and a reload button (<a href="#keymap">Custom commands &amp; keys</a>).</p>
 <p><strong>Lock in agterm</strong> (off by default) picks one of the keyboard layouts enabled in macOS and holds it while any agterm window has the keyboard, including overlays, pickers, dialogs and rename fields. Switching layouts there is undone at once, and your earlier layout returns when you move to another app. A crash or force quit leaves the locked layout selected.</p>
 <figure>
-<img src="/assets/screenshot-keymap-editor.webp" alt="Keymap editor" width="1330" height="828" loading="lazy">
+<img src="/assets/screenshot-keymap-editor.webp" alt="Keymap editor" width="1187" height="696" loading="lazy">
 <figcaption>
 The keymap editor.
 </figcaption>
@@ -1659,7 +1819,7 @@ for (const ws of tree.workspaces) for (const s of ws.sessions) {
 </tr>
 </tbody>
 </table>
-<p>A tool that picks capabilities from a list of terminal names may need its own override. Claude Code prints links as plain text until <code>FORCE_HYPERLINK=1</code> is set; see <a href="https://github.com/umputun/agterm/blob/master/docs/troubleshooting.md#claude-code-prints-links-as-plain-text-instead-of-clickable-labels">troubleshooting</a>.</p>
+<p>A tool that picks capabilities from a list of terminal names may need its own override. Claude Code prints links as plain text until <code>FORCE_HYPERLINK=1</code> is set; see <a href="https://github.com/umputun/agterm/blob/master/docs/troubleshooting.md#claude-code-prints-links-as-plain-text-instead-of-clickable-labels">troubleshooting</a>. File links that Claude Code emits as OSC 8 skip <a href="#keymap-open">open rules</a>.</p>
 <h3 id="agtermctl-sessions">Sessions and workspaces</h3>
 <p><strong>See and create</strong></p>
 <pre class="bash"><code>agtermctl tree                                   # the workspace/session tree with ids
@@ -1705,6 +1865,7 @@ agtermctl session type --target &quot;$id&quot; $&#39;echo hi\n&#39;   # a backg
 sel=$(agtermctl session copy --target 9f3c)          # the selection; the clipboard is untouched
 agtermctl session text --pane scratch --target 9f3c  # the pane&#39;s text
 agtermctl session paste --target 9f3c                # paste the clipboard, like ⌘V
+printf &#39;a\nb\n&#39; | agtermctl session paste --stdin   # paste text, unsubmitted where the program allows
 agtermctl session select-all --target 9f3c           # like ⌘A; session copy then reads it</code></pre>
 <h3 id="agtermctl-panes">Splits, scratch, quick terminal and search</h3>
 <pre class="bash"><code>agtermctl session split toggle --axis horizontal   # vertical = left/right, horizontal = top/bottom
@@ -2008,6 +2169,7 @@ agtermctl msg ack ID                                              # remove what 
 agtermctl msg read --ack --wait --timeout 60                      # wait for mail and take it</code></pre>
 <ul>
 <li>Every live pane has a mailbox; the receiver reads it when it chooses and acknowledges what it handled.</li>
+<li>In Live mode a split or scratch still hidden since a relaunch takes mail while its program runs.</li>
 <li>Run inside a pane, <code>agtermctl msg</code> acts as that pane through <code>AGTERM_SESSION_ID</code> and <code>AGTERM_PANE_ID</code>.</li>
 <li>Mail lives in the running app only: closing or restarting the pane, closing its session, workspace or window, or quitting agterm drops it.</li>
 <li>A full mailbox refuses that recipient alone.</li>
@@ -2149,6 +2311,7 @@ Claude Code (left) asks codex (right) to check its reading; the reply arrives in
 <li>From a HUD or the quick terminal, or while the session's overlay is busy, the file is revealed instead. A hidden page an earlier click opened is replaced, as with a web link.</li>
 <li>Revealing selects the file without running it, so a link in untrusted output pointing at a <code>.app</code> or <code>.command</code> cannot launch it; opening stays a separate, explicit action. A <code>file://</code> link naming another host is ignored, so a stray link cannot trigger a Finder network mount. Web and <code>mailto</code> links open as before.</li>
 </ul>
+<p>Esc or ⌘. closes a picture, markdown, text, log or diff page, one step per press: it first closes the diff file list, clears the search or leaves the find box, and only then closes the page. A clicked <code>.html</code> page, pages opened with <code>--html</code> or <code>--url</code>, and page companions keep Esc for themselves. On Linux, Esc alone does this.</p>
 <p><strong>Text pages</strong> run nothing, load nothing and link nowhere: a URL in a log stays text. Long lines run off the right edge until you wrap them; a wrapped line keeps its number on its first row, and the page keeps the choice until it closes. ⌘F always searches what is on top, so over a page or overlay it never reaches the terminal behind.</p>
 <table>
 <colgroup>
@@ -2171,8 +2334,8 @@ Claude Code (left) asks codex (right) to check its reading; the reply arrives in
 <td>next, previous match (a step pauses a following log)</td>
 </tr>
 <tr>
-<td>Esc</td>
-<td>clear the find box</td>
+<td>Esc or ⌘.</td>
+<td>clear the search or leave the find box; otherwise close the page</td>
 </tr>
 <tr>
 <td><code>w</code> or the Wrap button</td>
@@ -2242,9 +2405,9 @@ Claude Code and codex reporting through the installed hooks: two finished (green
 </figcaption>
 </figure>
 <figure>
-<img src="/assets/docs-status-rows.webp" alt="Sidebar with an active, a blocked and a completed session, info lines under two rows, a red and a green tinted row, and the session context in the title bar" width="655" height="233" loading="lazy">
+<img src="/assets/docs-status-rows.webp" alt="Sidebar with info lines under each session, active, completed and blocked statuses drawn as a bolt, a star and a diamond, a teal tinted session, a purple tinted workspace, a companion with its own status and a top-level session" width="345" height="440" loading="lazy">
 <figcaption>
-Active, blocked and completed rows; an info line under two of them; two tinted rows; the selected session's context in the title bar.
+Active, completed and blocked statuses with per-call shapes (bolt, star, diamond); an info line under each session; a tinted session and a tinted workspace; a companion carrying its own status.
 </figcaption>
 </figure>
 <table>
@@ -2453,24 +2616,34 @@ agtermctl session tint clear --target &quot;$AGTERM_SESSION_ID&quot;</code></pre
 <td>OpenCode</td>
 <td>a lifecycle plugin for v1 or v2, when its configuration directory already exists</td>
 </tr>
+<tr>
+<td>Antigravity CLI (<code>agy</code>)</td>
+<td>three hooks (<a href="#status-agy">below</a>), when <code>~/.gemini/config</code> already exists</td>
+</tr>
+<tr>
+<td>GitHub Copilot CLI</td>
+<td>six hooks through an adapter (<a href="#status-copilot">below</a>), when <code>~/.copilot</code>, or <code>COPILOT_HOME</code> if set, already exists</td>
+</tr>
 </tbody>
 </table>
+<p>The Claude Code, Codex, agy and Copilot CLI hooks each give up after 5 seconds, so an agent never waits on a status update agterm is slow to take. Hooks installed by an earlier version get that limit when you run the installer again. Codex hooks you added by hand are not updated: add <code>timeout = 5</code> to each one yourself, as in <a href="#codex-hooks-manual">the manual setup</a>.</p>
 <p><strong>Where it writes</strong></p>
 <ul>
 <li>The scripts go to <code>~/.config/agterm/agent-status/</code>, with the bundled <code>agtermctl</code>'s absolute path baked in, so they work without the CLI on your PATH.</li>
 <li>A marker-guarded line for the shell integration goes into <code>~/.zshrc</code>, <code>~/.bashrc</code> and <code>~/.config/fish/config.fish</code> (fish only when that directory exists). Open a new terminal for it to take effect.</li>
-<li>The Claude Code hooks are merged into <code>~/.claude/settings.json</code> and the six Codex hooks into <code>~/.codex/config.toml</code>. Before changing either, the installer saves a copy beside it with a <code>.bak</code> suffix.</li>
+<li>The Claude Code hooks are merged into <code>~/.claude/settings.json</code>, the six Codex hooks into <code>~/.codex/config.toml</code>, and the agy hooks into <code>~/.gemini/config/hooks.json</code>. Before changing any of them, the installer saves a copy beside it with a <code>.bak</code> suffix. The Copilot CLI hooks get a file of their own, <code>~/.copilot/hooks/agterm-status.json</code>, under <code>COPILOT_HOME</code> when your login shell sets it.</li>
 <li>Running it again upgrades agterm-managed integrations and otherwise changes nothing.</li>
 </ul>
 <h4 id="status-claude">Claude Code</h4>
 <ul>
 <li>When Claude Code runs as a worker under another agent with a shell between them, as in a tool call, its hooks stay silent, so the status of the pane that started it is not overwritten.</li>
-<li>A background subagent or workflow keeps the row working. Its activity lights an idle row but never replaces the main agent's status. While Claude Code (2.1.145 or later) reports one, or a background shell, still running, Stop posts active instead of completed; completed comes from the Stop after the last one finishes, so a background server that never exits keeps the row active.</li>
+<li>A background subagent or workflow keeps the row working. Its activity lights an idle row but never replaces the main agent's status. While Claude Code (2.1.145 or later) reports one, or a background shell, still running, Stop posts active instead of completed; completed comes from the Stop after the last one finishes, so a background server that never exits keeps the row active. To leave background shells out, for example long-running pollers, export <code>AGTERM_CLAUDE_IGNORE_SHELLS=1</code> in the shell that starts Claude Code; subagents and workflows still keep the session active.</li>
 <li>Two gaps remain: the main agent's activity can replace a subagent's permission prompt, and when the key that answers that prompt leaves the block in place, the row stays blocked until the main agent's next event.</li>
 <li>After upgrading, restart agterm and run the install again: a running older app ignores the subagent's <code>--if-idle</code> and applies the write.</li>
 </ul>
 <h4 id="status-codex">Codex</h4>
 <ul>
+<li>When Codex runs as a worker under another agent with a shell between them, as in <code>codex exec</code> from a tool call or a review tool, its hooks stay silent while they run beneath that agent, so the status of the pane that started it is not overwritten.</li>
 <li>A permission request is only a candidate, because it fires before Auto Review. The adapter keeps automatic decisions active and turns the row blocked only once a real approval or structured question appears in that pane.</li>
 <li>On Stop, a final message that ends a sentence with <code>?</code> reports blocked. This is a guess from the text: it ignores code in single and triple backticks, and a <code>?</code> that stands alone, opens quoted text, or sits inside a word (as in a URL query string) does not count. Every other final message reports completed and auto-resets.</li>
 <li><strong>Run <code>/hooks</code> in Codex after installing or upgrading</strong> and approve the hooks. Codex runs changed command hooks only once they are approved, so until then they do nothing.</li>
@@ -2527,6 +2700,21 @@ agtermctl session tint clear --target &quot;$AGTERM_SESSION_ID&quot;</code></pre
 <li>The directory comes from that shell's <code>OPENCODE_CONFIG_DIR</code>, then <code>$XDG_CONFIG_HOME/opencode</code>, then <code>~/.config/opencode</code>. An empty <code>OPENCODE_CONFIG_DIR</code> skips v2 with a warning, and so does a shell configuration that cannot be read while <code>~/.config/opencode</code> exists; without that directory OpenCode is skipped as not installed.</li>
 </ul>
 <p>Re-run the installer after switching major versions. A v2 install removes the agterm-marked v1 plugin in its directory; a v1 install leaves the v2 plugin directory alone. A v1 file you own, or one that cannot be read, is kept and reported in the install result.</p>
+<h4 id="status-agy">Antigravity CLI (agy)</h4>
+<ul>
+<li>The hooks live under the name <code>agterm-status</code> in <code>~/.gemini/config/hooks.json</code>; other named hooks there are kept. A model call reports active, a question or permission request from agy reports blocked until you answer it, and the end of a turn reports completed. Restart agy after installing.</li>
+<li>An <code>agterm-status</code> block installed from the cookbook's <code>antigravity-agent-status</code> recipe is replaced; any other block, such as one with a command of your own or <code>"enabled": false</code>, is left untouched and reported in the install result.</li>
+<li>While background work agy started, such as a command, is still running, the end of the turn reports active instead of completed; agy runs a follow-up turn when it finishes, and that turn completes. To leave background work out, export <code>AGTERM_AGY_IGNORE_BACKGROUND=1</code> in the shell that starts agy. A server agy starts as a daemon never holds the session active.</li>
+<li>When agy runs as a worker under another agent with a shell between them, as in a tool call, its hooks stay silent, and so do those of a Claude Code worker agy starts that way.</li>
+<li>Two gaps remain. agy has no event for a command or edit approval prompt, so those show as active, not blocked. And it reports nothing when it exits, so quitting while background work holds the session active leaves it active until you press Esc or Ctrl-C there or clear it.</li>
+</ul>
+<h4 id="status-copilot">GitHub Copilot CLI</h4>
+<ul>
+<li>A prompt and each finished tool report active, a permission prompt reports blocked until you answer it, and the end of a turn reports completed. Leaving Copilot with <code>/exit</code> or <code>/clear</code> clears the status, while a <code>copilot -p</code> run keeps its completed status. Restart Copilot after installing.</li>
+<li>A <code>copilot-status-hooks.json</code> from the cookbook's <code>copilot-agent-status</code> recipe in Copilot's own <code>hooks</code> directory is moved aside to a <code>.bak</code> copy; a changed one, or an <code>agterm-status.json</code> holding hooks of your own, is left untouched and reported in the install result. A copy of the recipe in a repository's <code>.github/hooks</code> is not touched, so remove it there yourself, or its hooks keep posting beside agterm's in that repository and a subagent's stop still reports completed.</li>
+<li>When Copilot runs as a worker under another agent with a shell between them, as in a tool call, its hooks stay silent, and so do those of a Claude Code worker Copilot starts that way. A subagent's work does not clear a pending permission prompt.</li>
+<li>Five gaps remain. A question Copilot asks you shows as active, not blocked, since Copilot reports a question only after its Autopilot mode has answered it. The main agent's activity can replace a subagent's permission prompt, and when the key that answers that prompt leaves the block in place, the row stays blocked until the main agent's next event. A subagent still running in the background when the turn ends does not keep the session active, as it does for Claude Code and agy, so the turn reports completed while that subagent works. And Copilot reports nothing when a turn is interrupted, so press Esc or Ctrl-C in that pane, as for other agents, to clear the status.</li>
+</ul>
 <h4 id="codex-hooks-manual">Add Codex hooks by hand</h4>
 <p>The installer never rewrites a <code>~/.codex/config.toml</code> it does not own. If that file already defines its own <code>[hooks…]</code> entries, or is not valid TOML, it is left untouched and the install alert sends you here. With <code>CODEX_HOME</code> set, edit <code>&lt;CODEX_HOME&gt;/config.toml</code> instead.</p>
 <p>Check the shape of your existing hooks first, since that is why the installer declined:</p>
@@ -2540,31 +2728,37 @@ agtermctl session tint clear --target &quot;$AGTERM_SESSION_ID&quot;</code></pre
 [[hooks.SessionStart.hooks]]
 type = &quot;command&quot;
 command = &quot;&#39;/Users/you/.config/agterm/agent-status/agterm-codex-status.sh&#39; session-start&quot;
+timeout = 5
 
 [[hooks.UserPromptSubmit]]
 [[hooks.UserPromptSubmit.hooks]]
 type = &quot;command&quot;
 command = &quot;&#39;/Users/you/.config/agterm/agent-status/agterm-codex-status.sh&#39; user-prompt-submit&quot;
+timeout = 5
 
 [[hooks.PreToolUse]]
 [[hooks.PreToolUse.hooks]]
 type = &quot;command&quot;
 command = &quot;&#39;/Users/you/.config/agterm/agent-status/agterm-codex-status.sh&#39; pre-tool-use&quot;
+timeout = 5
 
 [[hooks.PostToolUse]]
 [[hooks.PostToolUse.hooks]]
 type = &quot;command&quot;
 command = &quot;&#39;/Users/you/.config/agterm/agent-status/agterm-codex-status.sh&#39; post-tool-use&quot;
+timeout = 5
 
 [[hooks.PermissionRequest]]
 [[hooks.PermissionRequest.hooks]]
 type = &quot;command&quot;
 command = &quot;&#39;/Users/you/.config/agterm/agent-status/agterm-codex-status.sh&#39; permission-request&quot;
+timeout = 5
 
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = &quot;command&quot;
-command = &quot;&#39;/Users/you/.config/agterm/agent-status/agterm-codex-status.sh&#39; stop&quot;</code></pre>
+command = &quot;&#39;/Users/you/.config/agterm/agent-status/agterm-codex-status.sh&#39; stop&quot;
+timeout = 5</code></pre>
 <p>The adapter script is already in place: the installer copies it to <code>~/.config/agterm/agent-status/</code> on every run, whether or not the config merge succeeded. Once the blocks are added, run <code>/hooks</code> in Codex and approve them. For a file that is not valid TOML, fixing it and running the installer again is easier: it merges the blocks for you.</p>
 </section>
 
@@ -2679,8 +2873,10 @@ Settings ▸ General ▸ Restore sessions. The note under it is a reminder that 
 <ul>
 <li>a tool in a session created before session-host support asks for the microphone after every update;</li>
 <li>a session needs a Live fix that reaches only new sessions;</li>
+<li>a session under an older build's session host cannot use the microphone after an update;</li>
 <li>a session under an older build's or another login's session host cannot reach the local network.</li>
 </ul>
+<p>For the session host problems, one pane can move to the current host without the reset: <code>agtermctl session restart</code> replaces just that pane's shell and running program and runs the command you give it with <code>--command</code> (<a href="https://github.com/umputun/agterm/blob/master/docs/troubleshooting.md#a-live-session-started-before-an-update-or-a-logout-cannot-use-the-microphone-or-the-local-network">troubleshooting</a>).</p>
 <p>The dialog shows how many sessions the reset can affect. It can include working sessions that predate the last Live update or still use an earlier session host. Their running work stops, and recorded commands restart where possible; agent conversations may need resuming by hand. Other sessions are untouched. Another Mac attached to a reset session may need to attach it again.</p>
 <p>With banners on, a notification appears only when something went wrong: some sessions could not be reset (run it again for the rest), or the session list could not be read and nothing was reset. <code>agtermctl zmx reset --force</code> skips the dialog.</p>
 <figure class="narrow">
@@ -2689,7 +2885,7 @@ Settings ▸ General ▸ Restore sessions. The note under it is a reminder that 
 The confirmation names how many sessions it resets and why.
 </figcaption>
 </figure>
-<p>Microphone requests from panes created through the session host stay attributed to agterm across restarts (<a href="https://github.com/umputun/agterm/blob/master/docs/troubleshooting.md#agterm-would-like-to-access-data-from-other-apps-keeps-coming-back">troubleshooting</a>).</p>
+<p>Microphone requests from panes under the current session host stay attributed to agterm across restarts (<a href="https://github.com/umputun/agterm/blob/master/docs/troubleshooting.md#agterm-would-like-to-access-data-from-other-apps-keeps-coming-back">troubleshooting</a>).</p>
 <h4 id="restore-from-the-command-line">From the command line</h4>
 <p>These need agterm running: only the app knows a leftover program from a closed window's.</p>
 <table>
