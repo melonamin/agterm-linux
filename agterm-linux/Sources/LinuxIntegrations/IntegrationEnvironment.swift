@@ -1,4 +1,5 @@
 import Foundation
+import agtermCore
 
 public struct IntegrationEnvironment: Sendable {
     public let homeDirectory: URL
@@ -11,10 +12,14 @@ public struct IntegrationEnvironment: Sendable {
     public let openCodeConfigDirectory: String?
     public let xdgConfigHome: String?
     public let portableLauncherAllowed: Bool
+    /// The Copilot CLI root `COPILOT_HOME` names, nil for `~/.copilot`.
+    public let copilotHome: URL?
 
     public init(homeDirectory: URL, executableURL: URL, pathDirectories: [URL], resourceRoot: URL?,
                 knownCommandLineTools: [URL] = [], versionOverride: String? = nil,
-                portableLauncherAllowed: Bool = true, openCodeConfigDirectory: String? = nil, xdgConfigHome: String? = nil, probeEnvironment: [String: String]? = nil) {
+                portableLauncherAllowed: Bool = true, openCodeConfigDirectory: String? = nil, xdgConfigHome: String? = nil, probeEnvironment: [String: String]? = nil,
+                copilotHome: URL? = nil) {
+        self.copilotHome = copilotHome
         self.homeDirectory = homeDirectory
         self.executableURL = executableURL
         self.pathDirectories = pathDirectories
@@ -61,11 +66,20 @@ public struct IntegrationEnvironment: Sendable {
                                       ],
                                       versionOverride: environment["AGTERM_VERSION"],
                                       portableLauncherAllowed: !appImage && !flatpak,
-                                      openCodeConfigDirectory: environment["OPENCODE_CONFIG_DIR"], xdgConfigHome: environment["XDG_CONFIG_HOME"], probeEnvironment: environment)
+                                      openCodeConfigDirectory: environment["OPENCODE_CONFIG_DIR"], xdgConfigHome: environment["XDG_CONFIG_HOME"], probeEnvironment: environment,
+                                      copilotHome: AgentHooksInstall.Copilot.home(
+                                          copilotHome: environment["COPILOT_HOME"],
+                                          workingDirectory: FileManager.default.currentDirectoryPath
+                                      ).map { URL(fileURLWithPath: $0, isDirectory: true) })
     }
 
     public var userBinDirectory: URL {
         homeDirectory.appendingPathComponent(".local/bin", isDirectory: true)
+    }
+
+    /// The Copilot CLI root whose `hooks` directory holds agterm's hooks file.
+    public var copilotDirectory: URL {
+        copilotHome ?? URL(fileURLWithPath: AgentHooksInstall.Copilot.configDirectory(home: homeDirectory.path), isDirectory: true)
     }
 
     public var hooksDirectory: URL {

@@ -150,6 +150,7 @@ extension AppController {
         if let controller = gWindows[claim.windowID],
            let session = controller.store.session(withID: claim.sessionID) {
             let surface = (claim.pane == .left ? session.surface : session.splitSurface) as? GhosttySurface
+            if surface == nil { controller.store.daemonKilled(claim.paneIdentity) }
             if surface?.backedByZmx == true, surface?.claimProcessExit() == true {
                 if claim.pane == .left {
                     controller.closePrimaryPane(claim.sessionID, alreadyFinalized: claim.paneIdentity)

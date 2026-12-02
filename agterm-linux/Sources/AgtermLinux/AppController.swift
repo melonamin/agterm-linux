@@ -174,6 +174,7 @@ final class AppController {
     var backgroundOpacityPending = false
     var backgroundSettingsSource: guint = 0
     var confirmedClose = false                       // set once the quit-confirm is accepted
+    var quitDontAskCheck: OpaquePointer?             // the open quit-confirm's "Don't ask again" box
     var sessionSwitcher = SessionSwitcherModel()                                  // Ctrl-Tab hold-to-cycle state
     var heldControlKeys = HeldControlKeys()                      // which Ctrl keys are down (the commit signal)
     var contextMenuPopover: OpaquePointer?                       // live row context menu
@@ -514,10 +515,12 @@ final class AppController {
         let survivorWashProvider = rightOverlayWashProviders[id]
         let zoomTarget = suspendTerminalZoomForPrimaryPanePromotion(id)
         let prior = surfaces[id]?.backedByZmx == true ? gZmxForegroundResolver?.freshSnapshot(timeout: 1)?.leaders : nil
-        if store.closePrimaryPane(id, alreadyFinalized: alreadyFinalized) == .respawned {
+        let exit = store.closePrimaryPane(id, alreadyFinalized: alreadyFinalized)
+        if exit == .respawned {
             respawnPrimaryAdapters(id, prior: prior)
             return
         }
+        if exit == .promoted, survivor == nil, store.session(withID: id) != nil { return rebuildPromotedHiddenSplit(id, zoomTarget: zoomTarget) }
         guard store.session(withID: id) != nil, let survivor, let survivorHost,
               let paned = sessionPanes[id] else {
             reconcile()   // no split → the store closed the session; reconcile drops its widgets

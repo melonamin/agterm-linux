@@ -94,27 +94,26 @@ private final class InvocationLog: @unchecked Sendable {
     var merges: [String: Bool] { lock.withLock { byCommand } }
 }
 
-private final class ListingRunner: @unchecked Sendable {
-    private let lock = NSLock()
-    private var timeouts: [TimeInterval] = []
-    private let output: String?
+@MainActor
+private final class LeaderScan {
+    private(set) var scans = 0
+    private let leaders: [String: Int32]?
 
     init(daemons: [UUID: Int32]) {
-        output = daemons.map { "name=\(ZmxSupport.daemonName(for: $0))\tclients=1\tpid=\($1)" }
-            .joined(separator: "\n")
+        leaders = Dictionary(uniqueKeysWithValues: daemons.map { (ZmxSupport.daemonName(for: $0), $1) })
     }
 
-    init(failing: Void) { output = nil }
+    init(failing: Void) { leaders = nil }
 
-    var listTimeouts: [TimeInterval] { lock.withLock { timeouts } }
-
-    func client() -> LinuxZmxClient {
-        LinuxZmxClient(executablePath: "/zmx", socketDirectory: "/tmp/zmx-test", timeout: 3) { invocation in
-            guard invocation.arguments == ["list"] else { return "" }
-            self.lock.withLock { self.timeouts.append(invocation.timeout) }
-            guard let output = self.output else { throw LinuxZmxClient.CommandError.timedOut }
-            return output
+    func resolver() -> LinuxZmxForegroundResolver {
+        let client = LinuxZmxClient(executablePath: "/zmx", socketDirectory: "/tmp/zmx-test", timeout: 3) { invocation in
+            Issue.record("the leader scan must not run zmx \(invocation.arguments)")
+            return ""
         }
+        return LinuxZmxForegroundResolver(client: client, probe: { $0 + 1000 }, leaders: { [self] in
+            scans += 1
+            return leaders
+        })
     }
 }
 
@@ -147,10 +146,6 @@ struct LinuxZmxForegroundSnapshotTests {
         return session
     }
 
-    private func resolver(_ runner: ListingRunner) -> LinuxZmxForegroundResolver {
-        LinuxZmxForegroundResolver(client: runner.client(), probe: { $0 + 1000 })
-    }
-
     @Test("a wrapped pane whose daemon lookup fails reports unknown, never the attach client")
     func wrappedLookupFailureIsUnknown() {
         let wrapped = WrappedSurface()
@@ -165,46 +160,46 @@ struct LinuxZmxForegroundSnapshotTests {
         #expect(WrappedSurface(zmx: false).pid(nil) == 4242)
     }
 
-    @Test("one listing serves every pane of a tree pass")
+    @Test("one leader scan serves every pane of a tree pass")
     func treePassListsOnce() {
         let first = WrappedSurface(), missing = WrappedSurface(), split = WrappedSurface()
         let local = WrappedSurface(zmx: false)
-        let runner = ListingRunner(daemons: [first.identity: 10, split.identity: 20])
+        let scan = LeaderScan(daemons: [first.identity: 10, split.identity: 20])
         let sessions = [session(first, split: split), session(missing), session(local)]
-        let snapshot = resolver(runner).passSnapshot(for: sessions, timeout: nil)
+        let snapshot = scan.resolver().passSnapshot(for: sessions, timeout: nil)
         #expect(first.pid(snapshot) == 1010)
         #expect(missing.pid(snapshot) == nil)
         #expect(split.pid(snapshot) == 1020)
         #expect(missing.pid(snapshot) == nil)
         #expect(local.pid(snapshot) == 4242)
-        #expect(runner.listTimeouts == [3])
+        #expect(scan.scans == 1)
     }
 
-    @Test("a failed listing leaves every wrapped pane unknown without re-listing")
+    @Test("a failed scan leaves every wrapped pane unknown without rescanning")
     func failedListingIsUnknownForAll() {
         let first = WrappedSurface(), second = WrappedSurface()
-        let runner = ListingRunner(failing: ())
-        let snapshot = resolver(runner).passSnapshot(for: [session(first), session(second)], timeout: nil)
+        let scan = LeaderScan(failing: ())
+        let snapshot = scan.resolver().passSnapshot(for: [session(first), session(second)], timeout: nil)
         #expect(snapshot == nil)
         #expect(first.pid(snapshot) == nil)
         #expect(second.pid(snapshot) == nil)
-        #expect(runner.listTimeouts.count == 1)
+        #expect(scan.scans == 1)
     }
 
-    @Test("no local wrapped pane takes no listing")
+    @Test("no local wrapped pane takes no scan")
     func unwrappedOrRemoteSkipsListing() {
-        let runner = ListingRunner(daemons: [:])
+        let scan = LeaderScan(daemons: [:])
         let sessions = [session(WrappedSurface(zmx: false)), session(WrappedSurface(), remote: "host")]
-        #expect(resolver(runner).passSnapshot(for: sessions, timeout: nil) == nil)
-        #expect(runner.listTimeouts.isEmpty)
+        #expect(scan.resolver().passSnapshot(for: sessions, timeout: nil) == nil)
+        #expect(scan.scans == 0)
     }
 
-    @Test("a capture pass takes one listing bounded by the capture timeout", arguments: [true, false])
-    func capturePassListsOnceWithinBudget(listingSucceeds: Bool) {
+    @Test("a capture pass takes one leader scan", arguments: [true, false])
+    func capturePassScansOnce(listingSucceeds: Bool) {
         let first = WrappedSurface(), second = WrappedSurface(), local = WrappedSurface(zmx: false)
-        let runner = listingSucceeds
-            ? ListingRunner(daemons: [first.identity: 10, second.identity: 20]) : ListingRunner(failing: ())
-        let resolver = resolver(runner)
+        let scan = listingSucceeds
+            ? LeaderScan(daemons: [first.identity: 10, second.identity: 20]) : LeaderScan(failing: ())
+        let resolver = scan.resolver()
         let sessions = [session(first), session(second), session(local)]
         let panes: [UUID: WrappedSurface] = Dictionary(uniqueKeysWithValues: zip(sessions.map(\.id), [first, second, local]))
         let count = LinuxForegroundCapture.capture(
@@ -212,7 +207,7 @@ struct LinuxZmxForegroundSnapshotTests {
             panes: { (panes[$0.id], nil) },
             snapshot: { resolver.freshSnapshot(timeout: LinuxZmxClient.captureInvocationTimeout) },
             read: { pane, snapshot in pane.pid(snapshot).map { ["pid", String($0)] } })
-        #expect(runner.listTimeouts == [LinuxZmxClient.captureInvocationTimeout])
+        #expect(scan.scans == 1)
         #expect(count == (listingSucceeds ? 3 : 1))
         #expect(sessions[0].foregroundCommand == (listingSucceeds ? ["pid", "1010"] : nil))
         #expect(sessions[1].foregroundCommand == (listingSucceeds ? ["pid", "1020"] : nil))

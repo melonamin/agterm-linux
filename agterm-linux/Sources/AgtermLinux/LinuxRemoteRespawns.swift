@@ -13,6 +13,14 @@ extension AppController {
         gControlServer.ownerRespawned(session: id, daemon: daemon, prior: prior?[daemon])
     }
 
+    /// A split hidden since a Live relaunch has a daemon but no surface; rebuilding the session's widgets gives the
+    /// promoted identity a primary that attaches to that daemon.
+    func rebuildPromotedHiddenSplit(_ id: UUID, zoomTarget: TerminalZoomTarget?) {
+        removeSession(id)
+        reconcile()
+        resumeTerminalZoomAfterPrimaryPanePromotion(zoomTarget)
+    }
+
     func applyRemoteRespawns(_ respawns: PresentationRespawns, seed: Bool, forSession id: UUID) {
         guard let session = store.session(withID: id), let binding = session.remotePresentation?.binding else { return }
         for (pane, daemon) in binding.daemonsByPane {

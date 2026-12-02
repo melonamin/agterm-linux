@@ -31,6 +31,14 @@ enum LinuxZmxDaemonForeground {
     }
 
     static func foreground(directory: String, name: String) -> Int32? { snapshot(directory: directory).foreground(name: name) }
+
+    /// `pane`'s daemon in `directory`: its leader, or absent when no socket exists at the pane's name. A socket with no
+    /// leader found, or a lookup that fails otherwise, proves nothing.
+    static func probe(directory: String, pane: UUID) -> DaemonProbe {
+        let name = ZmxSupport.daemonName(for: pane)
+        if let leader = leader(directory: directory, name: name) { return .running(leader: leader) }
+        return access(directory + "/" + name, F_OK) != 0 && errno == ENOENT ? .absent : .unknown
+    }
     static func leader(directory: String, name: String) -> Int32? { snapshot(directory: directory).leader(name: name) }
 
     /// A capture shares one socket/fd walk; each pane then reads only its own daemon's child and terminal record.

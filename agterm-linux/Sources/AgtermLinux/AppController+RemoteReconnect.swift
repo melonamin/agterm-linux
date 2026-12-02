@@ -39,6 +39,14 @@ extension AppController {
         return true
     }
 
+    /// A click on the reconnect note retries now and never takes the lead.
+    func retryRemotePaneClicked(_ surface: GhosttySurface) {
+        guard let pane = UUID(uuidString: surface.paneToken), RemoteReconnectBook.shared.waiting(pane: pane) else { return }
+        surface.grabFocus(supersedingPopoverCapture: true)
+        RemoteReconnectBook.shared.retryNow(pane: pane, now: Date())
+        tickReconnects()
+    }
+
     func tickReconnects() {
         let book = RemoteReconnectBook.shared
         for pane in book.entries.keys {
@@ -91,16 +99,30 @@ extension GhosttySurface {
                 gtk_widget_set_halign(W(label), GTK_ALIGN_FILL)
                 gtk_widget_set_valign(W(label), GTK_ALIGN_END)
                 gtk_label_set_wrap(label, 1)
+                let click = gtk_gesture_click_new()
+                connect(click, "released", unsafeBitCast(onReconnectNoteClicked as @convention(c)
+                    (OpaquePointer?, Int32, Double, Double, gpointer?) -> Void, to: GCallback.self),
+                    Unmanaged.passUnretained(self).toOpaque())
+                gtk_widget_add_controller(W(label), click)
                 gtk_overlay_add_overlay(rootWidget, W(label))
                 reconnectNote = label
             }
             let readback = RemoteReconnectBook.shared.readback(pane: UUID(uuidString: paneToken))
             let text = "Reconnecting to \(entry.host) · \(readback?.failures ?? 0) failed probe(s)"
-                + (readback?.reason.map { " · \($0)" } ?? "") + " · Press a key to retry"
+                + (readback?.reason.map { " · \($0)" } ?? "") + " · Press a key or click to retry"
             text.withCString { gtk_label_set_text(reconnectNote, $0) }
         } else if let reconnectNote {
             gtk_overlay_remove_overlay(rootWidget, W(reconnectNote))
             self.reconnectNote = nil
         }
+    }
+}
+
+private let onReconnectNoteClicked: @MainActor @convention(c)
+    (OpaquePointer?, Int32, Double, Double, gpointer?) -> Void = { _, _, _, _, data in
+    MainActor.assumeIsolated {
+        guard let data else { return }
+        let surface = Unmanaged<GhosttySurface>.fromOpaque(data).takeUnretainedValue()
+        surface.controller?.retryRemotePaneClicked(surface)
     }
 }

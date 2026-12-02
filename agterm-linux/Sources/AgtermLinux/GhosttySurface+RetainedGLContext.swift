@@ -36,11 +36,16 @@ extension GhosttySurface: LinuxEngineSurfaceOwner {
         guard let owner = retainedGLOwner else { preconditionFailure("a live surface always has a retained GL owner") }
         let result = LinuxRetainedGLTeardown.run(owner: owner, steps: retainedGLSteps(owner: owner, engine: engine))
         retainedGLOwner = nil
-        if !result.free.calledFree { quarantine(owner: owner) }
+        if !result.free.calledFree { quarantine(owner: owner, retired: result.free == .busy) }
+        if result.free == .busy {
+            let key = LinuxSurfaceQuarantine<GhosttySurfaceQuarantineRecord>.key(Unmanaged.passUnretained(self).toOpaque())
+            LinuxSurfaceRetirement.shared.retire(self, engine: engine, owner: owner, key: key)
+        }
         surface = nil
     }
 
-    private func retainedGLSteps(owner: OpaquePointer, engine: ghostty_surface_t) -> LinuxRetainedGLTeardownSteps<OpaquePointer> {
+    /// The free never joins the engine's threads: `ghostty_surface_try_free` declines while one is still running.
+    func retainedGLSteps(owner: OpaquePointer, engine: ghostty_surface_t) -> LinuxRetainedGLTeardownSteps<OpaquePointer> {
         let skipFree = LinuxSurfaceFailureInjection.skipsGLFree(for: role)
         return LinuxRetainedGLTeardownSteps(
             displayIsOpen: { gdk_display_is_closed(gdk_gl_context_get_display(owner)) == 0 },
@@ -57,13 +62,14 @@ extension GhosttySurface: LinuxEngineSurfaceOwner {
                 gdk_gl_context_clear_current()
                 return gdk_gl_context_get_current() == nil
             },
-            free: { ghostty_surface_free(engine) },
+            free: { ghostty_surface_try_free(engine) },
             log: logRetainedGL)
     }
 
-    private func quarantine(owner: OpaquePointer) {
+    private func quarantine(owner: OpaquePointer, retired: Bool) {
         let key = LinuxSurfaceQuarantine<GhosttySurfaceQuarantineRecord>.key(Unmanaged.passUnretained(self).toOpaque())
-        gSurfaceQuarantine.transfer(key: key, storage: &configurationStorage, configs: &ownedConfigs) { storage, configs in
+        gSurfaceQuarantine.transfer(key: key, storage: &configurationStorage, configs: &ownedConfigs,
+                                    retired: retired) { storage, configs in
             GhosttySurfaceQuarantineRecord(wrapper: self, storage: storage, configs: configs, owner: owner)
         }
         onExit = nil
@@ -81,7 +87,9 @@ func surfaceWidgetDestroyed(_ data: UnsafeMutableRawPointer) {
     let reference = Unmanaged<GhosttySurface>.fromOpaque(data)
     LinuxSurfaceWidgetLifecycle.destroyed(reference.takeUnretainedValue()) {
         let key = LinuxSurfaceQuarantine<GhosttySurfaceQuarantineRecord>.key(data)
-        if gSurfaceQuarantine.contains(key) { logRetainedGL("\(LinuxRetainedGLTeardown.logPrefix) quarantined widget destroyed") }
+        if gSurfaceQuarantine.contains(key), !gSurfaceQuarantine.isRetired(key) {
+            logRetainedGL("\(LinuxRetainedGLTeardown.logPrefix) quarantined widget destroyed")
+        }
         reference.release()
     }
 }

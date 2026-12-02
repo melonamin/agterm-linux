@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <link.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -418,6 +419,19 @@ void ghostty_surface_draw(void *surface) {
     emit(NULL, "DRAW_END surface=%s", hex(surface));
 }
 
+typedef bool (*try_free_fn)(void *);
+static try_free_fn real_ghostty_surface_try_free;
+
+// The app frees through try_free, which declines while the surface's threads still run; the deletes of an accepted
+// free happen inside the call, so the bracket opens first and a declined attempt closes it as FREE_DECLINED.
+bool ghostty_surface_try_free(void *surface) {
+    REAL(real_ghostty_surface_try_free, "ghostty_surface_try_free");
+    emit(NULL, "FREE_BEGIN surface=%s", hex(surface));
+    bool freed = real_ghostty_surface_try_free(surface);
+    emit(NULL, freed ? "FREE_END surface=%s" : "FREE_DECLINED surface=%s", hex(surface));
+    return freed;
+}
+
 void ghostty_surface_free(void *surface) {
     REAL(real_ghostty_surface_free, "ghostty_surface_free");
     emit(NULL, "FREE_BEGIN surface=%s", hex(surface));
@@ -531,7 +545,7 @@ __attribute__((constructor)) static void shim_start(void) {
     remove_own_preload();
     active = 1;
     static const char *const required[] = {
-        "ghostty_surface_new", "ghostty_surface_draw", "ghostty_surface_free", "gtk_gl_area_get_context",
+        "ghostty_surface_new", "ghostty_surface_draw", "ghostty_surface_try_free", "gtk_gl_area_get_context",
         "gdk_gl_context_get_current", "gdk_gl_context_make_current", "gdk_gl_context_clear_current", "g_object_ref",
         "g_object_unref"};
     for (size_t i = 0; i < sizeof required / sizeof *required; i++)

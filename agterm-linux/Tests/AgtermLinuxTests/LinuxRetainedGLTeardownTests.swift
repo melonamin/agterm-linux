@@ -9,6 +9,7 @@ private final class GLStandIn {
     var displayOpen = true
     var makeCurrentFails: Set<String> = []
     var clearFails = false
+    var engineBusy = false
 
     var steps: LinuxRetainedGLTeardownSteps<String> {
         LinuxRetainedGLTeardownSteps(
@@ -37,7 +38,10 @@ private final class GLStandIn {
                 slot = nil
                 return true
             },
-            free: { [self] in events.append("free") },
+            free: { [self] in
+                events.append("free")
+                return !engineBusy
+            },
             log: { [self] in logs.append($0) })
     }
 
@@ -139,6 +143,22 @@ struct LinuxRetainedGLTeardownTests {
         #expect(gl.priorRefsBalance)
     }
 
+    @Test("an engine whose threads still run declines the free, keeps the owner ref and restores the prior")
+    func busyEngine() {
+        let gl = GLStandIn()
+        gl.slot = "prior"
+        gl.engineBusy = true
+
+        let result = gl.run()
+
+        #expect(result == LinuxRetainedGLTeardownResult(free: .busy, restore: .restored))
+        #expect(gl.events.contains("free"))
+        #expect(!gl.events.contains("release owner"))
+        #expect(gl.slot == "prior")
+        #expect(gl.priorRefsBalance)
+        #expect(gl.logs.isEmpty)
+    }
+
     @Test("a clear that cannot be established skips the free and keeps the owner ref")
     func clearFailure() {
         let gl = GLStandIn()
@@ -186,7 +206,7 @@ struct LinuxRetainedGLTeardownTests {
     }
 
     @Test("only the skipped free leaves a handle for later", arguments: [
-        (LinuxGLFreeOutcome.ownerCurrent, true), (.noContext, true), (.leaked, false),
+        (LinuxGLFreeOutcome.ownerCurrent, true), (.noContext, true), (.leaked, false), (.busy, false),
     ])
     func discharge(outcome: LinuxGLFreeOutcome, calledFree: Bool) {
         #expect(outcome.calledFree == calledFree)

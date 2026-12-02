@@ -82,6 +82,12 @@ extension AppController {
             cast(sessions),
             W(
                 preferencesSwitch(
+                    "Confirm before quitting", active: settings.confirmQuit ?? true,
+                    handler: unsafeBitCast(onSettingsConfirmQuit, to: GCallback.self))))
+        adw_preferences_group_add(
+            cast(sessions),
+            W(
+                preferencesSwitch(
                     "Allow undo after closing sessions and workspaces",
                     active: settings.closeGraceUndoEnabled ?? true,
                     handler: unsafeBitCast(onSettingsCloseUndo, to: GCallback.self))))
@@ -150,6 +156,9 @@ private let onSettingsConfirmClose: @MainActor @convention(c) (OpaquePointer?, O
     MainActor.assumeIsolated {
         controllerForWidget(row)?.setConfirmCloseSession(adw_switch_row_get_active(row) != 0)
     }
+}
+private let onSettingsConfirmQuit: @MainActor @convention(c) (OpaquePointer?, OpaquePointer?, gpointer?) -> Void = { row, _, _ in
+    MainActor.assumeIsolated { controllerForWidget(row)?.setConfirmQuit(adw_switch_row_get_active(row) != 0) }
 }
 private let onSettingsCloseUndo: @MainActor @convention(c) (OpaquePointer?, OpaquePointer?, gpointer?) -> Void = { row, _, _ in
     MainActor.assumeIsolated { controllerForWidget(row)?.setCloseGraceUndo(adw_switch_row_get_active(row) != 0) }

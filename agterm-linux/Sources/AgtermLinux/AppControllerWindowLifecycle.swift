@@ -29,19 +29,23 @@ extension AppController {
 
     /// Whether the window may close now, or should first confirm. Mirrors the macOS app-quit alert:
     /// closing the LAST open window quits the app + ends every running shell, so confirm that loss.
-    /// A non-last window, an empty app, or an already-confirmed close proceeds immediately.
+    /// A non-last window, an empty app, an already-confirmed close, or Confirm before quitting off proceeds.
     func windowShouldClose() -> Bool {
         if confirmedClose { return true }
         let counts = library.openCounts()
-        guard counts.windows <= 1, counts.sessions > 0 else { return true }
-        let body = QuitPrompt.message(windows: counts.windows, sessions: counts.sessions,
-                                      mode: gRestoreLaunchDecision.active)
+        guard counts.windows <= 1, counts.sessions > 0, linuxSettingsStore().load().confirmQuit ?? true else { return true }
+        let body = QuitPrompt.message(windows: counts.windows, sessions: counts.sessions, mode: gRestoreLaunchDecision.active)
+            .replacingOccurrences(of: "Settings ▸ General", with: "Preferences ▸ General")
         let dialog = OpaquePointer("Quit agterm?".withCString { h in body.withCString { b in adw_alert_dialog_new(h, b) } })
         attachControllerContext(to: dialog, windowID: windowID)
         "cancel".withCString { i in "Cancel".withCString { l in adw_alert_dialog_add_response(cast(dialog), i, l) } }
         "quit".withCString { i in "Quit".withCString { l in adw_alert_dialog_add_response(cast(dialog), i, l) } }
         "quit".withCString { adw_alert_dialog_set_response_appearance(cast(dialog), $0, ADW_RESPONSE_DESTRUCTIVE) }
         "cancel".withCString { adw_alert_dialog_set_close_response(cast(dialog), $0) }
+        let dontAsk = OpaquePointer(gtk_check_button_new_with_label("Don't ask again"))
+        gtk_widget_set_halign(W(dontAsk), GTK_ALIGN_CENTER)
+        adw_alert_dialog_set_extra_child(cast(dialog), W(dontAsk))
+        quitDontAskCheck = dontAsk
         connect(dialog, "response", unsafeBitCast(onQuitResponse as @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, gpointer?) -> Void, to: GCallback.self))
         adw_dialog_present(cast(dialog), W(window))
         return false
@@ -49,7 +53,13 @@ extension AppController {
 
     /// The quit-confirm responded — re-issue the close on "quit"; stay open otherwise.
     func confirmQuit(_ response: String) {
+        defer { quitDontAskCheck = nil }
         guard response == "quit" else { return }
+        if let check = quitDontAskCheck, gtk_check_button_get_active(cast(check)) != 0 {
+            var settings = linuxSettingsStore().load()
+            settings.confirmQuit = false
+            try? linuxSettingsStore().save(settings)
+        }
         confirmedClose = true
         library.isTerminating = true
         gtk_window_close(WIN(window))

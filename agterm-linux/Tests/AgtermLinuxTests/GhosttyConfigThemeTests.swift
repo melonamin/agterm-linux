@@ -65,6 +65,7 @@ struct GhosttyConfigThemeTests {
         #expect(css.contains("--window-bg-color: \(palette.chrome);"))
         // Stock accent fills carry `accent_fg_color` text, which is only readable on the deepened fill.
         #expect(css.contains("--accent-bg-color: \(palette.accentFill);"))
+        #expect(css.contains("@define-color destructive_color \(palette.destructive);"))
         #expect(css.contains("--accent-color: \(palette.accent);"))
         // A translucent window must let Ghostty's alpha through the pane host and its corner mask.
         #expect(css.contains("window.agterm-translucent .agterm-pane { background-color: transparent; }"))
@@ -109,6 +110,10 @@ struct LinuxChromePaletteTests {
         }
         #expect(LinuxChromePalette.contrast(p.onAccent, p.accentFill) >= 3)
         #expect(LinuxChromePalette.contrast(p.accent, p.card) >= 3)
+        for surface in [p.card, p.chrome, p.popover] {
+            #expect(LinuxChromePalette.contrast(p.destructive, surface) >= min(4.5, LinuxChromePalette.contrast(p.text, surface)) - 0.3)
+        }
+        #expect(LinuxChromePalette.contrast("#FFFFFF", p.destructiveFill) >= 4.5)
     }
 
     @Test("dark themes put the chrome below the terminal and float menus above it")

@@ -839,6 +839,36 @@ extension AppController: ControlActions {
         }
     }
 
+    /// `session.paste.text`: `text` goes in as a paste, framed for a program that asked for bracketed paste. An absent
+    /// pane is the primary, as `session.type` addresses it, not the focused pane a clipboard paste follows.
+    func pasteSessionTextSync(_ target: String?, pane: StatusPane?, paneID: String?, text: String) -> ControlResponse {
+        switch resolveSessionResponse(target) {
+        case .failure(let response): return response
+        case .success(let id):
+            guard let session = store.session(withID: id) else { return err("session not found") }
+            let addressed: StatusPane?
+            switch session.paneAddress(token: paneID, pane: pane) {
+            case .unknownToken(let token): return err("unknown pane id: \(token)")
+            case .pane(let value): addressed = value
+            }
+            let surface: GhosttySurface?
+            switch addressed {
+            case nil, .left: surface = surfaces[id]
+            case .right:
+                guard let split = splitSurfaces[id] else {
+                    return err(session.hasSplit ? "session not realized" : "session has no split pane")
+                }
+                surface = split
+            case .scratch: surface = scratchSurfaces[id]
+            }
+            guard let surface, surface.isRealized else { return err("session not realized") }
+            if let refusal = coveredPaneRefusal(surface) { return refusal }
+            if let refusal = surface.pasteRefusal { return err(refusal) }
+            surface.insertPasted(text)
+            return ok(id)
+        }
+    }
+
     func selectAllSession(_ target: String?, window: String?) -> ControlResponse {
         performSessionBinding(target, action: "select_all")
     }

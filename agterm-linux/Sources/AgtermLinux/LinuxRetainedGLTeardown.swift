@@ -7,9 +7,11 @@ enum LinuxGLFreeOutcome: Sendable, Equatable {
     case noContext
     /// The free was skipped, so the engine is still running and must be quarantined.
     case leaked
+    /// The engine's threads had not exited, so the free declined and left it valid, to be retried later.
+    case busy
 
-    /// True for every branch that called free: its handle must never reach a later teardown.
-    var calledFree: Bool { self != .leaked }
+    /// True for every branch that freed: its handle must never reach a later teardown.
+    var calledFree: Bool { self == .ownerCurrent || self == .noContext }
 }
 
 enum LinuxGLRestoreResult: Sendable, Equatable {
@@ -34,7 +36,8 @@ struct LinuxRetainedGLTeardownSteps<Context: Equatable> {
     var release: (Context) -> Void
     var makeCurrent: (Context) -> Bool
     var clear: () -> Bool
-    var free: () -> Void
+    /// False when the engine declined: its threads are still running and it stays valid.
+    var free: () -> Bool
     var log: (String) -> Void
 }
 
@@ -42,7 +45,7 @@ enum LinuxRetainedGLTeardown {
     static let logPrefix = "agterm: retained GL context:"
 
     /// Runs on the GTK main thread with no nested main-loop iteration. Consumes `owner`'s ref unless the free was
-    /// skipped, when the caller's quarantine keeps it.
+    /// skipped or declined, when the caller's quarantine keeps it.
     static func run<Context>(owner: Context, steps: LinuxRetainedGLTeardownSteps<Context>) -> LinuxRetainedGLTeardownResult {
         // GDK's make-current fast path has no closed-display test and its clear would enter the closed display.
         guard steps.displayIsOpen() else {
@@ -60,14 +63,13 @@ enum LinuxRetainedGLTeardown {
 
     private static func freeUnderOwner<Context>(_ owner: Context, steps: LinuxRetainedGLTeardownSteps<Context>) -> LinuxGLFreeOutcome {
         if steps.makeCurrent(owner) {
-            steps.free()
-            return .ownerCurrent
+            return steps.free() ? .ownerCurrent : .busy
         }
         guard steps.clear() else {
             steps.log("\(logPrefix) owner not current and the clear failed; surface left running")
             return .leaked
         }
-        steps.free()
+        guard steps.free() else { return .busy }
         steps.log("\(logPrefix) owner not current; freed with no context, possible GPU leak")
         return .noContext
     }

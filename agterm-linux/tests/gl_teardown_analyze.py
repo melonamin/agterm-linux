@@ -14,6 +14,7 @@ base name of the calling object with the main executable spelled `main`.
     GL_CREATE kind= name=                  GL_DELETE kind= name= err=<hex|none>      GL_ERROR value=
     TEX_IMAGE width= height= name=         NEW_BEGIN / NEW_END surface=              DRAW_BEGIN / DRAW_END surface=
     FREE_BEGIN / FREE_END surface=         SYMBOL_MISSING name=                      END
+    FREE_DECLINED surface=                 a try_free whose threads still ran: the attempt and its bracket are void
     HOST call=<area_context|get_current|make_current|clear_current|ref|unref> arg= ret=
 
 From the harness, written with O_APPEND between shim records:
@@ -70,7 +71,7 @@ HARNESS_FAULTS = frozenset((
     "BRACKET_MISSING", "PATH_NOT_EXERCISED", "SEED_NOT_UPLOADED", "SEED_GONE_BEFORE_FREE", "UNKNOWN_CONTEXT"))
 KEYED_TYPES = frozenset((
     "GL_RENDERER", "CONTEXT_CREATE", "CONTEXT_DESTROY", "GL_CREATE", "GL_DELETE", "GL_ERROR", "TEX_IMAGE", "NEW_BEGIN",
-    "NEW_END", "DRAW_BEGIN", "DRAW_END", "FREE_BEGIN", "FREE_END", "SYMBOL_MISSING", "HOST"))
+    "NEW_END", "DRAW_BEGIN", "DRAW_END", "FREE_BEGIN", "FREE_END", "FREE_DECLINED", "SYMBOL_MISSING", "HOST"))
 
 
 class Context:
@@ -356,6 +357,18 @@ class Replay:
             if entry.surface is surface and entry.kind not in LOCAL_KINDS:
                 self.diag("SHARED_SURVIVOR", f"{entry.kind} {entry.name} of surface {surface.pointer}")
                 del self.ledger[key]
+
+    def on_free_declined(self, record):
+        opened = self.bracket(record, "free")
+        if opened is None:
+            return
+        del self.brackets[record["tid"]]
+        opened[1].freed_in = None
+        self.frees.pop()
+        self.free_floor = len(self.host)
+        for seed in self.seeds.values():
+            if seed.surface is opened[1]:
+                seed.live_at_free = False
 
     def on_host(self, record):
         self.host.append(record)

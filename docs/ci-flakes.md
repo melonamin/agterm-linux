@@ -242,6 +242,9 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Cause, demonstrated.** The archive was down: `archive.ubuntu.com` timed out from a Mac outside GitHub's network
   at the same time, and answered again about 25 minutes after the first failure.
 - **Fix.** None in the repository. Rerun the failed job once the archive answers.
+- **Variant, a mirror mid-sync.** Job 139842358038 (run 45800532014, PR #1113): `security.ubuntu.com` served a
+  `noble-security/main` `Packages.gz` whose size did not match its Release file, apt printed
+  `File has unexpected size ... Mirror sync in progress?` and the step exited 100. Rerun 139844200541 passed.
 
 ### Linux test process killed by SIGPIPE
 
@@ -380,6 +383,30 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Fix.** The page holds the counts it reports during setup and sends them after `ready`.
   `TextPageRenderingTests` pins the message order for a diff with changes, one without, and a seeded search.
 
+### `ControlServerPasteTransferTests.testARunnerFailureInsertsNothingAndSaysWhy`
+
+- **Symptom.** `XCTAssertEqual failed: ("Optional("Last login: Mon Nov 23 17:22:29 on ttys001")") is not equal to
+  ("Optional("")")`.
+- **Runs.** 45225768061 (PR #1097, job 137871811443).
+- **Cause, demonstrated.** The pane runs `/bin/cat` through `login`, which prints `Last login` on a runner with
+  no `~/.hushlogin`. The test took its screen baseline before that line arrived and compared it after the paste.
+  Reproduced locally with a pane command that prints a line late while the stub runner holds the copy.
+- **Fix.** The baseline waits until `cat` prints a marker back, which it can only do after `login` wrote its
+  banner and exec'd it.
+
+### `CustomCommandRunnerTests.testRepeatingSequenceTailRepeatsUntilEscOrTimeout`
+
+- **Symptom.** `XCTAssertFalse failed - the window times out after release`, then
+  `XCTAssertEqual failed: ("true") is not equal to ("false")` on `sidebarVisible`.
+- **Runs.** Local only, one full `make test-app` on 2026-11-27 at load average 22; the test took 1.33 s against
+  0.77 s alone, and passed alone and in its class.
+- **Cause, demonstrated.** The test spun the run loop 0.7 s for the 0.5 s repeat timer, so a main thread held
+  more than 200 ms left the window open. RunningBoard kept the host at `timer:Tier0`, so App Nap was not it.
+  A main-queue block sleeping 0.7 s from 0.1 s after the release failed the old wait every time.
+- **Fix.** The release asserts the timer's `fireDate` lies 0.5 s after a window bracketing the keyUp, then the test
+  waits up to 5 s for `leaderTimer` to clear. The other fixed waits on the leader and repeat timers in that file
+  take the same form.
+
 ### Earlier hosted failures, already fixed on master
 
 - `HtmlOverlayViewTests` line 48 read the page title before it arrived; fixed in #949.
@@ -484,3 +511,13 @@ The affected 15 tests pass in isolation; all 7,190 pass with the release workflo
 No core code or assertions were changed.
 Linux command-process fixtures also reject overlong Unix socket paths with `.pathTooLong`.
 Use the established short persistent `TMPDIR=/validation/tmp` container path; all 650 Linux tests pass there.
+
+## Linux sidebar drag retry restore
+
+- **Symptom.** Branch run `46765378049` fails `sidebar-session-drag` with
+  `restoring the session distribution for a retry failed`; the A11Y dump shows a companion fold button under `drag-two`.
+- **Cause, demonstrated.** A nudged retry drop landed in a row's middle band, which nests the dragged session as a
+  companion. The restore only moved sessions between workspaces and bottom-moved them, and a
+  bottom-move reorders a companion among its siblings, so the base distribution was unreachable.
+- **Fix.** The restore first promotes any companion with `session move --top-level <workspace id>`;
+  the workspace argument takes an id, not a name.

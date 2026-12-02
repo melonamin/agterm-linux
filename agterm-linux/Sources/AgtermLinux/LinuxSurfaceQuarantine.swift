@@ -8,6 +8,9 @@ import Foundation
 final class LinuxSurfaceQuarantine<Record>: @unchecked Sendable {
     private let lock = NSLock()
     private var records: [UInt: Record] = [:]
+    /// Retired surfaces: their engine is only waiting for its threads, which is not a degraded teardown, so their
+    /// dropped callbacks go unlogged.
+    private var retired: Set<UInt> = []
     private var droppedKinds: Set<String> = []
     private let log: @Sendable (String) -> Void
 
@@ -27,6 +30,18 @@ final class LinuxSurfaceQuarantine<Record>: @unchecked Sendable {
         lock.withLock { records[key] != nil }
     }
 
+    /// Removes and returns the record once its engine has finally been freed.
+    func release(_ key: UInt) -> Record? {
+        lock.withLock {
+            retired.remove(key)
+            return records.removeValue(forKey: key)
+        }
+    }
+
+    func isRetired(_ key: UInt) -> Bool {
+        lock.withLock { retired.contains(key) }
+    }
+
     func insert(_ record: Record, key: UInt) {
         lock.withLock {
             if records[key] == nil { records[key] = record }
@@ -35,9 +50,10 @@ final class LinuxSurfaceQuarantine<Record>: @unchecked Sendable {
 
     /// Moves `storage` and `configs` into the record, so the caller's release lines find nothing and cannot free
     /// what the engine still reads.
-    func transfer<Storage, Config>(key: UInt, storage: inout Storage?, configs: inout [Config],
+    func transfer<Storage, Config>(key: UInt, storage: inout Storage?, configs: inout [Config], retired isRetired: Bool = false,
                                    makeRecord: (Storage?, [Config]) -> Record) {
         insert(makeRecord(storage, configs), key: key)
+        if isRetired { lock.withLock { _ = retired.insert(key) } }
         storage = nil
         configs = []
     }
@@ -51,7 +67,7 @@ final class LinuxSurfaceQuarantine<Record>: @unchecked Sendable {
     /// True, after logging, when an entry check must return before touching GTK or the model.
     func drops(_ key: UInt, kind: String) -> Bool {
         guard contains(key) else { return false }
-        dropped(kind)
+        if !isRetired(key) { dropped(kind) }
         return true
     }
 

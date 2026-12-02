@@ -160,6 +160,12 @@ extension GhosttySurface {
                 (OpaquePointer?, UInt32, UInt32, UInt32, gpointer?) -> Void, to: GCallback.self),
                 Unmanaged.passUnretained(self).toOpaque())
             gtk_widget_add_controller(W(button), key)
+            // A click anywhere on the cover asks for what its key asks for; the button claims its own clicks.
+            let click = gtk_gesture_click_new()
+            connect(click, "released", unsafeBitCast(onPaneLeadCoverClicked as @convention(c)
+                (OpaquePointer?, Int32, Double, Double, gpointer?) -> Void, to: GCallback.self),
+                Unmanaged.passUnretained(self).toOpaque())
+            gtk_widget_add_controller(W(cover), click)
             gtk_overlay_add_overlay(rootWidget, W(cover))
             leadCover = cover
         }
@@ -178,6 +184,16 @@ private let onPaneLeadClicked: @MainActor @convention(c) (OpaquePointer?, gpoint
     MainActor.assumeIsolated {
         guard let data else { return }
         let surface = Unmanaged<GhosttySurface>.fromOpaque(data).takeUnretainedValue()
+        surface.controller?.takePaneLead(surface)
+    }
+}
+
+private let onPaneLeadCoverClicked: @MainActor @convention(c)
+    (OpaquePointer?, Int32, Double, Double, gpointer?) -> Void = { _, _, _, _, data in
+    MainActor.assumeIsolated {
+        guard let data else { return }
+        let surface = Unmanaged<GhosttySurface>.fromOpaque(data).takeUnretainedValue()
+        surface.grabFocus(supersedingPopoverCapture: true)
         surface.controller?.takePaneLead(surface)
     }
 }
