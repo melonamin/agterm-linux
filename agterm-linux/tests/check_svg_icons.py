@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Reject a GTK runtime that finds symbolic icons but cannot decode their SVG files."""
+"""Check that the bundled symbolic SVGs decode and fit GTK's icon viewport."""
 
 import pathlib
 import sys
+import xml.etree.ElementTree as ET
 
 import gi
 
@@ -22,4 +23,11 @@ for icon in icons:
         ) from error
     if image.get_width() <= 0 or image.get_height() <= 0:
         raise SystemExit(f"SVG icon has no drawable pixels: {icon}")
+    # GTK 4.20 can clip symbolic paths to the intrinsic size before scaling the icon.
+    view_box = ET.parse(icon).getroot().get("viewBox")
+    if view_box:
+        viewport = tuple(map(float, view_box.replace(",", " ").split()))
+        intrinsic = (0, 0, image.get_width(), image.get_height())
+        if viewport != intrinsic:
+            raise SystemExit(f"{icon}: viewBox {view_box!r} must match the intrinsic SVG dimensions")
 print(f"OK: decoded all {len(icons)} bundled symbolic SVG icons")
