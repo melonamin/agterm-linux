@@ -323,7 +323,8 @@ paths:
   keyboard nowhere at all; and `becameFrontmost()`, the masking path for a popover dismissal, which must
   not be a COARSER refocus than the helper it preempts (the quick card is an overlay inset from the top, so
   the header bar stays clickable with a popover up, and its old grab typed into the deck shell behind a
-  visible quick terminal) and which declines outright while the search entry holds the keyboard.
+  visible quick terminal) and which declines outright while `chromeEntryHoldsKeyboard()` sees the search
+  entry or an inline rename holding the keyboard; the palette begins a rename before this window reactivates.
   A path that changes NO presentation calls `focusActiveSurface()` alone: `setQuick`'s hide leg answers
   with `refocusIfStranded()` (the same primitive behind its stranding guard);
   `finishControlPickDismissal` (`ControlPicker.swift`), a bare-toplevel dismissal behind the `gWindows`
