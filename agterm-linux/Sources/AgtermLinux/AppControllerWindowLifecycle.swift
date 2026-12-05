@@ -17,8 +17,8 @@ extension AppController {
                 syncSidebar()
             }
             // Reactivation can preempt a popover dismissal's own refocus, so it must be no coarser — and
-            // must decline while a live search entry holds the keyboard.
-            if searchEntryHoldsKeyboard() {
+            // must decline while a chrome entry holds the keyboard, as a rename the palette began does.
+            if chromeEntryHoldsKeyboard() {
                 showActive(focus: false)
             } else {
                 showActiveFocusingVisibleSurface()

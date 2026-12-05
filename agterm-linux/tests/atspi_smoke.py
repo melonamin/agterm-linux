@@ -7486,7 +7486,7 @@ def main():
             "sidebar-incremental",
             "sidebar-multiselect",
             "chrome-focus-buttons", "chrome-focus-sidebar", "chrome-focus-popovers",
-            "recent-clear", "control-picker", "control-ask", "ask-visual", "palette-lifecycle", "palette-layout-navigation",
+            "recent-clear", "control-picker", "control-ask", "ask-visual", "palette-lifecycle", "palette-rename-reactivation", "rename-other-session-exit", "palette-layout-navigation",
             "clipboard-osc52",
             "auto-follow", "hidden-toolbar", "desktop-actions",
             "theme-many-sessions",
@@ -7663,6 +7663,12 @@ def main():
         elif scenario == "palette-lifecycle":
             from atspi_palette_lifecycle import verify_palette_lifecycle
             verify_palette_lifecycle(env)
+        elif scenario == "palette-rename-reactivation":
+            from atspi_palette_rename import verify_palette_rename_reactivation
+            verify_palette_rename_reactivation(env)
+        elif scenario == "rename-other-session-exit":
+            from atspi_palette_rename import verify_rename_survives_other_session_exit
+            verify_rename_survives_other_session_exit(env)
         elif scenario == "palette-layout-navigation":
             from atspi_palette_layout import verify_palette_layout_navigation
             verify_palette_layout_navigation(env)
