@@ -182,7 +182,8 @@ paths:
   focus belongs to the SYNCHRONOUS reconcile that the user's own action drives.
   What this bars is a COARSE grab, NOT `refocusIfStranded()`: that helper is steal-proof by its own guard,
   which is why deferred call sites do use it — `firePendingWorkspaceToggle`, `rebuildAfterRename()` behind
-  its `runOnMain` hop, and `closeQuick()` from the quick shell's exit callback.
+  its `runOnMain` hop, `closeQuick()` from the quick shell's exit callback, and every pane close (a shell
+  exit, a lost daemon or remote) through `reconcileAfterPaneEnded()`.
   The deferred sidebar rebuild still DEFERS rather than repairs, for the Tab-position reason in the bullet
   above, not because the helper is barred there.
 - **Chrome buttons must never own the keyboard: EVERY chrome construction seam sets

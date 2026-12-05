@@ -442,7 +442,7 @@ extension AppController {
         surface.onExit = { [weak self, weak surface] in
             guard let self, let surface,
                   let session = self.store.session(withID: sessionID) else {
-                self?.reconcile()
+                self?.reconcileAfterPaneEnded()
                 return
             }
             if session.surface === surface {
@@ -450,7 +450,7 @@ extension AppController {
             } else if session.splitSurface === surface {
                 self.closeSplitPane(sessionID)
             } else {
-                self.reconcile()
+                self.reconcileAfterPaneEnded()
             }
         }
         surface.onExitHeld = { [weak self, weak surface] in
@@ -734,6 +734,13 @@ extension AppController {
         }
         updateToggleIcons()
         syncAskSurfaces()
+    }
+
+    /// A pane ends on its own schedule (shell exit, lost daemon or remote), never as the user's action in this
+    /// window, so its reconcile must not grab: the keyboard moves only when the teardown stranded it.
+    func reconcileAfterPaneEnded() {
+        reconcile(focusActive: false)
+        refocusIfStranded()
     }
 
     /// Put keyboard focus back on the active surface when GTK has just stranded it.
