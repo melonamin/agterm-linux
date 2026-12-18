@@ -2,7 +2,6 @@
 
 import ctypes
 import os
-import subprocess
 
 import gi
 
@@ -28,13 +27,15 @@ def capture(path=None):
     display_name = os.environ.get("DISPLAY")
     if not display_name:
         raise RuntimeError("Visual checks require an explicit private DISPLAY")
-    width, height = map(int, subprocess.check_output(
-        ["xdotool", "getdisplaygeometry"], text=True).split())
     xlib = ctypes.CDLL("libX11.so.6")
     xlib.XOpenDisplay.argtypes = [ctypes.c_char_p]
     xlib.XOpenDisplay.restype = ctypes.c_void_p
     xlib.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
     xlib.XDefaultRootWindow.restype = ctypes.c_ulong
+    uint_ptr = ctypes.POINTER(ctypes.c_uint)
+    xlib.XGetGeometry.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                                 ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                                 uint_ptr, uint_ptr, uint_ptr, uint_ptr]
     xlib.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int,
                               ctypes.c_int, ctypes.c_uint, ctypes.c_uint,
                               ctypes.c_ulong, ctypes.c_int]
@@ -46,7 +47,15 @@ def capture(path=None):
         raise RuntimeError(f"Cannot open private display {display_name}")
     image = None
     try:
-        image = xlib.XGetImage(display, xlib.XDefaultRootWindow(display), 0, 0,
+        # Xvfb 26 can report a different monitor size through xdotool. XGetImage
+        # requires a rectangle contained in the actual root drawable.
+        root = xlib.XDefaultRootWindow(display)
+        parent, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
+        w, h, border, depth = (ctypes.c_uint() for _ in range(4))
+        if not xlib.XGetGeometry(display, root, parent, x, y, w, h, border, depth):
+            raise RuntimeError("Cannot read Xvfb root geometry")
+        width, height = w.value, h.value
+        image = xlib.XGetImage(display, root, 0, 0,
                               width, height, ctypes.c_ulong(-1).value, 2)
         if not image:
             raise RuntimeError("XGetImage failed")
