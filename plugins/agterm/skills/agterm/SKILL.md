@@ -1238,13 +1238,19 @@ Full detail, templates, and the exact `gh` commands are in **troubleshooting.md*
 ## Linux integration management
 
 Linux builds expose local installation inspection separately from runtime control commands.
-Linux v0.43.0 supports the shared companion, tint, Recent, overlay visibility, point sizing, ask-form,
+Linux v0.47.2 supports the shared companion, tint, Recent, overlay visibility, point sizing, ask-form,
 remote-page, group-attach, message-bus, and session-info commands described above.
+The desktop CLI uses the XDG data directory (normally `~/.local/share/agterm`) for state.
+Use `--socket` for an isolated app and `agtermctl keymap check FILE` for offline validation.
+Ctrl+Shift+[ and Ctrl+Shift+] invoke `session go --to back` and `session go --to forward`.
+Ctrl+Alt+Shift+R shows remote sessions needing attention.
+Use `remote list --json` to check which host is local before attaching.
+Linux Preferences ▸ Phones starts pairing in a local terminal and offers optional theme sharing.
 Live scratch panes keep their daemon identity across relaunch; temporary scratches use a surface-lifetime ID.
 Both can send, receive, and acknowledge messages.
-Local image and Markdown pages use `--image` and `--markdown` with the same bounds and source-option
+Local image, Markdown and PDF pages use `--image`, `--markdown` and `--pdf` with the same bounds and source-option
 validation as upstream.
-Markdown uses bundled rendering assets and contained local images; image and Markdown pages have no control bridge.
+Markdown uses bundled rendering assets and contained local images; generated pages and PDFs have no control bridge.
 Preferences ▸ Interface controls session/workspace icons and Always, Flagged, or Off info-line visibility.
 Remote file-page assets and bridge calls remain on the origin through SSH and obey that page's directory grant.
 Closing an attached page companion closes only the local view.

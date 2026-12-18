@@ -41,7 +41,7 @@ Code layout:
 
 ### Linux feature parity and platform differences
 
-The `linux-port` branch carries the exact upstream v0.44.1 terminal model and control protocol, including
+The `linux-port` branch carries the upstream v0.47.2 terminal model and control protocol, including
 split/scratch/overlay terminals, Quick terminal input and read-back, terminal zoom, fullscreen,
 recently closed sessions with grouped undo, light/dark themes, configurable toolbar and sidebar text,
 recent-session and attention popovers, agent status in the multi-session dashboard, stable pane status
@@ -51,6 +51,20 @@ session context, split orientation and pane swapping, three restore modes, zmx s
 attach, and Ctrl/Shift multi-session selection with batch move, close, flag, status, and drag/drop actions.
 It also includes native session and window asks, hooks and event subscriptions, pane-aware HUDs with
 Markdown, per-pane backgrounds, cross-window attention, and managed zmx pane leadership.
+Use Ctrl+Shift+[ and Ctrl+Shift+] or `agtermctl session go --to back` and `--to forward` to revisit sessions.
+The recent-session dashboard respects the current sidebar filter.
+Drag selected rows together to nest or promote them.
+For scripted closes, `session close --expect-companions` checks the expected companion set before closing.
+The sidebar shows OSC 9;4 progress and `agtermctl session progress set 35`.
+Read progress and navigation availability with `agtermctl tree --json`.
+Change workspace name weight in Preferences or with `agtermctl sidebar workspace-weight bold`.
+
+Preferences ▸ Phones manages SSH pairing, inactivity and optional sharing of the terminal theme and cursor.
+Select a local terminal before choosing Add Phone.
+The host consults logind for activity and assumes the desktop is active when activity data is unavailable.
+Foreground command snapshots refresh every five minutes in restore modes that capture commands.
+A crash can lose changes since the last snapshot.
+
 HTML files and URLs can occupy full, floating, or split-pane overlays through `agtermctl`.
 Linux renders them with WebKitGTK 6.0, including source identity, navigation, theme variables,
 load status in `tree`, and a file-manager action corresponding to macOS Show in Finder.
@@ -61,8 +75,9 @@ once every persistent page is closed.
 Remote panes retain their last screen while retrying a lost SSH connection, with retry reasons in `tree`.
 Live panes support `session restart` while preserving their pane identity.
 Repeatable keymap leaders, new-session placement preferences, `keymap run`, and `zmx screen` are available.
-The HTML view blocks file and URI-list drag or paste transfers; link drags advertised as URI lists
-are blocked too.
+HTML pages block file transfers by default.
+A local HTML file opened with `--js --accept-files` can receive dropped or pasted paths in an `agterm:files` event.
+Clipboard images become PNG files, and transfers to remote pages use paths on the origin.
 Attached sessions mirror origin status, context, notifications, HUDs, asks, overlays, and split-layout
 changes through a presentation stream.
 Remote file pages stream their granted assets and bridge requests from the origin through SSH.
@@ -75,10 +90,13 @@ Attached top-level rows follow newly created or moved origin companions without 
 Closing an attached page view leaves its origin page alive; a parent shell can respawn while its companions remain.
 Remote group attach includes companions with per-member results and can adopt a standalone attached companion
 under its matching parent.
-Local PNG, JPEG, GIF, WebP, and Markdown files open as pages through terminal links or `--image`/`--markdown`.
+Open local images, Markdown and PDFs through terminal links or with `--image`, `--markdown` and `--pdf`.
+WebKitGTK renders PDFs from checked bytes without the HTML control bridge.
+Markdown also works as a standalone row or companion.
 On Linux, Ctrl-click supports local paths under `/home`, including plain printed paths and OSC 8 `file://` links.
 An `open` rule in `keymap.conf` can replace the built-in page for a detected file path.
 For example, `open *.txt xdg-open "$AGT_PATH"` runs in your home directory with the clicked pane's `AGT_*` context.
+For a printed `path:line` reference, the opener also receives the line number in `$AGT_LINE`.
 OSC 8 links keep their built-in route, and remote openers receive a bounded private snapshot of the origin file.
 Ctrl+Shift+V, the Paste palette action, `session paste`, and terminal drops share file-transfer handling.
 Files and folders go to the pane's origin before their paths are pasted; clipboard images stage as PNG files.
@@ -96,7 +114,11 @@ Generated content pages also work on a session's remote viewer, including text s
 log following, and diff file navigation through the origin.
 Remote windows mirror a headless `agterm-server` or a Live-mode desktop origin through catalog snapshots,
 updates, and operation receipts.
-The palette offers New Remote Session, Open Remote Window, and Detached Sessions.
+The palette offers New Remote Session, Open Remote Window, Detached Sessions and editing `remotes.conf`.
+Ctrl+Alt+Shift+R opens the remote attention picker.
+Use `agtermctl remote list --json` to identify the local host and `session new --remote HOST --no-select`
+to create a remote session without switching to it.
+Renaming an attached session updates its origin.
 Structural edits run on the origin; closing an ordinary attached row detaches it, while Terminate on Origin ends it there.
 Attached terminals and top-level page rows reconnect after relaunch.
 Companions can be converted and moved under another parent through GTK and the control API.
