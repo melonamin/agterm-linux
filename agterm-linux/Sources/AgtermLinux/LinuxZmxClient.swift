@@ -120,7 +120,7 @@ final class LinuxZmxClient: @unchecked Sendable {
         for name in Set(names) {
             do {
                 outcomes[name] = Self.outcome(of: try invoke(["kill", name], mergesStderr: true), name: name)
-                if outcomes[name] == .killed, let job = jobs[name] { sweeper?.send(SIGHUP, to: job) }
+                if outcomes[name] == .killed, let job = jobs[name] { sweeper?.hangUp([job]) }
             } catch {
                 outcomes[name] = .failed(String(describing: error))
             }
@@ -132,7 +132,7 @@ final class LinuxZmxClient: @unchecked Sendable {
         let job = foregroundJobs(of: [name])[name]
         do {
             let outcome = Self.outcome(of: try invoke(["kill", name, "--force"], mergesStderr: true), name: name)
-            if outcome == .killed, let job { sweeper?.send(SIGHUP, to: job) }
+            if outcome == .killed, let job { sweeper?.hangUp([job]) }
             return outcome
         } catch {
             return .failed(String(describing: error))
@@ -154,7 +154,7 @@ final class LinuxZmxClient: @unchecked Sendable {
         guard !unique.isEmpty else { return true }
         let jobs = foregroundJobs(of: unique)
         guard let output = try? invoke(["kill"] + unique + ["--force"], mergesStderr: true) else { return false }
-        for (name, job) in jobs where Self.outcome(of: output, name: name) == .killed { sweeper?.send(SIGHUP, to: job) }
+        sweeper?.hangUp(jobs.compactMap { Self.outcome(of: output, name: $0.key) == .killed ? $0.value : nil })
         return true
     }
 
@@ -162,12 +162,13 @@ final class LinuxZmxClient: @unchecked Sendable {
     func isRunning(_ job: [ProcessRecord]) -> Bool { sweeper?.isRunning(job) ?? false }
     func forceEnd(_ job: [ProcessRecord]) { sweeper?.send(SIGKILL, to: job) }
 
-    private func foregroundJobs(of names: [String]) -> [String: [ProcessRecord]] {
+    private func foregroundJobs(of names: [String]) -> [String: Hangup] {
         guard let sweeper else { return [:] }
         let leaders = leaderScan(socketDirectory)
-        return Dictionary(uniqueKeysWithValues: Set(names).compactMap { name in
-            leaders[name].flatMap { sweeper.foregroundJob(of: $0) }.map { (name, $0) }
-        })
+        guard let table = sweeper.table() else { return [:] }
+        let targets = Set(names)
+        return leaders.filter { targets.contains($0.key) }
+            .mapValues { ProcessSweep.hangup(of: $0, in: table) }.filter { !$0.value.job.isEmpty }
     }
 
     private func invoke(_ arguments: [String], timeout timeoutOverride: TimeInterval? = nil,

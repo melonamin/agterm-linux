@@ -11,6 +11,7 @@ struct LinuxProcessSweeperTests {
         let tail = (["1", "42", "42", "34816", "777"] + Array(repeating: "0", count: 13) + ["123456"]).joined(separator: " ")
         #expect(LinuxProcessSweeper.record(pid: 42, stat: "42 (shell (job)) S \(tail)")
             == ProcessRecord(pid: 42, started: 123456, group: 42, foreground: 777))
+        #expect(LinuxProcessSweeper.record(pid: 42, stat: "42 (shell) T \(tail)")?.stopped == true)
         #expect(LinuxProcessSweeper.record(pid: 42, stat: "42 (shell) Z \(tail)") == nil)
         #expect(LinuxProcessSweeper.record(pid: 42, stat: "malformed") == nil)
     }
@@ -26,6 +27,17 @@ struct LinuxProcessSweeperTests {
                                     runner: { _ in "killed session \(name)\n" }, leaderScan: { _ in [name: 42] })
         #expect(client.killConfirmed(name: name) == .killed)
         #expect(signals.values == [[SIGHUP, 77]])
+    }
+
+    @Test("a stopped job receives CONT after HUP when its shell has exited")
+    func stoppedSurvivor() async throws {
+        let shell = ProcessRecord(pid: 42, started: 1, group: 42, foreground: 77)
+        let job = ProcessRecord(pid: 77, started: 2, group: 77, stopped: true)
+        let signals = Signals()
+        let sweeper = LinuxProcessSweeper(table: { [job] }, signal: { signals.append($0, $1) })
+        sweeper.hangUp([Hangup(shell: shell, job: [job])])
+        for _ in 0..<100 where signals.values.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(signals.values == [[SIGHUP, 77], [SIGCONT, 77]])
     }
 
     @Test("stale socket and recycled PID never receive a signal")

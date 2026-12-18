@@ -202,12 +202,16 @@ struct LinuxForegroundCaptureTests {
     }
 
     @Test("autosave keeps a failed read and rejects commands outside the launch directory")
-    func processSampling() {
+    func processSampling() throws {
         let session = Session(initialCwd: FileManager.default.currentDirectoryPath)
         let pid = ProcessInfo.processInfo.processIdentifier
         #expect(LinuxForegroundAutosave.sample(session, pane: .left, pid: pid, shell: nil))
         let sample = session.foregroundCommand
         #expect(sample != nil)
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: FileManager.default.currentDirectoryPath)
+        defer { try? FileManager.default.removeItem(at: link) }
+        #expect(LinuxForegroundAutosave.program(pid: pid, directory: link.path, shell: nil)?.argv == sample)
         #expect(!LinuxForegroundAutosave.sample(session, pane: .left, pid: -1, shell: nil))
         #expect(session.foregroundCommand == sample)
         #expect(LinuxForegroundAutosave.program(pid: pid, directory: "/different", shell: nil)?.argv == nil)

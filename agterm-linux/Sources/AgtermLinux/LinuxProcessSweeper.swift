@@ -23,7 +23,15 @@ struct LinuxProcessSweeper: Sendable {
         guard fields.count > 19, fields[0] != "Z", fields[0] != "X",
               let group = Int32(fields[2]), let foreground = Int32(fields[5]),
               let started = Int64(fields[19]) else { return nil }
-        return ProcessRecord(pid: pid, started: started, group: group, foreground: foreground)
+        return ProcessRecord(pid: pid, started: started, group: group, foreground: foreground, stopped: fields[0] == "T")
+    }
+
+    func hangUp(_ hangups: [Hangup]) {
+        guard !hangups.isEmpty else { return }
+        for hangup in hangups { send(SIGHUP, to: hangup.job) }
+        DispatchQueue.global(qos: .utility).async {
+            ProcessResume(table: table, cont: { signal(SIGCONT, $0) }).run(hangups)
+        }
     }
 
     func foregroundJob(of shell: Int32) -> [ProcessRecord]? {

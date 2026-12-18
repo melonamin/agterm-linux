@@ -9,7 +9,9 @@ enum LinuxForegroundAutosave {
         stop()
         cancel = MainTimer.schedule(after: 300) {
             guard let library = gLibrary, !library.isTerminating else { return }
-            save(library, mode: linuxSettingsStore().load().effectiveRestoreMode)
+            let checked = linuxSettingsStore().loadChecked()
+            guard checked.restoreModeKnown else { return start() }
+            save(library, mode: checked.settings.effectiveRestoreMode)
         }
     }
 
@@ -80,7 +82,8 @@ enum LinuxForegroundAutosave {
         guard let cwd = try? FileManager.default.destinationOfSymbolicLink(atPath: root + "/cwd"),
               let data = try? Data(contentsOf: URL(fileURLWithPath: root + "/cmdline")),
               let argv = CommandRestore.parseProcCmdline(data) else { return nil }
-        let eligible = cwd == directory && !CommandRestore.isIdleShell(argv: argv, extra: shell)
+        let matches = cwd == directory || URL(fileURLWithPath: directory).resolvingSymlinksInPath().path == cwd
+        let eligible = matches && !CommandRestore.isIdleShell(argv: argv, extra: shell)
         return Sample(argv: eligible ? argv : nil)
     }
 }
