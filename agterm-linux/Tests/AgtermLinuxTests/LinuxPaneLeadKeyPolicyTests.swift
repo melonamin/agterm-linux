@@ -47,6 +47,23 @@ struct LinuxPaneLeadKeyPolicyTests {
         policy.route(keyval: key.keyval, keycode: key.keycode, state: state, pane: pane) { keymap }
     }
 
+    @Test func firstEscapeHandsBackTheQuestionAndSwallowsRepeatsUntilRelease() {
+        var calls: [UUID] = []
+        func key(_ value: UInt32, _ code: UInt32) -> LinuxPaneLeadKeyPolicy.Press {
+            policy.press(keyval: value, keycode: code, state: 0, pane: pane) { identity in
+                calls.append(identity)
+                return calls.count == 1
+            }
+        }
+        #expect(key(Self.controlL.keyval, Self.controlL.keycode) == .pass)
+        #expect(key(0xFF1B, 9) == .consume)
+        #expect(key(0xFF1B, 9) == .consume)
+        #expect(calls == [pane])
+        #expect(policy.release(keycode: 9))
+        #expect(key(0xFF1B, 9) == .pass)
+        #expect(calls == [pane, pane])
+    }
+
     @Test(arguments: [
         (tab, ModifierKeyMods.controlBit),
         (digit1, ModifierKeyMods.controlBit),

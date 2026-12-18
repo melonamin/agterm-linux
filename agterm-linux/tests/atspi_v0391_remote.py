@@ -169,11 +169,15 @@ def verify_remote_v0391(env, state, catalog_only=False):
         assert duplicate["parent"] == viewer
 
         companion = request(viewer_env, "session.companion.page", viewer,
-                            {"html": html, "cwd": pages, "javascript": True, "follow": True})
+                            {"html": html, "cwd": pages, "javascript": True, "follow": True, "acceptFiles": True})
         companion_id = companion["id"]
         wait_for(lambda: next(iter(row(viewer_env, companion_id).get("htmlOverlays", [])), {}).get("title") == "remote-asset:524288",
                  "remote page companion did not load", timeout=25)
         origin_page = next(item for item in rows(origin_env) if item.get("content") == "page")
+        legacy = raw_control_json(origin_env, {"cmd": "session.companion.page.attach", "target": origin_page["id"]})
+        assert not legacy["ok"] and "dropped files" in legacy["error"], legacy
+        offer = request(origin_env, "session.companion.page.attach", origin_page["id"], {"acceptFiles": True})
+        assert offer["companionPage"]["acceptFiles"], offer
         request(viewer_env, "session.close", companion_id)
         assert row(origin_env, origin_page["id"]), "closing the viewer ended the origin's page companion"
         reattached = request(viewer_env, "zmx.attach", origin_page["id"], {"host": "local-test"})["id"]
@@ -265,6 +269,8 @@ def verify_remote_v0391(env, state, catalog_only=False):
 
 
 def verify_gui_origin_catalog(origin_env, viewer_env, origin, request, row):
+    from atspi_phone_catalog import verify_phone_catalog
+    verify_phone_catalog(origin_env, origin, request)
     origin_window = request(origin_env, "window.list")["windows"][0]["id"]
     catalog = request(viewer_env, "window.remote.open", args={"host": "local-test", "originWindow": origin_window})["id"]
 

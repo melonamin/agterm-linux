@@ -6,6 +6,22 @@ import agtermCore
 
 @Suite("Linux-owned policy and adapters")
 struct LinuxPolicyTests {
+    @Test("Interface preferences preserve unknown overrides and store each element against its own default")
+    func interfacePreferences() throws {
+        var settings = AppSettings(hiddenInterfaceElements: ["futureHidden"], shownInterfaceElements: ["futureShown"])
+        #expect(settings.isInterfaceElementHidden(.backForward))
+        settings.setInterfaceElementVisible(.backForward, visible: true)
+        settings.setInterfaceElementVisible(.sessionProgress, visible: false)
+        let encoded = try JSONEncoder().encode(settings)
+        var restored = try JSONDecoder().decode(AppSettings.self, from: encoded)
+        #expect(!restored.isInterfaceElementHidden(.backForward))
+        #expect(restored.isInterfaceElementHidden(.sessionProgress))
+        restored.setInterfaceElementVisible(.backForward, visible: false)
+        restored.setInterfaceElementVisible(.sessionProgress, visible: true)
+        #expect(restored.hiddenInterfaceElements == ["futureHidden"])
+        #expect(restored.shownInterfaceElements == ["futureShown"])
+    }
+
     @Test("resource resolution requires complete sibling resources and preserves precedence")
     func resourceResolution() {
         let complete = [

@@ -3310,6 +3310,10 @@ def verify_remote_presentation(env):
         wait_for(lambda: len(next(session for session in origin_tree()["sessions"]
                                   if session["id"] == origin_id)["panes"]) == 2,
                  "origin did not offer its split pane")
+        initial_name = raw_control_json(origin_env, {"cmd": "session.rename", "target": origin_id,
+                                                     "args": {"name": "Before rename"}})
+        assert initial_name["ok"], initial_name
+        wait_for(lambda: sidebar_session_row(origin_app, "Before rename"), "origin name missing")
         viewer_process, viewer_app = launch(viewer_env)
         discovered = control_json(viewer_env, "zmx", "tree", "local-test", "--json")
         assert discovered["ok"] and discovered["result"]["remote"]["presentation"], discovered
@@ -3342,6 +3346,9 @@ def verify_remote_presentation(env):
         wait_for(lambda: viewer_session()['name'] == 'Mirror renamed on origin'
                  and any(item['id'] == origin_id and item['name'] == 'Mirror renamed on origin'
                          for item in origin_tree()['sessions']), "rename did not reach both hosts")
+
+        wait_for(lambda: sidebar_session_row(origin_app, "Mirror renamed on origin"),
+                 "origin sidebar did not refresh after viewer rename")
 
         def remote_row_notice():
             """The viewer row's lead-icon tooltip, which GTK publishes as the image's accessible name."""
@@ -3491,6 +3498,18 @@ def verify_remote_presentation(env):
         wait_for(lambda: raw_control_json(origin_env, {"cmd": "ask.result", "target": gui_ask["result"]["id"]})
                  .get("result", {}).get("ask", {}).get("result") == "answered",
                  "origin did not receive the GUI ask answer")
+        transfer = os.path.join(origin_state, "transfer.html")
+        with open(transfer, "w", encoding="utf-8") as page:
+            page.write("<title>Remote transfer test</title>")
+        offered_page = raw_control_json(origin_env, {
+            "cmd": "session.overlay.open", "target": origin_id,
+            "args": {"html": transfer, "javascript": True, "acceptFiles": True},
+        })
+        assert offered_page["ok"], offered_page
+        wait_for(lambda: any(page.get("title") == "Remote transfer test" for page in viewer_session().get("htmlOverlays", [])),
+                 "file-accepting page did not reach the viewer")
+        closed = raw_control_json(origin_env, {"cmd": "session.overlay.close", "target": origin_id})
+        assert closed["ok"], closed
         overlay_marker = os.path.join(origin_state, "remote-overlay.marker")
         overlay = raw_control_json(origin_env, {
             "cmd": "session.overlay.open", "target": origin_id,
