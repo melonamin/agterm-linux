@@ -89,14 +89,25 @@ struct SurfaceTargetOptions: ParsableArguments {
     var target: String = "active"
 }
 
+/// Desktop hosts supply their own binding diagnostics while sharing the parser and wire commands.
+public protocol AgtermctlKeymapCommand: ParsableCommand {
+    static func diagnostics(_ text: String) -> [KeymapDiagnostic]
+}
+
+public extension AgtermctlKeymapCommand {
+    static var configuration: CommandConfiguration {
+        CommandConfiguration(commandName: "keymap", abstract: "Keymap commands.",
+                             subcommands: [Keymap.Reload.self, Keymap.List.self, Keymap.Run.self, Keymap.Check<Self>.self])
+    }
+}
+
 /// The shared CLI catalog used by each platform host.
 public enum AgtermctlCommandCatalog {
-    /// The desktop wrapper can apply the same platform bindings it uses when loading the file.
-    @TaskLocal public static var keymapDiagnostics: @Sendable (String) -> [KeymapDiagnostic] = { parseKeymap($0).diagnostics }
+    public static var subcommands: [ParsableCommand.Type] { commands(keymap: Keymap.self) }
 
-    public static var subcommands: [ParsableCommand.Type] {
+    private static func commands(keymap: ParsableCommand.Type) -> [ParsableCommand.Type] {
         [Tree.self, Events.self, Workspace.self, Session.self, Surface.self, Dashboard.self, Window.self, Quick.self,
-         Sidebar.self, Notify.self, Msg.self, Font.self, Keymap.self, Hooks.self, Browser.self, Config.self, Theme.self,
+         Sidebar.self, Notify.self, Msg.self, Font.self, keymap, Hooks.self, Browser.self, Config.self, Theme.self,
          Pick.self, Ask.self, AgentQuestion.self, Question.self, Phone.self, Restore.self, Recent.self, Remote.self,
          Zmx.self, Catalog.self, Terminfo.self, Paste.self, Clipboard.self,
          Update.self, Version.self, Server.self]
@@ -104,10 +115,11 @@ public enum AgtermctlCommandCatalog {
 
     public static func rootConfiguration(
         abstract: String = "Drive agterm over its control socket, and install its terminfo entry on other hosts.",
-        appending additionalSubcommands: [ParsableCommand.Type] = []
+        appending additionalSubcommands: [ParsableCommand.Type] = [],
+        keymap: (any AgtermctlKeymapCommand.Type)? = nil
     ) -> CommandConfiguration {
         CommandConfiguration(commandName: "agtermctl", abstract: abstract,
-                             subcommands: subcommands + additionalSubcommands)
+                             subcommands: commands(keymap: keymap ?? Keymap.self) + additionalSubcommands)
     }
 }
 
