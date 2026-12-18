@@ -52,6 +52,8 @@ attach, and Ctrl/Shift multi-session selection with batch move, close, flag, sta
 It also includes native session and window asks, hooks and event subscriptions, pane-aware HUDs with
 Markdown, per-pane backgrounds, cross-window attention, and managed zmx pane leadership.
 Use Ctrl+Shift+[ and Ctrl+Shift+] or `agtermctl session go --to back` and `--to forward` to revisit sessions.
+Scripted selections leave Back and Forward history intact.
+Use `agtermctl keymap check FILE` to check shortcuts against Linux defaults and reserved keys offline.
 The recent-session dashboard respects the current sidebar filter.
 Drag selected rows together to nest or promote them.
 For scripted closes, `session close --expect-companions` checks the expected companion set before closing.
@@ -61,7 +63,9 @@ Change workspace name weight in Preferences or with `agtermctl sidebar workspace
 
 Preferences ▸ Phones manages SSH pairing, inactivity and optional sharing of the terminal theme and cursor.
 Select a local terminal before choosing Add Phone.
-The host consults logind for activity and assumes the desktop is active when activity data is unavailable.
+To browse desktop windows and follow session activity on a phone, enable Live sessions and restart agterm.
+The host follows the desktop session’s lock, idle and active state through logind.
+When the desktop supplies no activity data, agterm assumes someone is present and defers phone alerts.
 Foreground command snapshots refresh every five minutes in restore modes that capture commands.
 A crash can lose changes since the last snapshot.
 
@@ -142,6 +146,9 @@ The Linux command palette offers **Clear Recent Items** whenever recently closed
 The same app-wide cleanup is available as `agtermctl recent clear`.
 Preferences exposes Quick Terminal sizing, cursor shape and blink, and Fresh shells, Re-run commands, or
 experimental Live sessions restore.
+If agterm cannot read `settings.json` or recognize its restore mode, it protects detached Live processes and blocks preference writes.
+Repair the file or explicitly select a restore mode to resume saving settings.
+An explicit recovery saves a backup next to the original as `settings.json.bak`, adding a unique suffix if needed.
 Live mode uses the bundled pinned zmx runtime for primary, split, and scratch panes.
 Scratch processes survive hiding and application relaunch; overlay and Quick terminals remain temporary.
 It requires zsh or fish as the password-database login shell or as the absolute shell path in Ghostty’s `command` setting,
@@ -1037,6 +1044,9 @@ Open the file with **File ▸ Edit ghostty.conf…** or the ⌃⇧P palette ("Ed
 
 ## Agent status
 
+On Linux, the installer adds the Interrupt hook when Claude Code reports version 2.1.101 or newer.
+Claude Code 2.1.335 and later emit this event when a cancellation should clear the active glyph.
+
 A coding agent running in a session can flag its status on that session's sidebar row, so you can tell at a glance which of many concurrent agents needs you. The status shows as a small tinted glyph just left of the notification badge: a filled circle for `active`, `blocked`, and `completed`, tinted muted lavender-grey, amber, and green in that order, and nothing at all for `idle`. The glyph shows on every non-idle session, the selected one included. A one-time `completed` flash auto-clears once you visit the session.
 
 The glyph's shape is configurable per state under **Settings ▸ Agent Status ▸ Colors and Shapes**, where each state has its own color well and shape picker on one row. The six shapes are circle (the default), square, triangle, diamond, capsule, and star, each drawn in that state's current color. Choosing a distinct shape per state adds a second signal alongside the tint, so the states stay apart at a peripheral glance and without depending on hue. The tab's Reset button returns the colors, the shapes, and the blocked sound to their defaults.
@@ -1070,7 +1080,7 @@ This keeps the cross-platform control request valid without pretending that macO
 
 Typing into a session that's flagged for your attention (`blocked` or `completed`) clears its status back to idle, so answering a prompt or re-engaging with a finished session drops the glyph immediately. An `active` (working) session is left alone for ordinary typing — except an interrupt keystroke, Esc or Ctrl-C, which cancels the agent and also clears the glyph, so dismissing a prompt drops it at once even if the `blocked` waiting-state hadn't appeared yet.
 
-To wire this up automatically, use **Preferences ▸ Integrations** on Linux or **Help ▸ Install Agent Status Hooks…** on macOS. It copies the scripts to `~/.config/agterm/agent-status/`, adds a `source` line to `~/.zshrc`, `~/.bashrc`, and `~/.config/fish/config.fish` for the generic shell integration, and merges four Claude Code hooks into `~/.claude/settings.json` (backing up the prior file as `.bak`, or leaving it untouched and skipping the merge if it isn't valid JSON): a prompt sets `active`, each tool that runs re-asserts `active` (so the status returns to active when work resumes after you answer a permission prompt), the Stop event sets `completed --auto-reset`, and a permission prompt sets `blocked`. Native and extracted builds bake in their stable bundled `agtermctl` path; AppImage and Flatpak builds retain the runtime `PATH` lookup so they never save a temporary mount or sandbox path. Re-running the installer is idempotent.
+To wire this up automatically, use **Preferences ▸ Integrations** on Linux or **Help ▸ Install Agent Status Hooks…** on macOS. It copies the scripts to `~/.config/agterm/agent-status/`, adds a `source` line to `~/.zshrc`, `~/.bashrc`, and `~/.config/fish/config.fish` for the generic shell integration, and merges Claude Code hooks into `~/.claude/settings.json` (backing up the prior file as `.bak`, or leaving it untouched and skipping the merge if it isn't valid JSON): a prompt sets `active`, each tool that runs re-asserts `active` (so the status returns to active when work resumes after you answer a permission prompt), the Stop event sets `completed --auto-reset`, and a permission prompt sets `blocked`. Native and extracted builds bake in their stable bundled `agtermctl` path; AppImage and Flatpak builds retain the runtime `PATH` lookup so they never save a temporary mount or sandbox path. Re-running the installer is idempotent.
 
 For Codex, the installer merges a matching set of lifecycle hooks into `~/.codex/config.toml` (writing a `.bak` first, and only when you already have a `~/.codex` directory). Codex's `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, and `Stop` events run a dedicated installed adapter. `PermissionRequest` is only a candidate signal because it fires before Auto Review decides whether a person is needed; the adapter keeps the session active during automatic review and changes it to `blocked` only after a real approval or structured question dialog appears in that pane. On `Stop`, it also reports `blocked` when the final assistant message contains `?`; every other final message reports `completed --auto-reset`. The Codex-specific lifecycle and prompt recognition stays entirely in the installed hook package; agterm's status runtime only receives the same generic `active`, `blocked`, and `completed` updates as it does from any caller. Re-running the installer upgrades an older agterm-managed Codex hook block and preserves Codex's hook trust records. This also replaces an earlier `notify` script that broadly guessed "waiting on you" from final-message text; the installer removes that old `notify` line for you. The merge parses your config first, so it preserves your comments and layout; if the file already defines its own hooks or isn't valid TOML, agterm leaves it untouched and shows you the block to add by hand instead. Codex requires changed command hooks to be reviewed before they run, so open Codex and run `/hooks` once after installing or upgrading them.
 

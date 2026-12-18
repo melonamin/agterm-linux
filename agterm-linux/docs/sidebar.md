@@ -24,6 +24,21 @@ Status shapes include triangle-down, play, seal, bolt, and bell.
 The bell uses GTK's symbolic notification icon to avoid depending on an emoji font.
 The status container owns the label and symbolic image throughout row reuse, including blinking and idle clearing.
 
+## Session visits and progress
+
+Back and Forward track manual visits within each window.
+Auto-follow and socket commands that select or create sessions leave the visit list intact.
+The explicit `session go --to back` and `--to forward` commands move the history cursor and
+return an error when there is no reachable visit in that direction.
+Preferences → Interface → Back and forward shows the two header buttons.
+Filtering the sidebar changes which visits and recent dashboard terminals are available.
+
+Preferences → Interface can hide the row progress bar while the window title, tree and events
+continue reporting progress.
+Setting `progress-style = false` in `ghostty.conf` and reloading clears all reports and
+rejects new ones, including progress writes over the socket.
+A command held at its exit prompt no longer accepts progress writes.
+
 ## Incremental reconcile
 
 Companion rows share their parent's workspace and ordering group.

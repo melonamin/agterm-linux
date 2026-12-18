@@ -1242,6 +1242,9 @@ Linux v0.47.2 supports the shared companion, tint, Recent, overlay visibility, p
 remote-page, group-attach, message-bus, and session-info commands described above.
 The desktop CLI uses the XDG data directory (normally `~/.local/share/agterm`) for state.
 Use `--socket` for an isolated app and `agtermctl keymap check FILE` for offline validation.
+The Linux desktop CLI checks Linux defaults and reserved chords, including `Ctrl+,`.
+When the desktop cannot determine the restore mode, repair `settings.json` before changing other preferences.
+An explicit `restore mode` change can replace an unreadable settings file.
 Ctrl+Shift+[ and Ctrl+Shift+] invoke `session go --to back` and `session go --to forward`.
 Ctrl+Alt+Shift+R shows remote sessions needing attention.
 Use `remote list --json` to check which host is local before attaching.
