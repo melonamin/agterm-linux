@@ -395,7 +395,8 @@ This builds the GTK app and the Linux-local `agtermctl` executable from `agterm-
 The Linux CLI intentionally lives in the Linux package so Glibc/socket portability code does not leak into
 upstream macOS-owned `agtermCore`.
 
-For a release build and relocatable tarball:
+Install `patchelf` before staging a relocatable tarball.
+The staging script points both release binaries at the bundled libraries.
 
 ```sh
 scripts/setup-linux.sh

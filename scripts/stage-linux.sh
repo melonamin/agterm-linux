@@ -18,6 +18,8 @@ if [[ -d "$DEST" ]] && find "$DEST" -mindepth 1 -print -quit | grep -q .; then
   exit 1
 fi
 
+command -v patchelf >/dev/null || { echo "patchelf is required to stage Linux binaries" >&2; exit 1; }
+
 BIN="$APP/.build/release/AgtermLinux"
 CTL="$APP/.build/release/agtermctl-linux"
 APP_RESOURCES="$APP/.build/release/agterm-linux_AgtermLinux.resources"
@@ -52,6 +54,9 @@ cp -R "$APP_RESOURCES" "$DEST/bin/"
   | while read -r lib; do
       [[ -f "$lib" ]] && cp -L "$lib" "$DEST/lib/"
     done
+
+# Replace Swift and Ghostty build paths only in the staged copies.
+patchelf --set-rpath '$ORIGIN/../lib' "$DEST/bin/agterm-linux.bin" "$DEST/bin/agtermctl.bin"
 
 cp -R "$APP/vendor/ghostty/share/ghostty" "$DEST/share/ghostty"
 cp -R "$APP/vendor/ghostty/share/terminfo" "$DEST/share/terminfo"

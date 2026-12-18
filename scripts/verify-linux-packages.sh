@@ -29,7 +29,7 @@ for artifact in "$TAR" "$DEB" "$RPM" "$CHECKSUMS"; do
   [[ -f "$artifact" ]] || { echo "missing release artifact: $artifact" >&2; exit 1; }
 done
 
-for command in dpkg-deb rpm rpm2cpio cpio desktop-file-validate file ldd; do
+for command in dpkg-deb rpm rpm2cpio cpio desktop-file-validate file ldd patchelf; do
   command -v "$command" >/dev/null || { echo "$command is required to verify Linux packages" >&2; exit 1; }
 done
 
@@ -94,6 +94,10 @@ verify_payload() {
   verify_app_icons "$payload/share"
   "$VERIFY_ARCH" "$payload/bin/agterm-linux.bin"
   for binary in agterm-linux.bin agtermctl.bin; do
+    if [[ "$(patchelf --print-rpath "$payload/bin/$binary")" != '$ORIGIN/../lib' ]]; then
+      echo "$binary has an unexpected runtime search path in $payload" >&2
+      exit 1
+    fi
     LD_LIBRARY_PATH="$payload/lib" ldd "$payload/bin/$binary" > "$WORK/$binary.ldd"
     if grep -q 'not found' "$WORK/$binary.ldd"; then
       echo "$binary has unresolved runtime libraries in $payload" >&2
