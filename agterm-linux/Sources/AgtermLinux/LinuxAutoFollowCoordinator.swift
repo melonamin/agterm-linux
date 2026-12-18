@@ -186,7 +186,8 @@ extension AppController {
             askPending: tree.askPending,
             app: tree.app,
             liveReset: tree.liveReset, indexUnsaved: tree.indexUnsaved, snapshotUnsaved: tree.snapshotUnsaved,
-            linkOpenMode: tree.linkOpenMode, sidebarDensity: tree.sidebarDensity
+            linkOpenMode: tree.linkOpenMode, sidebarDensity: tree.sidebarDensity,
+            sidebarWorkspaceWeight: tree.sidebarWorkspaceWeight, canGoBack: tree.canGoBack, canGoForward: tree.canGoForward
         )
     }
 

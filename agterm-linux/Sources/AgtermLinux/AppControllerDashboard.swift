@@ -131,7 +131,7 @@ extension AppController {
 
     func updateDashboardButton() {
         guard let dashboardButton else { return }
-        gtk_widget_set_sensitive(W(dashboardButton), store.workspaces.contains { !$0.sessions.isEmpty } ? 1 : 0)
+        gtk_widget_set_sensitive(W(dashboardButton), dashboard.isOpen || !store.recentSessions(limit: 1).isEmpty ? 1 : 0)
     }
 
     func revealSessionDirectory(_ id: UUID) -> Bool {

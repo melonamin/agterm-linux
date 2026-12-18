@@ -27,6 +27,8 @@ enum LinuxFilePageLoader {
             return TextProbe.load(path: path).map {
                 .html(TextPage.html(text: $0, language: TextPage.language(forFile: path), line: line, style: MarkdownAssets.shared.textStyle))
             }.mapError { .message($0.description) }
+        case .pdf(let path):
+            return PdfPage.read(path: path).map(LinuxFilePageContent.pdf).mapError { .message($0.description) }
         case .document(let path):
             return DocumentProbe.load(path: path).map(LinuxFilePageContent.html).mapError { .message($0.description) }
         default: return .failure(.message("not a generated file page"))

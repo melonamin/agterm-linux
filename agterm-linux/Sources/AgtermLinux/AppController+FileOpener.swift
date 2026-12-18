@@ -5,7 +5,7 @@ import agtermCore
 extension AppController {
     /// Resolve the clicked slot by current ownership: a retired split can retain its session id.
     @discardableResult
-    func runFileOpener(_ opener: FileOpener, path: String, surface: GhosttySurface, host: String? = nil) -> Bool {
+    func runFileOpener(_ opener: FileOpener, path: String, line: Int? = nil, surface: GhosttySurface, host: String? = nil) -> Bool {
         guard gWindows[windowID] === self, let session = store.session(withID: surface.sessionID) else { return false }
         let pane: CommandContext.Pane
         if surfaces[session.id] === surface {
@@ -23,7 +23,7 @@ extension AppController {
             pane: pane, paneID: session.paneToken(for: pane), selection: "", socket: gControlServer.resolvedSocketPath)
         let origin = customCommandOrigin
         let launched = LinuxCustomCommandProcess.launch(command: opener.command, context: context,
-            localWorkingDirectory: FileManager.default.homeDirectoryForCurrentUser.path, openerPath: path,
+            localWorkingDirectory: FileManager.default.homeDirectoryForCurrentUser.path, openerPath: path, openerLine: line,
             launcher: origin.launcher) { [weak self, weak origin] failure in
                 runOnMain { MainActor.assumeIsolated {
                     guard let self, let origin, self.customCommandOrigin === origin, gWindows[self.windowID] === self else { return }

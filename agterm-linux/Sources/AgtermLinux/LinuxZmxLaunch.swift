@@ -13,19 +13,7 @@ enum LinuxZmxLaunch {
     }
     /// Latched once for the app run: reloading config cannot rename a running daemon's shell.
     static let liveCommandShell: String? = {
-        let settings = linuxSettingsStore().load(), env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let directory = ConfigPaths.configDirectory(setting: settings.configDirectory, stateDir: env["AGTERM_STATE_DIR"], home: home)
-        var paths: [String] = []
-        if settings.inheritGlobalGhosttyConfig == true {
-            let configHome = env["XDG_CONFIG_HOME"] ?? home.appendingPathComponent(".config").path
-            let folder = URL(fileURLWithPath: configHome).appendingPathComponent("ghostty")
-            paths += [folder.appendingPathComponent("config").path, folder.appendingPathComponent("config.ghostty").path]
-        }
-        paths.append(ConfigPaths.ghosttyConfigPath(configDirectory: directory).path)
-        let pairs = GhosttyConfigText.keyValues(loading: paths, home: home.path) {
-            try? String(contentsOfFile: $0, encoding: .utf8)
-        }
+        let pairs = GhosttyConfigTheme.fileSettings(linuxSettingsStore().load())
         guard case .value(let value) = GhosttyConfigText.lastSetting(of: "command", in: pairs, parse: { $0 }) else { return nil }
         return ZmxSupport.commandShell(fromCommand: value)
     }()

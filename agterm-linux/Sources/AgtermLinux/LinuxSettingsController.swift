@@ -32,6 +32,8 @@ extension AppController {
         GhosttyApp.shared.currentThemeBackgroundHex = chromeColors.background
         GhosttyApp.shared.currentThemeForegroundHex = chromeColors.foreground
         GhosttyApp.shared.currentThemePalette = GhosttyConfigTheme.palette(from: config)
+        GhosttyApp.shared.resolvePhoneCursor(config, settings: settings, lines: lines)
+        gControlServer.presentationHub.publishAppearance(gControlServer.phoneAppearance)
         synchronizeLiveColorScheme(side)
         // The app-level update is the single base application: pinned libghostty propagates it to
         // every surface. Each surface then reasserts only its own overlay/zoom state.
@@ -459,6 +461,7 @@ extension AppController {
         settings.sidebarBackgroundShift = nil
         settings.sidebarFontSize = nil
         settings.sidebarDensity = nil
+        settings.sidebarWorkspaceWeight = nil
         settings.cornerStyle = nil
         settings.interfaceFontSize = nil
         settings.inactivePaneMuteStrength = nil

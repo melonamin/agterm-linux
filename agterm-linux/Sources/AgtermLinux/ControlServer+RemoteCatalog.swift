@@ -178,7 +178,7 @@ extension ControlServer {
                     guard let controller = gWindows[window], controller.store.workspaces.contains(where: { $0.id == workspace }) else {
                         return ControlResponse(ok: false, error: "the destination workspace closed; the session remains on \(create.host)")
                     }
-                    return controller.attachRemoteSession(host: create.host, session: id, tree: tree, placementWorkspace: workspace)
+                    return controller.attachRemoteSession(host: create.host, session: id, tree: tree, select: create.select, placementWorkspace: workspace)
                 }
             }
             Thread.sleep(forTimeInterval: 0.2)

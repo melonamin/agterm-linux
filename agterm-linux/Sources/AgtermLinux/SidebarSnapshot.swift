@@ -42,6 +42,7 @@ struct SidebarSnapshot: Equatable {
         var foldedColor: String?
         var iconVisible = true
         var info: SessionInfo?
+        var progress: ShownProgress?
         var infoFontSize = AppSettings.defaultSidebarFontSize
 
         var disconnected: Bool { remote && notice != nil }
@@ -215,7 +216,9 @@ private struct SidebarSnapshotBuilder {
             foldedAttention: folded.isEmpty ? nil : "companions: " + folded.map { "\($0.displayName) \($0.agentIndicator.status.rawValue)" }.joined(separator: ", "),
             foldedColor: folded.first.flatMap { LinuxStatusGlyphPresentation(indicator: $0.agentIndicator, settings: settings)?.colorHex },
             iconVisible: !settings.isInterfaceElementHidden(.sessionIcons),
-            info: visibleInfo(session), infoFontSize: settings.effectiveSidebarFontSize)
+            info: visibleInfo(session),
+            progress: settings.isInterfaceElementHidden(.sessionProgress) ? nil : store.shownProgress(of: session),
+            infoFontSize: settings.effectiveSidebarFontSize)
     }
 
     private func visibleInfo(_ session: Session) -> SessionInfo? {

@@ -111,6 +111,7 @@ extension AppController {
         RemotePresentationEffects(status: { _ in }, snapshotStatus: { _ in }, hud: { _ in }, notify: { _ in },
             connection: { LinuxCompanionFollower.shared.disconnected($0, row: id) },
             companions: { LinuxCompanionFollower.shared.receive($0, row: id) },
+            inUse: { LinuxDesktopActivity.shared.inUse },
             ended: { LinuxCompanionFollower.shared.forget(id) },
             warn: { LinuxStructuredLogger(category: "FollowCompanions").notice($0) })
     }

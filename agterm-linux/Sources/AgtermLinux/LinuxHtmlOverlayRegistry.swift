@@ -145,6 +145,7 @@ final class LinuxHtmlOverlayRegistry {
         }
         if uri.scheme == LinuxImagePageSource.scheme { return page.imageSource.serve(uri.path, request: request) }
         if uri.scheme == HtmlSource.replicaScheme {
+            if page.overlay.source.kind == .pdf { return page.imageSource.serve(uri.path, request: request) }
             return page.fetchReplica(uri.path, request: request)
         }
         guard let resource = page.resource(for: uri.path) else { return agterm_uri_scheme_deny(request) }

@@ -18,6 +18,7 @@ extension LinuxHtmlOverlayPage {
             }
         }
         addBridgeScript(LinuxHtmlBridgeScripts.adapter(nonce: bridgeNonce), world: "agterm-bridge")
+        if overlay.javascript && overlay.acceptFiles { installFileWait() }
         if overlay.javascript { addBridgeScript(LinuxHtmlBridgeScripts.helper(nonce: bridgeNonce), world: nil) }
     }
 
@@ -52,7 +53,14 @@ extension LinuxHtmlOverlayPage {
         let data = Data(String(cString: json).utf8)
         g_free(json)
         guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              envelope["nonce"] as? String == bridgeNonce, let object = envelope["request"],
+              envelope["nonce"] as? String == bridgeNonce else { return rejectBridge(reply, "invalid frame") }
+        if envelope["files"] as? Bool == true, overlay.javascript, overlay.acceptFiles,
+           let context = jsc_value_get_context(value) {
+            retireFileWait()
+            fileWait = LinuxHtmlBridgeReply(reply: reply, context: context)
+            return
+        }
+        guard let object = envelope["request"],
               let requestData = try? JSONSerialization.data(withJSONObject: object) else {
             return rejectBridge(reply, "request must come from the file page's main frame")
         }
@@ -97,7 +105,7 @@ extension LinuxHtmlOverlayPage {
 
 /// Retain only the reply and JS context across the worker; touch both again on GTK's main thread.
 @MainActor
-private final class LinuxHtmlBridgeReply {
+final class LinuxHtmlBridgeReply {
     let reply: OpaquePointer
     let context: OpaquePointer
     init(reply: OpaquePointer, context: OpaquePointer) {
@@ -106,10 +114,14 @@ private final class LinuxHtmlBridgeReply {
         g_object_ref(RAW(context))
     }
     func finish(_ response: ControlResponse) {
-        if !response.ok {
-            (response.error ?? "request failed").withCString { webkit_script_message_reply_return_error_message(reply, $0) }
+        finish(data: response.result.flatMap { try? JSONEncoder().encode($0) } ?? Data("{}".utf8),
+               error: response.ok ? nil : response.error ?? "request failed")
+    }
+
+    func finish(data: Data, error: String? = nil) {
+        if let error {
+            error.withCString { webkit_script_message_reply_return_error_message(reply, $0) }
         } else {
-            let data = response.result.flatMap { try? JSONEncoder().encode($0) } ?? Data("{}".utf8)
             let value = String(decoding: data, as: UTF8.self).withCString { jsc_value_new_from_json(context, $0) }
             webkit_script_message_reply_return_value(reply, value)
             if let value { g_object_unref(RAW(value)) }

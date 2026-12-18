@@ -9,9 +9,10 @@ final class LinuxImagePageSource {
     private var staged: (path: String, mime: String, data: Data)?
 
     func stage(_ data: Data, mime: String, page: UUID) -> String {
-        let path = "/" + UUID().uuidString.lowercased()
+        let pdf = mime == PdfPage.mimeType
+        let path = (pdf ? "/pdf/" : "/") + UUID().uuidString.lowercased()
         staged = (path, mime, data)
-        return "\(Self.scheme)://\(page.uuidString.lowercased())\(path)"
+        return "\(pdf ? HtmlSource.replicaScheme : Self.scheme)://\(page.uuidString.lowercased())\(path)"
     }
 
     func clear() { staged = nil }
@@ -28,6 +29,7 @@ final class LinuxImagePageSource {
 enum LinuxFilePageContent: Sendable {
     case html(String)
     case image(Data, String)
+    case pdf(Data)
 }
 
 @MainActor
@@ -36,6 +38,10 @@ extension LinuxHtmlOverlayPage {
         let html: String
         switch content {
         case .html(let value): html = value
+        case .pdf(let data):
+            let address = imageSource.stage(data, mime: PdfPage.mimeType, page: id)
+            webkit_web_view_load_uri(cast(webView), address)
+            return
         case .image(let data, let mime):
             imageLoadError = nil
             html = ImagePage.html(src: imageSource.stage(data, mime: mime, page: id))

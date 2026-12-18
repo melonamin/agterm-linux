@@ -16,6 +16,7 @@ final class SessionRowWidgets {
     let star: OpaquePointer
     let badge: OpaquePointer
     var info: OpaquePointer?
+    var progress: OpaquePointer?
     var disclosure: OpaquePointer?
     var disclosureSlot: OpaquePointer?
     var foldedMarker: OpaquePointer?
@@ -68,6 +69,8 @@ final class SectionWidgets {
 /// `windowWillClose` before `blinkPhase.cancel()`, so no later resync can reach a destroyed tree.
 @MainActor
 final class SidebarRuntime {
+    var historyBack: OpaquePointer?
+    var historyForward: OpaquePointer?
     var transientParentIDs: Set<UUID> = []
     var lastParentRevealedSelection: UUID?
     var current = SidebarSnapshot()

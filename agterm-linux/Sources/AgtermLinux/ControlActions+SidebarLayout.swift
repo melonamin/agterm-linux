@@ -45,3 +45,17 @@ extension AppController {
         return ControlResponse(ok: true, result: ControlResult(text: layout.rawValue))
     }
 }
+
+extension AppController {
+    func setSidebarWorkspaceWeight(_ weight: SidebarWorkspaceWeight) -> ControlResponse {
+        let persistence = linuxSettingsStore()
+        var settings = persistence.load()
+        settings.sidebarWorkspaceWeight = weight == .medium ? nil : weight.rawValue
+        do { try persistence.save(settings) } catch { return err("could not save workspace name weight") }
+        for controller in gWindows.values {
+            controller.applySidebarFontSize()
+            controller.syncSidebar(force: true)
+        }
+        return ControlResponse(ok: true, result: ControlResult(text: weight.rawValue))
+    }
+}

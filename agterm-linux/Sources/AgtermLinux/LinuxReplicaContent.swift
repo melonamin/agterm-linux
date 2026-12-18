@@ -24,6 +24,8 @@ extension LinuxHtmlOverlayPage {
                     loaded = TextProbe.load(path: resource.path).map {
                         .html(TextPage.html(text: $0, language: TextPage.language(forFile: path), line: line, style: MarkdownAssets.shared.textStyle))
                     }.mapError { .message($0.description) }
+                case .pdf:
+                    loaded = LinuxFilePageLoader.load(.pdf(path: resource.path))
                 case .document:
                     loaded = DocumentProbe.load(path: resource.path).map(LinuxFilePageContent.html).mapError { .message($0.description) }
                 case .html, .markdown: loaded = .failure(.message(OverlayHtmlError.remoteFile))

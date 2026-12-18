@@ -47,25 +47,19 @@ extension LinuxControlDispatcher {
     private func dispatchCompanionPage(_ request: ControlRequest,
                                        create: ((LinuxRemoteCompanionRequest, Bool) -> ControlResponse)?) -> ControlResponse {
         let args = request.args
-        let page: HtmlSource
-        switch Self.overlayContent(command: args?.command ?? "", args: args) {
+        let session = request.cmd == .sessionPage
+        var options: ControlSessionOverlayOpenOptions
+        switch ControlDispatcher.pageRowOptions(args, row: session ? "page session" : "page companion",
+                                                needsPage: session ? OverlayHtmlError.pageSessionNeedsPage : OverlayHtmlError.companionNeedsPage) {
         case .rejected(let response): return response
-        case .program, .page(.image), .page(.markdown), .page(.text):
-            return ControlResponse(ok: false, error: OverlayHtmlError.companionNeedsPage)
-        case .page(let source): page = source
+        case .options(let parsed): options = parsed
         }
-        if args?.pane != nil || args?.sizePercent != nil || args?.width != nil || args?.height != nil {
-            return ControlResponse(ok: false, error: "a page companion is full size: it takes no --pane, --size-percent, --width or --height")
-        }
-        if let color = args?.color, !WatermarkConfig.isValidColorHex(color) {
-            return ControlResponse(ok: false, error: "invalid color: \(color) (#rrggbb)")
-        }
-        let options = ControlSessionOverlayOpenOptions(
-            command: "", cwd: nil, wait: false, sizePercent: nil, backgroundColor: args?.color,
-            follow: args?.follow ?? false, pane: nil, page: page, navigation: args?.navigation ?? false,
-            javascript: args?.javascript ?? false, chromeless: args?.chromeless ?? false,
-            persistent: args?.persistent ?? false, browse: args?.browse ?? false)
         if let create { return create(.page(options), options.follow) }
+        if case .markdown(let path) = options.page {
+            if case .failure(let failure) = MarkdownProbe.check(path: path) { return actions.err(failure.description) }
+            guard MarkdownAssets.shared.available else { return actions.err("Markdown renderer resources are not bundled") }
+            if options.navigation { options = options.with(markdownLinks: MarkdownPage.linkGrant(for: path)) }
+        }
         if request.cmd == .sessionPage { return actions.createLinuxPageSession(request.target, options: options) }
         return actions.createLinuxPageCompanion(request.target, window: args?.window, options: options)
     }

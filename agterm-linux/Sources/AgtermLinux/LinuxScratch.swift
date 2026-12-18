@@ -28,7 +28,7 @@ extension AppController {
                     backed = true
                     ZmxLeadBook.shared.begin(lead, pane: identity)
                 }
-            } else if gRestoreLaunchDecision.requested != .live {
+            } else if gRestoreLaunchDecision.modeKnown, gRestoreLaunchDecision.requested != .live {
                 store.forgetSavedScratch(session.id)
             }
         }

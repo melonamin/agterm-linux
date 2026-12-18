@@ -64,6 +64,10 @@ final class LinuxZmxClient: @unchecked Sendable {
 
     @discardableResult
     func reap(knownPaneIdentities: Set<UUID>?, launchDecision: RestoreLaunchDecision) -> ReapOutcome {
+        guard launchDecision.modeKnown else {
+            // A corrupt settings file gives no authority to end detached Live sessions.
+            return ReapOutcome(runningNames: nil, killedAll: true)
+        }
         if launchDecision.requested == .live, knownPaneIdentities == nil {
             return ReapOutcome(runningNames: nil, killedAll: true)
         }

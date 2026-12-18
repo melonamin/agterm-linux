@@ -299,6 +299,12 @@ extension AppController {
             sessions: owned.map(\.session), preserveUnconsumedPending: preserveUnconsumedPending,
             panes: { (owners[$0.id]?.surfaces[$0.id], owners[$0.id]?.splitSurfaces[$0.id]) },
             snapshot: { gZmxForegroundResolver?.captureSnapshot() },
+            hidden: { session, snapshot in
+                guard let pane = session.splitPaneIdentity,
+                      let pid = snapshot.foregroundPID(sessionName: ZmxSupport.daemonName(for: pane)) else { return nil }
+                let shell = ProcessInfo.processInfo.environment["SHELL"].map(CommandRestore.basename)
+                return LinuxForegroundAutosave.program(pid: pid, directory: session.launchDirectory(of: .right), shell: shell)
+            },
             read: { surface, snapshot in surface.foregroundCommand(zmxSnapshot: snapshot) })
     }
 
@@ -854,17 +860,14 @@ extension AppController {
         return zoomTarget == .session(sessionID, .overlay)
     }
 
-    func surfaceDidReportProgress(_ id: UUID, percent: Int?) {
-        if let percent { sessionProgress[id] = percent } else { sessionProgress.removeValue(forKey: id) }
-        if id == store.selectedSessionID { updateTitle() }
-    }
-
     func updateTitle() {
         let settings = linuxSettingsStore().load()
+        updateHistoryButtons(settings)
         let windowInfo = library.windows.first(where: { $0.id == windowID })
         let normalTitle = LinuxModalTitle.normal(sessionName: zoomTitleSessionName, window: windowInfo)
         var title = store.activeSession?.displayName ?? "agterm"
-        if let id = store.selectedSessionID, let p = sessionProgress[id] {
+        if let active = store.activeSession, let report = store.shownProgress(of: active)?.progress {
+            let p = report.percent ?? -1
             title = (p < 0 ? "⋯ " : "\(p)% ") + title
         }
         title.withCString { gtk_window_set_title(WIN(window), $0) }

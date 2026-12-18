@@ -210,14 +210,14 @@ private let onOpen: @MainActor @convention(c) (OpaquePointer?, UnsafeMutablePoin
         exit(1)
     }
     let settingsStore = linuxSettingsStore()
-    let currentSettings = settingsStore.load()
+    let (currentSettings, restoreModeKnown) = settingsStore.loadChecked()
     let welcomeDue = FirstRunWelcome.isDue(
         welcomeShown: currentSettings.welcomeShown,
         hasPriorState: FirstRunWelcome.hasPriorState(in: stateDirectory))
     let appearanceSide = LinuxAppearanceSide(isDark: AppController.systemIsDark)
     GhosttyApp.shared.start(appearanceSide: appearanceSide)
     let restoreDecision = currentSettings.effectiveRestoreMode.launchDecision(
-        liveUnavailableReason: LinuxZmxLaunch.liveUnavailableReason()
+        liveUnavailableReason: LinuxZmxLaunch.liveUnavailableReason(), modeKnown: restoreModeKnown
     )
     gRestoreLaunchDecision = restoreDecision
     let zmxPath = LinuxZmxLaunch.executablePath()
@@ -257,6 +257,7 @@ private let onOpen: @MainActor @convention(c) (OpaquePointer?, UnsafeMutablePoin
         case .session(let id, let window): gLibrary.store(for: window)?.session(withID: id)?.askPending
         }
     }
+    LinuxForegroundAutosave.start()
     let spawnPlan = gLibrary.launchSpawnPlan()
     LinuxLaunchTrace.mark("window library loaded")
     gSpawnRegistry.pacer.arm(order: spawnPlan.order, burst: spawnPlan.burst)

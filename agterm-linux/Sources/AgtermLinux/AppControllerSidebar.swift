@@ -88,7 +88,8 @@ extension AppController {
     func applySidebarFontSize() {
         guard let display = gdk_display_get_default() else { return }
         let settings = linuxSettingsStore().load()
-        let css = LinuxSidebarPolicy.sidebarCSS(fontSize: settings.sidebarFontSize, density: settings.effectiveSidebarDensity)
+        let css = LinuxSidebarPolicy.sidebarCSS(fontSize: settings.sidebarFontSize, density: settings.effectiveSidebarDensity,
+                                                weight: settings.effectiveSidebarWorkspaceWeight)
         if Self.sidebarFontProvider == nil {
             let provider = OpaquePointer(gtk_css_provider_new())
             Self.sidebarFontProvider = provider
@@ -394,6 +395,11 @@ extension AppController {
         gtk_widget_set_hexpand(W(info), 1)
         gtk_widget_set_margin_end(W(info), 6)
         gtk_box_append(cast(body), W(box))
+        if let bar = op(gtk_progress_bar_new()) {
+            widgets.progress = bar
+            gtk_box_append(cast(body), W(bar))
+            applyProgressBar(bar, progress: content.progress)
+        }
         gtk_box_append(cast(body), W(info))
         gtk_widget_set_visible(W(lead), content.iconVisible ? 1 : 0)
         if !content.iconVisible, let notice = content.notice { gtk_widget_set_tooltip_text(W(name), notice) }
@@ -642,6 +648,10 @@ extension AppController {
         guard store.session(withID: session) != nil,
               let target = store.workspaces.first(where: { $0.id == workspace }) else { return }
         let ids = LinuxSidebarPolicy.draggedSessionBlock(source: session, selection: store.sidebarSelectionIDs)
+        if ids.count > 1, store.sidebarMode == .tree, ids.allSatisfy({ store.session(withID: $0)?.parentID != nil }) {
+            promoteGroup(ids, workspace: workspace, before: nil)
+            return
+        }
         if ids.count == 1, store.session(withID: session)?.parentID != nil {
             _ = promoteCompanionRespectingHost(session, placement: .workspace(workspace.uuidString))
             return

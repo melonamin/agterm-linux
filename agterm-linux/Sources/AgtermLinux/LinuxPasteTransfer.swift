@@ -82,10 +82,20 @@ enum LinuxPasteTransfer {
 
     /// Runs only on a worker. The shared bundle format enforces file kinds, entry and byte limits.
     static func text(_ offer: PasteOffer, host: String?) -> Result<String, Failure> {
+        paths(offer, host: host).flatMap { paths in
+            let text: String?
+            if case .image = offer.action { text = paths.count == 1 ? ShellEscape.path(paths[0]) : nil } else { text = offer.insertText(filePaths: paths) }
+            guard let text else { return .failure(Failure(reason: "the origin answered for a different paste")) }
+            return .success(text)
+        }
+    }
+
+    static func paths(_ offer: PasteOffer, host: String?) -> Result<[String], Failure> {
         do {
             guard let host else {
+                if !offer.filePaths.isEmpty { return .success(offer.filePaths) }
                 guard case .image(let bytes) = offer.action else { throw Failure(reason: "nothing to paste") }
-                return .success(ShellEscape.path(try PasteStaging().stage(image: bytes, name: PasteOffer.imageName(at: Date()))))
+                return .success([try PasteStaging().stage(image: bytes, name: PasteOffer.imageName(at: Date()))])
             }
             let entries: [PasteBundle.Entry]
             if case .image(let bytes) = offer.action {
@@ -97,10 +107,9 @@ enum LinuxPasteTransfer {
             let megabytes = Double(entries.reduce(Int64(0)) { $0 + $1.header.size }) / 1_000_000
             let reply = PasteStaging.Reply(result: LinuxRemoteCommand.run(argv, deadline: 15 + megabytes, inputURL: bundle))
             guard let paths = reply.paths else { throw Failure(reason: reply.error ?? "the paste could not be copied") }
-            let text: String?
-            if case .image = offer.action { text = paths.count == 1 ? ShellEscape.path(paths[0]) : nil } else { text = offer.insertText(filePaths: paths) }
-            guard let text else { throw Failure(reason: "the origin answered for a different paste") }
-            return .success(text)
+            let count = offer.fileURLs.isEmpty ? 1 : offer.fileURLs.count
+            guard paths.count == count else { throw Failure(reason: "the origin answered for a different paste") }
+            return .success(paths)
         } catch let failure as Failure { return .failure(failure) } catch {
             return .failure(Failure(reason: PasteStaging.reason(for: error)))
         }

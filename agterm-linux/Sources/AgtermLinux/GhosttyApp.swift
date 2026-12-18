@@ -36,6 +36,7 @@ final class GhosttyApp: @unchecked Sendable {
     var currentThemeBackgroundHex: String?
     var currentThemeForegroundHex: String?
     var currentThemePalette: [String] = []
+    var terminalCursor: (color: String?, style: String?, blink: Bool?) = (nil, nil, nil)
     @MainActor private var appliedAppearanceSide: LinuxAppearanceSide?
 
     /// Process environment and locale initialization must precede GTK's worker threads.
@@ -52,7 +53,11 @@ final class GhosttyApp: @unchecked Sendable {
         let lines = AppController.ghosttyLines(for: saved, isDark: appearanceSide.isDark)
         let cfg = buildConfig(extraLines: lines)
         if let cfg {
-            currentThemeBackgroundHex = GhosttyConfigTheme.colors(from: cfg).background
+            let colors = GhosttyConfigTheme.colors(from: cfg)
+            currentThemeBackgroundHex = colors.background
+            currentThemeForegroundHex = colors.foreground
+            currentThemePalette = GhosttyConfigTheme.palette(from: cfg)
+            resolvePhoneCursor(cfg, settings: saved, lines: lines)
         }
 
         var rt = ghostty_runtime_config_s()
@@ -137,10 +142,15 @@ final class GhosttyApp: @unchecked Sendable {
         return cfg
     }
 
+    private(set) var progressStyle = true
+
     /// A Ghostty static title would suppress the OSC title reports managed zmx uses for pane leadership.
     /// Keep the user's title at the host boundary and let the terminal report every role change.
     private func clearStaticTitle(_ candidate: ghostty_config_t?) {
         guard let config = candidate else { return }
+        var enabled = true
+        let progressKey = "progress-style"
+        progressStyle = progressKey.withCString { ghostty_config_get(config, &enabled, $0, UInt(progressKey.utf8.count)) } ? enabled : true
         let key = "title"
         var value: UnsafePointer<CChar>?
         let found = key.withCString { ghostty_config_get(config, &value, $0, UInt(key.utf8.count)) }
@@ -301,17 +311,11 @@ final class GhosttyApp: @unchecked Sendable {
                 Self.wrapper(fromTarget: target)?.applySearchSelected(raw < 0 ? nil : Int(raw))
                 return true
             case GHOSTTY_ACTION_PROGRESS_REPORT:
-                // OSC 9;4 (ConEmu/agent long-task progress). nil = clear, -1 = indeterminate, 0-100 = percent.
-                let r = action.action.progress_report
-                let value: Int?
-                if r.state == GHOSTTY_PROGRESS_STATE_REMOVE {
-                    value = nil
-                } else if r.state == GHOSTTY_PROGRESS_STATE_INDETERMINATE {
-                    value = -1
-                } else {
-                    value = r.progress < 0 ? -1 : Int(r.progress)
+                let raw = action.action.progress_report
+                if let report = ProgressReport(state: Int(raw.state.rawValue), progress: Int(raw.progress)) {
+                    let surface = Self.wrapper(fromTarget: target)
+                    MainTimer.schedule(after: 0) { [weak surface] in surface?.applyProgress(report) }
                 }
-                Self.wrapper(fromTarget: target)?.applyProgress(value)
                 return true
             case GHOSTTY_ACTION_RELOAD_CONFIG:
                 _ = GhosttyReloadPolicy.handle(isSoft: action.action.reload_config.soft) {
@@ -362,7 +366,7 @@ final class GhosttyApp: @unchecked Sendable {
         switch LinkPolicy.disposition(for: raw) {
         case .open(let url):
             uri = url.absoluteString
-        case .reveal(let url), .image(let url), .markdown(let url), .text(let url, _), .document(let url):
+        case .reveal(let url), .image(let url), .markdown(let url), .text(let url, _), .document(let url), .pdf(let url):
             uri = url.deletingLastPathComponent().absoluteString
         case .ignore:
             return

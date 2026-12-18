@@ -3,8 +3,9 @@ import agtermCore
 
 @MainActor
 extension AppController {
-    /// Single rows can change their group in the tree; flagged and block drags keep their sibling rules.
+    /// Resolve group changes before ordinary sibling reordering.
     func handleCompanionDrop(_ ids: [UUID], onto target: UUID, y: Double, targetHeight: Double) -> Bool {
+        if ids.count > 1 { return handleGroupDrop(ids, onto: target, y: y, height: targetHeight) }
         guard store.sidebarMode == .tree, ids.count == 1, let id = ids.first,
               let source = store.session(withID: id),
               let destination = store.session(withID: target) else { return false }
@@ -42,5 +43,63 @@ extension AppController {
         if sendRemoteGUI(ControlRequest(cmd: .sessionCompanionMove, target: id.uuidString, args: args)) { return true }
         _ = moveLinuxCompanion(id.uuidString, parent: move.parent.uuidString, index: move.slot)
         return true
+    }
+}
+
+extension AppController {
+    private func handleGroupDrop(_ ids: [UUID], onto target: UUID, y: Double, height: Double) -> Bool {
+        guard store.sidebarMode == .tree, let row = store.session(withID: target), row.parentID == nil,
+              let workspace = store.workspace(forSession: target) else { return false }
+        let companions = ids.filter { store.session(withID: $0)?.parentID != nil }
+        guard companions.isEmpty || companions.count == ids.count else { return true }
+        if y > height / 3 && y < height * 2 / 3 {
+            for id in ids {
+                guard case .success = store.canMoveCompanion(id, under: target) else { return true }
+            }
+            if needsOrigin(ids) {
+                let steps = store.isRemoteWindow ? ids.reversed().map { ($0, 0) } : Array(zip(ids, store.nestSlots(ids)))
+                performGroupSteps(steps.map { id, slot in
+                    var args = ControlArgs(window: windowID.uuidString)
+                    args.parent = target.uuidString
+                    args.index = slot
+                    return ControlRequest(cmd: .sessionCompanionMove, target: id.uuidString, args: args)
+                }[...])
+            } else if case .success = store.moveCompanions(ids, under: target) { reconcile() }
+            return true
+        }
+        guard !companions.isEmpty else { return false }
+        let roots = workspace.sessions.filter { $0.parentID == nil }
+        guard let index = roots.firstIndex(where: { $0.id == target }) else { return true }
+        let slot = index + (y >= height / 2 ? 1 : 0)
+        promoteGroup(ids, workspace: workspace.id, before: slot < roots.count ? roots[slot].id : nil)
+        return true
+    }
+
+    func promoteGroup(_ ids: [UUID], workspace: UUID, before anchor: UUID?) {
+        let roots = store.workspaces.first { $0.id == workspace }?.sessions.filter { $0.parentID == nil } ?? []
+        let slot = anchor.flatMap { id in roots.firstIndex { $0.id == id } }
+        if needsOrigin(ids) {
+            let placement = store.promotionAnchor(inWorkspace: workspace, slot: slot)
+            for id in ids {
+                guard case .success = store.canPromoteCompanion(id, to: placement) else { return }
+            }
+            performGroupSteps(ids.map { id in
+                var args = ControlArgs(window: windowID.uuidString)
+                if let anchor { args.before = anchor.uuidString } else { args.workspace = workspace.uuidString }
+                return ControlRequest(cmd: .sessionCompanionPromote, target: id.uuidString, args: args)
+            }[...])
+        } else if case .success = store.promoteCompanions(ids, inWorkspace: workspace, slot: slot) { reconcile() }
+    }
+
+    private func needsOrigin(_ ids: [UUID]) -> Bool {
+        store.isRemoteWindow || ids.contains { store.session(withID: $0)?.remoteHost != nil }
+    }
+
+    private func performGroupSteps(_ requests: ArraySlice<ControlRequest>) {
+        guard let first = requests.first else { return }
+        remoteAttachRequest(first) { [weak self] reply in
+            guard reply.ok else { return self?.showToast(reply.error ?? "Could not move session") ?? () }
+            self?.performGroupSteps(requests.dropFirst())
+        }
     }
 }

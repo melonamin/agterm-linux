@@ -26,6 +26,8 @@ extension AppController {
                                             activeWorkspaceCollapsed: store.isCurrentWorkspaceCollapsed,
                                             canStepWorkspaces: store.canStepWorkspaces,
                                             canStepWindows: library.canStepWindows,
+                                            canGoBack: store.canNavigateHistory(.back),
+                                            canGoForward: store.canNavigateHistory(.forward),
                                             activeSessionHasSplit: activeSession?.hasSplit ?? false,
                                             activeSplitAxis: activeSession?.splitAxis,
                                             hasPendingClose: store.pendingCloseSummary != nil || !(remoteActions?.undoIDs.isEmpty ?? true)
@@ -38,6 +40,7 @@ extension AppController {
                                             hasRemotes: !linuxRemotes(configDirectory: configDirectory()).isEmpty,
                                             terminalZoomActive: terminalZoom.target != nil,
                                             dashboardOpen: dashboard.isOpen,
+                                            hasDashboardContent: !store.recentSessions(limit: 1).isEmpty,
                                             pickerActive: pickController.pending != nil,
                                             activeSessionHasOverlay: !(activeSession?.hideableOverlaySlots(nil).isEmpty ?? true),
                                             activeSessionIsPage: activeSession?.content == .page,
@@ -133,6 +136,10 @@ extension AppController {
         case .duplicateCompanion: return { self.newCompanionFromGUI(duplicate: true) }
         case .toggleOverlay: return { _ = self.setSessionOverlayVisibility(nil, window: nil, pane: nil, mode: .toggle) }
         case .attachRemote: return { self.showRemoteAttach() }
+        case .attachRemoteAttention: return { self.showRemoteAttach(scope: .attention) }
+        case .sessionBack: return { self.navigate(.back) }
+        case .sessionForward: return { self.navigate(.forward) }
+        case .editRemotes: return { self.editRemotes() }
         case .openRemoteWindow: return { self.showRemoteWindow() }
         case .newRemoteSession: return { self.showNewRemoteSession() }
         case .detachedSessions: return { self.showDetachedRemoteSessions() }

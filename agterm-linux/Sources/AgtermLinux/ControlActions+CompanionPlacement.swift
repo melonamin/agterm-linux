@@ -3,6 +3,15 @@ import agtermCore
 
 @MainActor
 extension AppController {
+    func closeSessionChecked(_ target: UUID, window: UUID, expectCompanions: Set<UUID>) -> Result<CheckedSessionClose, CheckedSessionClose.Refusal> {
+        guard let info = library.windows.first(where: { $0.id == window }) else { return .failure(.windowNotFound(window)) }
+        guard let store = library.store(for: window) else { return .failure(.windowNotOpen) }
+        guard !info.isRemote else { return .failure(.remoteSession) }
+        let result = store.closeSessionChecked(target, expectCompanions: expectCompanions)
+        if case .success = result { gWindows[window]?.reconcile() }
+        return result
+    }
+
     func convertToCompanion(_ target: String?, window: String?) -> ControlResponse {
         switch resolveSessionResponse(target) {
         case .failure(let response): return response
@@ -40,8 +49,7 @@ extension AppController {
         case .success(let id):
             guard let source = options.page else { return err(OverlayHtmlError.pageSessionNeedsPage) }
             if options.persistent, let failure = LinuxBrowserStore.shared.failure() { return err(failure) }
-            let overlay = HtmlOverlay(source: source, navigation: options.navigation, javascript: options.javascript,
-                                      chromeless: options.chromeless, persistent: options.persistent, browse: options.browse)
+            let overlay = HtmlOverlay(pageRow: source, options: options)
             switch store.addPageSession(after: id, overlay: overlay, select: options.follow, backgroundColor: options.backgroundColor) {
             case .failure: return err("could not create page session")
             case .success(let row):

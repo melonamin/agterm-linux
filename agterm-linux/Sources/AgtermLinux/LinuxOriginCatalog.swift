@@ -20,9 +20,14 @@ extension ControlServer: CatalogStreamHost {
     @MainActor
     func originCatalog(_ id: UUID, store: AppStore) -> OriginCatalog {
         let catalog = originCatalogs[id] ?? {
-            let shape = CatalogProjection(endpoint: gZmxClient?.endpoint ?? .init(executable: "", socketDirectory: "")) { pane in
+            var shape = CatalogProjection(endpoint: gZmxClient?.endpoint ?? .init(executable: "", socketDirectory: "")) { pane in
                 let count = MessageBus.shared.pending(for: pane)
                 return count > 0 ? count : nil
+            }
+            shape.question = { [weak self] in self?.heldBook.catalogQuestion(forSession: $0) }
+            shape.configuredStatus = { state in
+                let settings = linuxSettingsStore().load()
+                return (settings.effectiveStatusShape(for: state), settings.statusColorHex(for: state))
             }
             let options = OriginCatalog.Options(epoch: originEpoch, staleTimeout: 30, shape: shape, versions: originVersions,
                 recent: { gLibrary.recentClosedItems(inWindow: $0).map(ControlRecentItem.init) },

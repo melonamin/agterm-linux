@@ -84,7 +84,7 @@ extension GhosttySurface {
         if let file = LinkPolicy.openerFile(for: route, source: source, intent: browserOverride ? .browser : .normal),
            case .success = BoundedFile.check(path: file.path, maxBytes: Int.max),
            let rule = controller.keymap.opener(forFile: file.lastPathComponent) {
-            _ = controller.runFileOpener(rule, path: file.path, surface: self)
+            _ = controller.runFileOpener(rule, path: file.path, line: location?.line, surface: self)
             return true
         }
         if browserOverride, let file = route.localFile {
@@ -112,6 +112,8 @@ extension GhosttySurface {
             return controller.openClickedPage(.text(path: link.url.path, line: link.line), session: link.session,
                                               sizePercent: link.sizePercent,
                                               log: log ? TextLog(tail: TextPage.defaultTail, follow: true) : nil)
+        case .pdf(let url, let id, let sizePercent):
+            return controller.openClickedPage(.pdf(path: url.path), session: id, sizePercent: sizePercent)
         case .document(let url, let id, let sizePercent):
             return controller.openClickedPage(.document(path: url.path), session: id, sizePercent: sizePercent)
         case .overlay(let url, let id, let sizePercent):

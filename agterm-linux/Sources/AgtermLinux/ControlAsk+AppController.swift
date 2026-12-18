@@ -96,6 +96,10 @@ extension AppController {
     }
 
     func askResult(_ target: String, window: String?) -> ControlResponse {
+        if let book = heldQuestions, let owner = book.window(of: target) {
+            guard askResultWindowMatches(owner, window: window), let held = book.result(target) else { return err("unknown ask: \(target)") }
+            return ControlResponse(ok: true, result: ControlResult(ask: held.result))
+        }
         guard let retained = AskRegistry.shared.result(for: target),
               askResultWindowMatches(retained.windowID, window: window) else {
             return err("unknown ask: \(target)")
@@ -104,6 +108,11 @@ extension AppController {
     }
 
     func cancelAsk(_ target: String, window: String?) -> ControlResponse {
+        if let book = heldQuestions, let owner = book.window(of: target) {
+            guard askResultWindowMatches(owner, window: window) else { return err("unknown ask: \(target)") }
+            book.cancel(target)
+            return ControlResponse(ok: true)
+        }
         guard let retained = AskRegistry.shared.result(for: target),
               askResultWindowMatches(retained.windowID, window: window) else {
             return err("unknown ask: \(target)")

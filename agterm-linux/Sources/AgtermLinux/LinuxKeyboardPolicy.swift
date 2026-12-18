@@ -61,6 +61,9 @@ extension BuiltinAction {
         // restoring a reserved Open Directory override cannot create a default-vs-default collision.
         case .customCommandPalette: return nil
         case .attachRemote: return Chord(mods: [.control, .shift], key: "r")
+        case .attachRemoteAttention: return Chord(mods: [.control, .option, .shift], key: "r")
+        case .sessionBack: return Chord(mods: [.control, .shift], key: "[")
+        case .sessionForward: return Chord(mods: [.control, .shift], key: "]")
         case .toggleOverlay: return Chord(mods: [.control, .option], key: "j")
         case .showAttention: return Chord(mods: [.control, .shift], key: "i")
         default: return nil

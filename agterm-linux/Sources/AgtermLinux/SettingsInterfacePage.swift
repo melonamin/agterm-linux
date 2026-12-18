@@ -135,3 +135,21 @@ private let onWorkspaceRowClickExpandsChanged: @MainActor @convention(c)
                 adw_switch_row_get_active(row) != 0)
         }
     }
+
+extension AppController {
+    func installHistoryButtons(in header: OpaquePointer?) {
+        sidebarRuntime.historyBack = linuxHeaderToggle(header, "go-previous-symbolic", LinuxChromeTooltip.text("Back", .sessionBack),
+            { button, _ in MainActor.assumeIsolated { controllerForWidget(button)?.navigate(.back) } }, packStart: true)
+        sidebarRuntime.historyForward = linuxHeaderToggle(header, "go-next-symbolic", LinuxChromeTooltip.text("Forward", .sessionForward),
+            { button, _ in MainActor.assumeIsolated { controllerForWidget(button)?.navigate(.forward) } }, packStart: true)
+    }
+
+    func updateHistoryButtons(_ settings: AppSettings) {
+        let visible = !settings.isInterfaceElementHidden(.backForward)
+        for (button, direction) in [(sidebarRuntime.historyBack, SessionNavigation.back), (sidebarRuntime.historyForward, .forward)] {
+            guard let button else { continue }
+            gtk_widget_set_visible(W(button), visible ? 1 : 0)
+            gtk_widget_set_sensitive(W(button), visible && store.canNavigateHistory(direction) ? 1 : 0)
+        }
+    }
+}

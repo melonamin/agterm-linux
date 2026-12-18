@@ -54,11 +54,12 @@ enum LinuxRemoteCompanionRequest: Sendable {
             arguments += ["--html=" + path]
             if let grantRoot { arguments += ["--cwd=" + grantRoot] }
         case .url(let url): arguments += ["--url=" + url.absoluteString]
-        case .replica, .image, .markdown, .text, .document, nil: break
+        case .markdown(let path): arguments += ["--markdown=" + path]
+        case .replica, .image, .text, .document, .pdf, nil: break
         }
         let flags: [(Bool, String)] = [(options.navigation, "--navigation"), (options.javascript, "--js"),
                                        (options.chromeless, "--chromeless"), (options.persistent, "--persistent"),
-                                       (options.browse, "--browse")]
+                                       (options.browse, "--browse"), (options.acceptFiles, "--accept-files")]
         arguments += flags.filter(\.0).map(\.1)
         if let color = options.backgroundColor { arguments += ["--background-color=" + color] }
         return arguments

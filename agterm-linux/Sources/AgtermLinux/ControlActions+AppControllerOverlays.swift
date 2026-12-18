@@ -22,6 +22,8 @@ extension AppController {
                     let checked = options.textLog.map { TextProbe.checkLog(path: path, tail: $0.tail) } ?? TextProbe.check(path: path)
                     if case .failure(let failure) = checked { return err("session.overlay.open: \(failure)") }
                     guard !MarkdownAssets.shared.textScript.isEmpty else { return err("Text renderer resources are not bundled") }
+                case .pdf(let path):
+                    if case .failure(let failure) = PdfPage.check(path: path) { return err("session.overlay.open: \(failure)") }
                 case .document(let path):
                     if case .failure(let failure) = DocumentProbe.load(path: path) { return err("session.overlay.open: \(failure)") }
                 case .markdown(let path):

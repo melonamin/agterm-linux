@@ -9,6 +9,7 @@ enum LinuxSettingsPage: String {
     case agentStatus = "agent-status"
     case keyMapping = "key-mapping"
     case integrations
+    case phones
 }
 
 @MainActor
@@ -29,7 +30,7 @@ extension AppController {
         let pages = [makeGeneralSettingsPage(settings), makeAppearanceSettingsPage(settings),
                      makeInterfaceSettingsPage(settings),
                      makeNotificationsSettingsPage(settings), makeAgentStatusSettingsPage(settings),
-                     makeKeyMappingSettingsPage(settings), makeIntegrationsSettingsPage()]
+                     makeKeyMappingSettingsPage(settings), makeIntegrationsSettingsPage(), makePhonesPage(settings)]
         for preferencesPage in pages { adw_preferences_dialog_add(cast(dialog), cast(preferencesPage)) }
         page.rawValue.withCString { adw_preferences_dialog_set_visible_page_name(cast(dialog), $0) }
         connect(dialog, "closed", unsafeBitCast(onSettingsClosed, to: GCallback.self),

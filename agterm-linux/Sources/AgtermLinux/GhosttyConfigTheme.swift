@@ -7,6 +7,22 @@ import agtermCore
 /// and — in the `AppController` extension below — owns the theme apply/persist path plus the unpersisted
 /// live-preview override every preview-path reader resolves through.
 enum GhosttyConfigTheme {
+    static func fileSettings(_ settings: AppSettings) -> [(key: String, value: String)] {
+        let env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let directory = ConfigPaths.configDirectory(setting: settings.configDirectory, stateDir: env["AGTERM_STATE_DIR"], home: home)
+        var paths: [String] = []
+        if settings.inheritGlobalGhosttyConfig == true {
+            let configHome = env["XDG_CONFIG_HOME"] ?? home.appendingPathComponent(".config").path
+            let folder = URL(fileURLWithPath: configHome).appendingPathComponent("ghostty")
+            paths += [folder.appendingPathComponent("config").path, folder.appendingPathComponent("config.ghostty").path]
+        }
+        paths.append(ConfigPaths.ghosttyConfigPath(configDirectory: directory).path)
+        return GhosttyConfigText.keyValues(loading: paths, home: home.path) {
+            try? String(contentsOfFile: $0, encoding: .utf8)
+        }
+    }
+
     struct RGB: Equatable, Sendable {
         let red: UInt8
         let green: UInt8

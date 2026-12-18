@@ -103,6 +103,7 @@ extension WindowLibrary {
 
 /// Capture foreground commands (per `LinuxExitCapturePolicy`), then flush every open window's snapshot + index.
 @MainActor func flushOnQuit() {
+    LinuxForegroundAutosave.stop()
     guard let library = gLibrary else { return }
     for controller in gWindows.values { controller.commitBackgroundOpacity() }
     // Only registered windows still have live surfaces; `library.allOpenSessions()` would also cover a window
@@ -166,6 +167,7 @@ extension WindowLibrary {
     gWindows[id] = AppController(app: gApp, windowID: id, library: gLibrary)
     // Initial mapping can precede registry insertion, when map callbacks cannot resolve their owner.
     gWindows[id]?.resumeMappedSplitRatioRestores()
+    gWindows[id]?.observeSessionProgress()
     LinuxRemoteCatalogs.opened(id)
     gControlServer.attachPresentationHub()
     for controller in gWindows.values { controller.updateAttentionButton(refocusOnDismiss: false) }

@@ -155,6 +155,7 @@ extension ControlServer {
             gLibrary?.store(forSession: job.session)?.finishRemoteOverlay(job)
         }
         for controller in gWindows.values {
+            attachPhoneHost(controller.store)
             controller.store.presentationHub = presentationHub
             controller.store.overlayJobs = overlayJobs
         }
@@ -209,6 +210,12 @@ extension ControlServer {
 
     @MainActor
     private func receivePresenterFrame(_ body: PresentationFrame.Body, forSession id: UUID, from sender: Int) {
+        if case .rename(let rename) = body {
+            let result = gLibrary?.store(forSession: id)?.applyPresenterRename(rename, forSession: id)
+                ?? PresentationRenameResult(id: rename.id, error: RenameError.closing)
+            presentationHub.send(.renameResult(result), toOwner: sender)
+            return
+        }
         presenterRouter(forSession: id)?.receive(body, forSession: id, from: sender)
     }
 }

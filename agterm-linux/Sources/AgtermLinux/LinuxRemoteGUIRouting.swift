@@ -28,7 +28,14 @@ extension AppController {
     func renameRowFromGUI(_ id: UUID, isWorkspace: Bool, to name: String) {
         if sendRemoteGUI(ControlRequest(cmd: isWorkspace ? .workspaceRename : .sessionRename,
                                        target: id.uuidString, args: ControlArgs(name: name))) { return }
-        if isWorkspace { store.renameWorkspace(id, to: name) } else { store.renameSession(id, to: name) }
+        if isWorkspace { return store.renameWorkspace(id, to: name) }
+        store.renameSession(id, to: name, origin: remoteClients[id]) { [weak self] reason in
+            if let reason { NotificationManager.send(title: "Rename Session", body: reason) }
+            // Local completion can run inside GTK focus-leave. The caller defers that rebuild.
+            if self?.remoteClients[id] != nil {
+                MainTimer.schedule(after: 0) { [weak self] in self?.rebuildAfterRename() }
+            }
+        }
     }
 
     func toggleSplitRespectingHost(_ id: UUID, axis: SplitAxis?) {
@@ -93,4 +100,35 @@ extension AppController {
 
 private extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}
+
+extension ControlServer {
+    /// The socket worker waits for the presentation reply while GTK drains frames and the client timeout.
+    func renameOnOrigin(_ request: ControlRequest) -> ControlResponse? {
+        guard let name = request.args?.name else { return nil }
+        let box = LinuxRemoteCompanionBox()
+        let ready = DispatchSemaphore(value: 0)
+        runOnMain {
+            MainActor.assumeIsolated {
+                guard case .controller(let controller?) = Self.route(for: request) else {
+                    box.response = Self.route(for: request).response(for: request)
+                    ready.signal()
+                    return
+                }
+                switch controller.resolveSessionResponse(request.target) {
+                case .failure(let response):
+                    box.response = response
+                    ready.signal()
+                case .success(let id):
+                    controller.store.renameSession(id, to: name, origin: controller.remoteClients[id]) { reason in
+                        if gWindows[controller.windowID] === controller { controller.rebuildAfterRename() }
+                        box.response = reason.map(controller.err) ?? controller.ok(id)
+                        ready.signal()
+                    }
+                }
+            }
+        }
+        ready.wait()
+        return box.response
+    }
 }

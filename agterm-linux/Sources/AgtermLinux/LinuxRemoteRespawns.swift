@@ -57,6 +57,7 @@ extension AppController {
 extension ControlServer {
     func snapshotWithRespawns(_ id: UUID) -> PresentationSnapshot {
         var snapshot = gLibrary.store(forSession: id)?.presentationSnapshot(forSession: id) ?? PresentationSnapshot(status: nil, hud: nil)
+        snapshot.appearance = phoneAppearance
         snapshot.respawns = PresentationRespawns(epoch: originEpoch, generations: respawnGenerations[id] ?? [:])
         return snapshot
     }

@@ -182,7 +182,6 @@ final class AppController {
     var popoverTookKeyboardFromSearchEntry = false               // set at popup: it took the keyboard from a live search
     var pendingWorkspaceToggle: UUID?
     var cancelPendingWorkspaceToggleTimer: (@MainActor () -> Void)?
-    var sessionProgress: [UUID: Int] = [:]            // per-session OSC 9;4 progress
     var lastHudGeometryDeckSize: (Int32, Int32)?
     // Keymap dispatch state (see KeymapDispatch.swift): the parsed keymap.conf, the resolved built-in
     // chord -> action map (user override else Linux default), and the custom-command leader matcher.
@@ -282,6 +281,7 @@ final class AppController {
         sidebarToggleBtn = linuxHeaderToggle(contentHeader, "agterm-sidebar-symbolic",
                                              LinuxChromeTooltip.text("Toggle Sidebar", .toggleSidebar),
                                              onSidebarToggle, packStart: true)
+        installHistoryButtons(in: contentHeader)
         installPreferencesShortcut()
         // Left-to-right: Recent, Attention | Scratch, Split | Dashboard, Quick; split/scratch gain fill when active.
         quickToggleBtn = linuxHeaderToggle(contentHeader, "agterm-quick-symbolic", LinuxChromeTooltip.text("Quick Terminal", .quickTerminal), onQuickToggle)

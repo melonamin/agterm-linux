@@ -10,6 +10,25 @@ final class LinuxRemotesObserver {
     private var monitors: [URL: OpaquePointer] = [:]
     private var issues = 0
     private let debounce = Debouncer()
+    private(set) var localHosts: Set<String>?
+    private var destinations: [String]?
+
+    func resolve(_ entries: [RemoteEntry]) {
+        let hosts = entries.map(\.destination)
+        guard hosts != destinations else { return }
+        destinations = hosts
+        localHosts = nil
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let local = RemoteSelf.selfDestinations(hosts)
+            runOnMain { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.destinations == hosts else { return }
+                    self.localHosts = local
+                    for controller in gWindows.values { controller.refreshPaletteContents() }
+                }
+            }
+        }
+    }
 
     func watch(_ url: URL) {
         guard self.url != url else { return }

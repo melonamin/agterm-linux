@@ -64,6 +64,11 @@ extension GhosttySurface {
         return shell.map(CommandRestore.basename)
     }
 
+    func sampleForegroundPID() -> Int32? {
+        guard let surface, let pid = Int32(exactly: ghostty_surface_foreground_pid(surface)), pid > 0 else { return nil }
+        return pid
+    }
+
     private func foregroundArgv(zmxSnapshot: LinuxZmxForegroundResolver.Snapshot?) -> [String]? {
         guard let surface,
               let pid = LinuxZmxForegroundResolver.paneForegroundPID(

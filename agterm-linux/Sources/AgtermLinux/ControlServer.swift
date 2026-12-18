@@ -26,6 +26,9 @@ final class ControlServer: @unchecked Sendable {
     @MainActor var catalogStreams: [CatalogStream] = []
     @MainActor var catalogHeartbeat: Task<Void, Never>?
     @MainActor var nativeCatalogHeartbeat: (@MainActor () -> Void)?
+    @MainActor lazy var heldBook = HeldQuestions()
+    @MainActor var heldSweep: (@MainActor () -> Void)?
+    @MainActor lazy var phonePush = makePhonePush()
     @MainActor lazy var presentationHub = PresentationHub(staleTimeout: 30)
     @MainActor lazy var mailRelay = PresentationMailRelay { [unowned self] in
         for id in presentationHub.subscribedSessions { gLibrary.store(forSession: id)?.publishPresentationMail(forSession: id) }
@@ -207,11 +210,13 @@ final class ControlServer: @unchecked Sendable {
 
     /// Shared one-request entry point for socket and file-page workers.
     func performRequest(_ request: ControlRequest) -> ControlResponse {
+        if request.cmd == .remoteList { return remoteList(request) }
         if request.cmd == .sessionPaste { return performPasteRequest(request) }
         if let response = performOriginRequest(request) { return response }
         if let response = performRemoteTextRequest(request) { return response }
         if let response = performAttachedRecent(request) { return response }
         if let response = performCatalogRequest(request) { return response }
+        if request.cmd == .sessionRename, let response = renameOnOrigin(request) { return response }
         if let response = performAttachedRequest(request) { return response }
         if [.sessionCompanionNew, .sessionCompanionPage, .sessionCompanionDuplicate].contains(request.cmd) {
             return performCompanionRequest(request)
@@ -454,7 +459,7 @@ final class ControlServer: @unchecked Sendable {
              .sessionPage, .sessionCompanionConvert, .sessionCompanionMove, .sessionCompanionPromote, .sessionTerminate, .sessionUndo, .sessionRemoteNew,
              .sessionCollapse, .sessionExpand, .sessionTint,
              .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle,
-             .sessionRestart, .sessionOverlaySubmit, .keymapRun, .sessionClose, .sessionDuplicate, .sessionSelect, .sessionGo, .sessionRename, .sessionReveal,
+             .sessionRestart, .sessionOverlaySubmit, .keymapRun, .sessionCloseChecked, .sessionProgress, .sessionClose, .sessionDuplicate, .sessionSelect, .sessionGo, .sessionRename, .sessionReveal,
              .sessionMove, .sessionType,
              .sessionStatus, .sessionRestore, .sessionFlag, .sessionContext, .sessionInfo, .sessionSeen,
              .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus,
@@ -464,7 +469,7 @@ final class ControlServer: @unchecked Sendable {
              .sessionOverlayCopy, .sessionOverlayText, .sessionOverlaySearch, .sessionOverlayChanges, .sessionOverlayFollow,
              .sessionOverlayWrap, .sessionOverlayExpand, .sessionOverlayFiles, .zmxKillPane, .sessionDetach, .sessionReattach,
              .sessionHudOpen, .sessionHudUpdate, .sessionHudClose,
-             .askOpen,
+             .askOpen, .askAgent,
              .sessionBackground, .sessionResize, .sessionText, .notify,
              .fontInc, .fontDec, .fontReset:
             return routeOwningSession(req.target) ?? .controller(gController)
@@ -482,13 +487,13 @@ final class ControlServer: @unchecked Sendable {
         case .surfaceZoom, .surfaceCursor:
             return routeOwningSurface(req.target) ?? .controller(gController)
         case .catalogSubscribe, .catalogOp, .windowRemoteOpen, .windowRemoteDismiss, .updateCheck, .tree, .eventsRead, .workspaceNew, .workspaceGo, .quick, .quickType, .quickText, .dashboard,
-             .sidebar, .sidebarMode, .sidebarDensity, .sidebarFlaggedLayout, .sidebarExpand, .sidebarCollapse, .workspaceFilter,
+             .sidebar, .sidebarMode, .sidebarDensity, .sidebarWorkspaceWeight, .sidebarFlaggedLayout, .sidebarExpand, .sidebarCollapse, .workspaceFilter,
              .windowNew, .windowList, .windowSelect, .windowGo, .windowClose, .windowRename, .windowDelete,
              .windowResize, .windowMove, .windowZoom, .windowFullscreen, .windowMinimize,
              .keymapReload, .keymapList, .hooksReload, .hooksList, .configReload, .themeSet, .themeList,
              .pickOpen, .pickResult, .pickCancel, .askResult, .askCancel, .sidebarWidth,
              .restoreClear, .restoreCapture, .restoreMode, .recentClear, .version,
-             .browserLinks, .recentList, .recentOpen, .sessionOverlayPageServe,
+             .remoteList, .questionAnswer, .questionPresence, .browserLinks, .recentList, .recentOpen, .sessionOverlayPageServe,
              .browserClear, .zmxScreen, .zmxList, .zmxPrune, .zmxKill, .zmxReset, .zmxTree, .zmxAttach, .zmxPresent,
              .sessionOverlayJobRun, .msgSend, .msgRead, .msgAck, .zmxAttachGroup, .debugAppearance:
             return .controller(gController)

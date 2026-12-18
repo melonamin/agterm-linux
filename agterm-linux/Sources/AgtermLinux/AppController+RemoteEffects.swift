@@ -1,3 +1,4 @@
+import CGtk
 import Foundation
 import agtermCore
 
@@ -32,6 +33,10 @@ extension AppController {
             },
             context: { [weak self] context in
                 self?.store.applyRemoteContext(context, forSession: id)
+                self?.reconcile(focusActive: false)
+            },
+            name: { [weak self] name in
+                self?.store.applyRemoteName(name, forSession: id)
                 self?.reconcile(focusActive: false)
             },
             info: { [weak self] info in
@@ -91,15 +96,37 @@ extension AppController {
                 LinuxCompanionFollower.shared.receive(list, row: id)
                 self?.reconcile(focusActive: false)
             },
+            progress: { [weak self] report in
+                guard GhosttyApp.shared.progressStyle else { return }
+                self?.store.applyRemoteProgress(report, forSession: id)
+            },
+            jobProgress: { [weak self] report in
+                guard GhosttyApp.shared.progressStyle else { return }
+                self?.store.applyRemoteJobProgress(report, forSession: id)
+            },
             leads: { [weak self] in
                 guard let self, let session = store.session(withID: id) else { return [] }
                 return store.originLeads(of: session)
             },
+            viewed: { [weak self] in
+                guard let self, let row = store.session(withID: id), LinuxDesktopActivity.shared.inUse else { return [] }
+                let panes = [row.surface, row.splitSurface].compactMap { surface -> UUID? in
+                    guard let surface = surface as? GhosttySurface, gtk_widget_get_mapped(W(surface.glArea)) != 0,
+                          coveredPaneRefusal(surface) == nil else { return nil }
+                    return UUID(uuidString: surface.paneToken)
+                }
+                return store.originPanes(panes, of: row)
+            },
+            inUse: { LinuxDesktopActivity.shared.inUse },
             ended: { [weak self] in
                 guard let self else { return }
                 LinuxCompanionFollower.shared.forget(id)
                 for local in store.remoteSessionEnded(forSession: id) { closeRemovedRemotePane(local, forSession: id) }
                 reconcile(focusActive: false)
+            },
+            renamed: { [weak self] name in
+                self?.store.applyAcceptedRename(name, forSession: id)
+                self?.rebuildAfterRename()
             },
             warn: { reason in
                 LinuxStructuredLogger(category: "RemotePresentation")

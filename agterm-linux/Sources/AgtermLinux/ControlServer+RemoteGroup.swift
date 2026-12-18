@@ -27,8 +27,10 @@ extension ControlServer {
         }
         guard !missing.isEmpty else { return ControlResponse(ok: true, result: result) }
         let reasons = missing.map { "\($0.0.name) (\($0.1.error ?? "not attached"))" }.joined(separator: ", ")
+        let hint = missing.contains { $0.1.error == "unavailable on \(host)" }
+            ? "; if a split is hidden there, show it and attach that companion on its own" : ""
         return ControlResponse(ok: false, result: result, error: "kept \(remote.name) (\(parent.uuidString)) and "
-            + "\(outcomes.count - missing.count) companion(s); not attached: \(reasons)")
+            + "\(outcomes.count - missing.count) companion(s); not attached: \(reasons)\(hint)")
     }
 
     private func attachRemoteGroupMember(

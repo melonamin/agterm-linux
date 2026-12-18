@@ -33,8 +33,7 @@ extension AppController {
             if options.persistent, let failure = LinuxBrowserStore.shared.failure() {
                 return err("session.companion.page: \(failure)")
             }
-            let overlay = HtmlOverlay(source: source, navigation: options.navigation, javascript: options.javascript,
-                                      chromeless: options.chromeless, persistent: options.persistent, browse: options.browse)
+            let overlay = HtmlOverlay(pageRow: source, options: options)
             switch store.addPageCompanion(to: id, overlay: overlay, select: options.follow,
                                          backgroundColor: options.backgroundColor) {
             case .failure: return err("could not create page companion")

@@ -14,14 +14,36 @@ enum LinuxSidebarPolicy {
     /// default): the row text size, plus a `min-height` derived from the shared
     /// `AppSettings.sidebarRowHeight` that lowers libadwaita's `navigation-sidebar` row pin.
     /// That height is a FLOOR, not a cap — taller content still grows the row.
-    static func sidebarCSS(fontSize: Double?, density: SidebarDensity = .standard) -> String {
+    static func sidebarCSS(fontSize: Double?, density: SidebarDensity = .standard, weight: SidebarWorkspaceWeight = .medium) -> String {
         let size = AppSettings.clampSidebarFontSize(fontSize ?? AppSettings.defaultSidebarFontSize)
+        let fontWeight = switch weight {
+        case .light: 300
+        case .regular: 400
+        case .medium: 500
+        case .semibold: 600
+        case .bold: 700
+        }
         let rowHeight = Int(AppSettings.sidebarRowHeight(fontSize: size, density: density))
         let text = LinuxFontScale.cssPoints(size)
         let padding = density == .compact ? ".agterm-sidebar .navigation-sidebar > row { padding-top: 0; padding-bottom: 0; }" : ""
         return """
             \(padding)
             .agterm-sidebar label { font-size: \(text)pt; }
+            .agterm-sidebar #workspace-row label.heading { font-weight: \(fontWeight); }
+            .agterm-sidebar progressbar trough, .agterm-sidebar progressbar progress { min-height: 2px; }
+            @keyframes agterm-progress-slide {
+                from { background-position: 100% 0; }
+                to { background-position: 0% 0; }
+            }
+            .agterm-sidebar progressbar.indeterminate progress {
+                background-color: transparent;
+                background-image: linear-gradient(to right, transparent 42%, @accent_bg_color 42%, @accent_bg_color 58%, transparent 58%);
+                background-size: 240% 100%;
+                background-position: 50% 0;
+            }
+            .agterm-sidebar progressbar.moving progress { animation: agterm-progress-slide 1.4s linear infinite; }
+            .agterm-sidebar progressbar.error progress { background-color: @error_color; }
+            .agterm-sidebar progressbar.pause progress { background-color: @warning_color; }
             .agterm-sidebar entry.agterm-rename > text { font-size: \(text)pt; }
             .agterm-sidebar .navigation-sidebar > row { min-height: \(rowHeight)px; }
             """

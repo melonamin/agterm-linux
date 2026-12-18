@@ -486,7 +486,13 @@ final class GhosttySurface: PaneRoleMutableSurface {
 
     func applySearchStart(_ needle: String?) { controller?.searchDidStart(sessionID, needle: needle) }
     func applySearchEnd() { controller?.searchDidEnd(sessionID) }
-    func applyProgress(_ value: Int?) { controller?.surfaceDidReportProgress(sessionID, percent: value) }
+    private(set) lazy var progressToken = paneToken.isEmpty ? "overlay-\(UUID().uuidString)" : paneToken
+
+    func applyProgress(_ report: ProgressReport) {
+        guard GhosttyApp.shared.progressStyle, let controller, let session = controller.store.session(withID: sessionID),
+              session.progressSlot(of: self) != nil else { return }
+        controller.store.reportProgress(report, token: progressToken, session: session)
+    }
     func applySearchTotal(_ total: Int?) { controller?.searchDidReportTotal(sessionID, total: total) }
     func applySearchSelected(_ selected: Int?) { controller?.searchDidReportSelected(sessionID, selected: selected) }
 

@@ -6,7 +6,7 @@ import agtermCore
 extension AppController {
     func openResolvedPageOverlay(_ id: UUID, page: HtmlSource, options: ControlSessionOverlayOpenOptions) -> ControlResponse {
         let overlay = HtmlOverlay(source: page, navigation: options.navigation,
-                                  javascript: options.javascript, chromeless: options.chromeless,
+                                  javascript: options.javascript, acceptFiles: options.acceptFiles, chromeless: options.chromeless,
                                   persistent: options.persistent, browse: options.browse,
                                   clicked: options.clicked, textLog: options.textLog, markdownLinks: options.markdownLinks)
         switch store.openRemotePage(id, overlay: overlay, options: options) {

@@ -63,6 +63,7 @@ extension AppController {
         if previous?.badge != content.badge { Self.applyRowBadge(content.badge, to: widgets.badge) }
         applyCompanionRowWidgets(widgets, content: content)
         applySessionInfo(widgets, content: content)
+        if let bar = widgets.progress, previous?.progress != content.progress { applyProgressBar(bar, progress: content.progress) }
         widgets.applied = applied
     }
 

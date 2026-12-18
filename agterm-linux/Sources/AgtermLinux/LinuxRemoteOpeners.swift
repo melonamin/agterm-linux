@@ -49,7 +49,7 @@ final class LinuxRemoteOpeners {
 
     func receive(_ snapshot: PresentationLinkSnapshot, session: UUID, controller: AppController) {
         guard let connection = connections[session],
-              let (_, rule) = book.accept(snapshot, connection: connection, session: session) else { return }
+              let (entry, rule) = book.accept(snapshot, connection: connection, session: session) else { return }
         let click = snapshot.click
         guard let host = controller.store.session(withID: session)?.remoteHost,
               let argv = try? RemoteSession.pageServeCommand(host: host, token: snapshot.token) else {
@@ -77,7 +77,7 @@ final class LinuxRemoteOpeners {
                         return staging.remove(path)
                     }
                     self.remove(click)
-                    if !controller.runFileOpener(rule, path: path, surface: surface, host: host) { staging.remove(path) }
+                    if !controller.runFileOpener(rule, path: path, line: entry.line, surface: surface, host: host) { staging.remove(path) }
                 } }
             }
         }

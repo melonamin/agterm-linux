@@ -61,6 +61,8 @@ final class LinuxHtmlOverlayPage {
     var escapePressTime: UInt32 = 0
     private var strip: OpaquePointer?
     let bridgeNonce = UUID().uuidString
+    var fileWait: LinuxHtmlBridgeReply?
+    var fileBusy = false
     var closed = false
     private let pageTitle: OpaquePointer
     private let title: OpaquePointer
@@ -79,7 +81,8 @@ final class LinuxHtmlOverlayPage {
         let settings = webkit_settings_new()
         // Run the trusted transfer guard while keeping page-authored scripts opt-in.
         webkit_settings_set_enable_javascript(settings, 1)
-        webkit_settings_set_enable_javascript_markup(settings, overlay.javascript ? 1 : 0)
+        // WebKitGTK uses its bundled PDF.js viewer to render the checked document.
+        webkit_settings_set_enable_javascript_markup(settings, overlay.javascript || overlay.source.kind == .pdf ? 1 : 0)
         webkit_settings_set_allow_file_access_from_file_urls(settings, 0)
         webkit_settings_set_allow_universal_access_from_file_urls(settings, 0)
         webkit_settings_set_javascript_can_open_windows_automatically(settings, 0)
@@ -126,6 +129,7 @@ final class LinuxHtmlOverlayPage {
 
     func close() {
         closed = true
+        retireFileWait()
         imageSource.clear()
         textPage?.stop()
         agterm_disconnect_signals(RAW(manager), Unmanaged.passUnretained(self).toOpaque())
@@ -174,7 +178,7 @@ final class LinuxHtmlOverlayPage {
         theme = newer
         webkit_user_content_manager_remove_all_style_sheets(manager)
         let themed: Bool = switch overlay.source.kind {
-        case .url, .image, .document, .unreadable: false
+        case .url, .image, .document, .pdf, .unreadable: false
         case .file, .markdown, .text: true
         }
         let look = themed ? "color-scheme: \(newer.dark ? "dark" : "light"); color: \(newer.foreground); " : ""
@@ -250,6 +254,7 @@ final class LinuxHtmlOverlayPage {
     private var pageURL: URL {
         if overlay.markdownLinks != nil, let current = webkit_web_view_get_uri(cast(webView)),
            let url = URL(string: String(cString: current)), url.scheme == HtmlSource.replicaScheme { return URL(fileURLWithPath: url.path) }
+        if let path = overlay.source.pdfPath { return URL(fileURLWithPath: path) }
         if let path = overlay.source.imagePath ?? overlay.source.markdownPath ?? overlay.source.textPath ?? overlay.source.linuxDocumentPath { return URL(fileURLWithPath: path) }
         if let raw = webkit_web_view_get_uri(cast(webView)), let url = URL(string: String(cString: raw)),
            url.scheme == HtmlSource.replicaScheme { return URL(fileURLWithPath: url.path) }
@@ -289,7 +294,7 @@ final class LinuxHtmlOverlayPage {
         case .unreadable(let reason): fail(reason)
         case .text:
             textPage?.load()
-        case .image, .markdown, .document:
+        case .image, .markdown, .document, .pdf:
             loadGeneratedPage(overlay.source, revision: sourceLoadRevision)
         case .replica(let path, let content):
             if case .text = content { return textPage?.load() ?? () }
@@ -494,6 +499,7 @@ final class LinuxHtmlOverlayPage {
     func loadChanged(_ event: Int32) {
         switch event {
         case 0:
+            retireFileWait()
             if imageLoadError != nil { return }
             loadFailed = false
             gtk_widget_set_visible(W(errorLabel), 0)
@@ -577,6 +583,8 @@ final class LinuxHtmlOverlayPage {
 
     private func hasFileTransfer(_ formats: OpaquePointer?) -> Bool {
         guard let formats else { return false }
+        if overlay.acceptFiles && overlay.javascript && gdk_content_formats_contain_gtype(formats, gdk_texture_get_type()) != 0
+            && gdk_content_formats_contain_gtype(formats, GType(64)) == 0 { return true }
         if gdk_content_formats_contain_gtype(formats, gdk_file_list_get_type()) != 0 { return true }
         return ["text/uri-list", "x-special/gnome-copied-files", "application/vnd.portal.filetransfer"]
             .contains { mime in
@@ -598,7 +606,7 @@ final class LinuxHtmlOverlayPage {
         let type = gdk_event_get_event_type(event)
         if type == GDK_DRAG_ENTER || type == GDK_DRAG_MOTION || type == GDK_DROP_START,
            let drop = gdk_dnd_event_get_drop(event), hasFileTransfer(gdk_drop_get_formats(drop)) {
-            if type == GDK_DROP_START { gdk_drop_finish(drop, GdkDragAction(rawValue: 0)) }
+            handlePageDrop(drop, event: event, start: type == GDK_DROP_START)
             return 1
         }
         if type == GDK_KEY_RELEASE {
@@ -612,7 +620,12 @@ final class LinuxHtmlOverlayPage {
             let modifiers = UInt32(gdk_event_get_modifier_state(event).rawValue)
             let paste = (key == UInt32(GDK_KEY_v) && modifiers & UInt32(GDK_CONTROL_MASK.rawValue) != 0)
                 || (key == UInt32(GDK_KEY_Insert) && modifiers & UInt32(GDK_SHIFT_MASK.rawValue) != 0)
-            if paste && clipboardHasFileTransfer { return 1 }
+            if paste && clipboardHasFileTransfer {
+                if let wait = fileWait, !fileBusy {
+                    LinuxPasteClipboard.read { [weak self] offer in self?.takeFiles(offer, wait: wait, point: nil) }
+                }
+                return 1
+            }
         }
         if type == GDK_BUTTON_PRESS || type == GDK_KEY_PRESS {
             promptSilenced = false

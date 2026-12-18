@@ -29,6 +29,7 @@ enum LinuxForegroundCapture {
         panes: (Session) -> (primary: Pane?, split: Pane?),
         snapshot: () -> Snapshot?,
         timeRemaining suppliedTimeRemaining: (() -> Bool)? = nil,
+        hidden: (Session, Snapshot) -> LinuxForegroundAutosave.Sample? = { _, _ in nil },
         read: (Pane, Snapshot?) -> [String]?
     ) -> Int {
         // A remote pane's foreground is an ssh client the save drops; reading it would inflate the count and
@@ -39,7 +40,8 @@ enum LinuxForegroundCapture {
         let timeRemaining = suppliedTimeRemaining ?? { clock.now < deadline }
         let resolved = sessions.map { ($0, panes($0)) }
         let hasWrappedPane = resolved.contains { $0.1.primary?.backedByZmx == true || $0.1.split?.backedByZmx == true }
-        let zmxSnapshot = hasWrappedPane ? snapshot() : nil
+        let hasHiddenSplit = preserveUnconsumedPending && resolved.contains { $0.1.split == nil && $0.0.splitPaneIdentity != nil }
+        let zmxSnapshot = hasWrappedPane || hasHiddenSplit ? snapshot() : nil
         var captured = 0
         for (session, pane) in resolved {
             // `loadStore` moved the persisted argv into the pending slot, so at exit a slot no factory
@@ -51,7 +53,14 @@ enum LinuxForegroundCapture {
             let readsSplit = session.isSplit || (pane.split?.backedByZmx == true && pane.split?.isRealized == true)
             let split = readSlot(readsSplit ? pane.split : nil, snapshot: zmxSnapshot,
                                  timeRemaining: timeRemaining, read: read)
-            session.splitForegroundCommand = split ?? pendingSplit
+            if preserveUnconsumedPending, pane.split == nil, session.splitPaneIdentity != nil, timeRemaining(),
+               let zmxSnapshot, let sample = hidden(session, zmxSnapshot) {
+                // Even an idle shell supersedes the previous run's unconsumed command.
+                session.splitForegroundCommand = sample.argv
+                if sample.argv != nil { captured += 1 }
+            } else {
+                session.splitForegroundCommand = split ?? pendingSplit
+            }
             captured += [primary, split].compactMap { $0 }.count
         }
         return captured

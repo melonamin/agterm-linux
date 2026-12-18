@@ -120,6 +120,12 @@ extension AppController {
             selected: settings.effectiveSidebarDensity == .compact ? 1 : 0,
             handler: unsafeBitCast(onSettingsSidebarDensity, to: GCallback.self))))
 
+        let weights = SidebarWorkspaceWeight.allCases
+        adw_preferences_group_add(cast(window), W(preferencesCombo(
+            "Workspace name weight", values: weights.map(\.displayName),
+            selected: weights.firstIndex(of: settings.effectiveSidebarWorkspaceWeight) ?? 2,
+            handler: unsafeBitCast(onSettingsWorkspaceWeight, to: GCallback.self))))
+
         let cornerStyles = CornerStyle.allCases
         let corners = preferencesCombo(
             "Corners", values: cornerStyles.map(\.displayName),
@@ -256,4 +262,11 @@ private let onSettingsCornerStyle: @MainActor @convention(c) (OpaquePointer?, Op
     MainActor.assumeIsolated {
         controllerForWidget(row)?.setCornerStyleAtIndex(Int(adw_combo_row_get_selected(cast(row))))
     }
+}
+
+private let onSettingsWorkspaceWeight: @MainActor @convention(c) (OpaquePointer?, OpaquePointer?, gpointer?) -> Void = { row, _, _ in
+    let index = Int(adw_combo_row_get_selected(cast(row)))
+    let weights = SidebarWorkspaceWeight.allCases
+    guard weights.indices.contains(index) else { return }
+    _ = controllerForWidget(row)?.setSidebarWorkspaceWeight(weights[index])
 }
