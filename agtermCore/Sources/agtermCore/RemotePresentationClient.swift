@@ -219,7 +219,7 @@ public final class RemotePresentationClient {
     /// heldPanes are the origin panes whose question waits on the phone list, as the current link last said.
     private var heldPanes: Set<UUID> = []
     /// renames are the renames sent on the current link and not answered yet, by request id.
-    private var renames: [Int: (deadline: Date, done: CheckedContinuation<OriginRename, Never>)] = [:]
+    private var renames: [Int: (deadline: Date, done: @MainActor (OriginRename) -> Void)] = [:]
     private var lastRename = 0
 
     static let renameTimeout: TimeInterval = 10
@@ -323,33 +323,35 @@ public final class RemotePresentationClient {
     /// rename asks the origin to set its manual name to `name`. It answers `local` when the origin takes no renames, so
     /// the caller renames here, and is refused while the stream is not up or another Mac presents the session.
     public func rename(_ name: String) async -> OriginRename {
-        guard presentationVersion != nil, !observer else { return .local }
-        guard let link, connection == .connected else { return .refused(RenameError.notConnected) }
-        guard originKinds.contains(PresentationHub.nameKind) else { return .local }
-        guard mode == .presenter || claimsLead else { return .refused(RenameError.notPresenter) }
+        await withCheckedContinuation { done in rename(name) { done.resume(returning: $0) } }
+    }
+
+    public func rename(_ name: String, completion: @escaping @MainActor (OriginRename) -> Void) {
+        guard presentationVersion != nil, !observer else { return completion(.local) }
+        guard let link, connection == .connected else { return completion(.refused(RenameError.notConnected)) }
+        guard originKinds.contains(PresentationHub.nameKind) else { return completion(.local) }
+        guard mode == .presenter || claimsLead else { return completion(.refused(RenameError.notPresenter)) }
         let canonical = TerminalText.sanitized(name).trimmedOrNil ?? ""
-        guard canonical.unicodeScalars.count <= PresentationRename.maxNameScalars else { return .refused(RenameError.tooLong) }
+        guard canonical.unicodeScalars.count <= PresentationRename.maxNameScalars else { return completion(.refused(RenameError.tooLong)) }
         lastRename += 1
         let id = lastRename
         let deadline = now().addingTimeInterval(Self.renameTimeout)
-        return await withCheckedContinuation { done in
-            renames[id] = (deadline, done)
-            send(.rename(PresentationRename(id: id, name: canonical)), on: link)
-        }
+        renames[id] = (deadline, completion)
+        send(.rename(PresentationRename(id: id, name: canonical)), on: link)
     }
 
     private func finishRename(_ result: PresentationRenameResult) {
         guard let pending = renames.removeValue(forKey: result.id) else { return }
-        if let error = result.error { return pending.done.resume(returning: .refused(error)) }
+        if let error = result.error { return pending.done(.refused(error)) }
         effects.renamed(result.name ?? "")
-        pending.done.resume(returning: .accepted)
+        pending.done(.accepted)
     }
 
     // an unanswered rename may still have been applied, so it is refused as unconfirmed, never as failed
     private func expireRenames(before cutoff: Date) {
         for (id, pending) in renames where pending.deadline <= cutoff {
             renames[id] = nil
-            pending.done.resume(returning: .refused(RenameError.unconfirmed))
+            pending.done(.refused(RenameError.unconfirmed))
         }
     }
 

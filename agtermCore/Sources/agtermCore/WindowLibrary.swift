@@ -92,6 +92,7 @@ public final class WindowLibrary {
     /// daemonProbe is every store's `AppStore.daemonProbe`.
     @ObservationIgnored private let daemonProbe: ((UUID) -> DaemonProbe)?
     @ObservationIgnored private let launchInventorySink: ((Set<UUID>?) -> Void)?
+    @ObservationIgnored private let defaultSessionCwd: String
     @ObservationIgnored private var launchInventoryComplete = true
     @ObservationIgnored private var treeEventDebouncers: [UUID: Debouncer]
     @ObservationIgnored private var isBootstrapping = true
@@ -124,9 +125,10 @@ public final class WindowLibrary {
 
     /// Preserves the pre-zmx initializer symbol for source and incremental-build compatibility.
     public convenience init(directory: URL = PersistenceStore.defaultDirectory,
-                            controlEventRing: ControlEventRing? = nil) {
+                            controlEventRing: ControlEventRing? = nil,
+                            defaultSessionCwd: String = FileManager.default.homeDirectoryForCurrentUser.path) {
         self.init(directory: directory, paneFinalizer: nil, launchInventorySink: nil,
-                  controlEventRing: controlEventRing)
+                  controlEventRing: controlEventRing, defaultSessionCwd: defaultSessionCwd)
     }
 
     /// Creates the library rooted at `directory`, running migration/recovery and the strict pane inventory.
@@ -137,6 +139,7 @@ public final class WindowLibrary {
                 launchPaneDrop: (([UUID]) -> Void)? = nil,
                 daemonProbe: ((UUID) -> DaemonProbe)? = nil,
                 controlEventRing: ControlEventRing? = nil,
+                defaultSessionCwd: String = FileManager.default.homeDirectoryForCurrentUser.path,
                 flaggedLayout: FlaggedViewLayout = .flat) {
         self.directory = directory
         self.flaggedLayout = flaggedLayout
@@ -145,6 +148,7 @@ public final class WindowLibrary {
         self.paneFinalizer = paneFinalizer
         self.launchInventorySink = launchInventorySink
         self.launchPaneDrop = launchPaneDrop
+        self.defaultSessionCwd = defaultSessionCwd
         self.daemonProbe = daemonProbe
         self.treeEventDebouncers = [:]
         self.stores = [:]
@@ -393,7 +397,7 @@ public final class WindowLibrary {
         let atRoot = source.map { !$0.isRemoteWindow && $0.selectedSessionID.flatMap($0.workspace(forSession:))?.isRoot == true } ?? false
         let destination = (atRoot ? store.rootWorkspace : nil) ?? store.addWorkspace(name: "workspace 1")
         #if !os(iOS)
-        store.addSession(toWorkspace: destination.id, cwd: FileManager.default.homeDirectoryForCurrentUser.path)
+        store.addSession(toWorkspace: destination.id, cwd: defaultSessionCwd)
         #endif
         windows.append(info)
         stores[info.id] = store

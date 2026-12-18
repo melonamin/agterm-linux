@@ -4,6 +4,36 @@ import Testing
 
 @MainActor
 struct ControlDispatcherTests {
+    @Test func resizeRoutesEveryRoleAndPhysicalPositionWithoutCollapsingIt() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+        let cases: [(String, ControlSplitResizeTarget)] = [
+            ("primary", .primary), ("split", .split), ("left", .left),
+            ("right", .right), ("top", .top), ("bottom", .bottom),
+        ]
+
+        for (pane, _) in cases {
+            let response = await dispatcher.dispatch(ControlRequest(
+                cmd: .sessionResize,
+                args: ControlArgs(pane: pane, ratioDelta: 0.1)
+            ))
+            #expect(response == ControlResponse(ok: true))
+        }
+        #expect(actions.calls == cases.map { .sessionResize(target: nil, window: nil, .paneDelta($0.1, 0.1)) })
+    }
+
+    @Test func recentClearRoutesThroughActions() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+        let expected = ControlResponse(ok: true, result: ControlResult(affected: 2))
+        actions.nextRecentResponse = expected
+
+        let response = await dispatcher.dispatch(ControlRequest(cmd: .recentClear))
+
+        #expect(response == expected)
+        #expect(actions.calls == [.recentClear])
+    }
+
     @Test func sessionSelectGoCloseAndRenameRouteThroughActions() async {
         let actions = MockControlActions()
         let dispatcher = ControlDispatcher(actions: actions)

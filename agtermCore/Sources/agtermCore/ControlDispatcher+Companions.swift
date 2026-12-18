@@ -49,7 +49,7 @@ extension ControlDispatcher {
         }
     }
 
-    enum PageRowParse {
+    public enum PageRowParse {
         case options(ControlSessionOverlayOpenOptions)
         case rejected(ControlResponse)
 
@@ -57,7 +57,7 @@ extension ControlDispatcher {
     }
 
     // a page row's page is the row, so it is always full size and session-wide
-    static func pageRowOptions(_ args: ControlArgs?, row: String, needsPage: String) -> PageRowParse {
+    public static func pageRowOptions(_ args: ControlArgs?, row: String, needsPage: String) -> PageRowParse {
         let page: HtmlSource
         switch overlayContent(command: args?.command ?? "", args: args) {
         case .rejected(let response): return .rejected(response)
@@ -107,7 +107,7 @@ extension ControlDispatcher {
     }
 
     // one session takes at most one placement; a field another form uses is refused, not dropped
-    static func companionPromoteArguments(_ args: ControlArgs?) -> Result<ControlCompanionPromotion, ArgumentRejection> {
+    public static func companionPromoteArguments(_ args: ControlArgs?) -> Result<ControlCompanionPromotion, ArgumentRejection> {
         if args?.parent != nil || args?.index != nil || args?.to != nil {
             return .failure(ArgumentRejection(message: "session.companion.promote takes no --parent, --index or --to"))
         }

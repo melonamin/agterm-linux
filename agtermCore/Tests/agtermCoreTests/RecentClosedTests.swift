@@ -3,6 +3,13 @@ import Testing
 @testable import agtermCore
 
 final class RecentClosedTests {
+    @Test func clearReportsPersistenceFailure() throws {
+        let store = RecentClosedStore(directory: directory)
+        try FileManager.default.createDirectory(at: fileURL, withIntermediateDirectories: false)
+
+        #expect(!store.clear())
+    }
+
     private let directory: URL
 
     init() throws {

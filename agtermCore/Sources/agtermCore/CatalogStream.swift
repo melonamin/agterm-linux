@@ -39,7 +39,7 @@ public protocol CatalogStreamHost: AnyObject {
 /// list instead, and each window the viewer then asks for with a wrapped hello gets a hub of its own on this stream.
 @MainActor
 public final class CatalogStream: CatalogSink {
-    static let limits = ControlStreamOwner.Limits(maxLineBytes: CatalogCodec.maxFrameBytes,
+    public static let limits = ControlStreamOwner.Limits(maxLineBytes: CatalogCodec.maxFrameBytes,
                                                   maxPendingLines: PresentationCodec.maxPendingFrames, writeTimeoutSeconds: 5)
     static let heartbeatSeconds: UInt64 = 10
 
@@ -52,7 +52,7 @@ public final class CatalogStream: CatalogSink {
     /// pingedAt is when the all-windows stream's own ping went out unanswered.
     private var pingedAt: Date?
 
-    init(owner: ControlStreamOwner, host: any CatalogStreamHost) {
+    public init(owner: ControlStreamOwner, host: any CatalogStreamHost) {
         self.owner = owner
         self.host = host
     }
@@ -86,7 +86,7 @@ public final class CatalogStream: CatalogSink {
 
     public func shutdown() { owner.shutdown() }
 
-    func receive(_ line: Data) {
+    public func receive(_ line: Data) {
         guard let host else { return }
         let frame: CatalogFrame
         do {
@@ -128,7 +128,7 @@ public final class CatalogStream: CatalogSink {
         }
     }
 
-    func closed() {
+    public func closed() {
         if let hub, let subscriber {
             hub.unsubscribe(subscriber)
             host?.catalogViewersChanged()

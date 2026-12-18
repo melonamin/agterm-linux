@@ -1478,7 +1478,9 @@
               Move keyboard focus between the two split panes;
               <code>other</code> toggles and is the default. Errors when the session has no split. It works whether the
               split is shown in either orientation or hidden. When hidden, focusing a pane swaps which one shows
-              maximized. Read back via the session node's <code>splitFocused</code>.
+              maximized. <code>primary</code> and <code>split</code> follow the model roles.
+              Left, right, top and bottom select physical sides even after a survivor changes roles.
+              Read back via the session node's <code>splitFocused</code>.
             </p>
           </div>
 
@@ -1490,8 +1492,9 @@
             <div class="wire">session.resize</div>
             <p>
               Move the split divider. Provide exactly one form:
-              <code>--split-ratio</code> sets the absolute primary-pane fraction of the area below the titlebar (left or
-              top, 0-1); the grow options are role and position aliases that nudge it by the fraction D. The result is
+              <code>--split-ratio</code> sets the primary pane’s fraction of the area below the titlebar (0–1).
+              <code>--grow-primary</code> and <code>--grow-split</code> follow model roles.
+              Directional options follow physical sides. Each grows the selected pane by the fraction D. The result is
               clamped to 0.05–0.95 and persisted. <strong>Returns</strong> the applied fraction as
               <code>result.ratio</code>. Errors when the session has no split.
             </p>

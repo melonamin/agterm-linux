@@ -5,7 +5,7 @@ INSTALL_DIR := $(HOME)/Applications
 RELEASE_APP := build/DerivedData/Build/Products/Release/agterm.app
 
 .DEFAULT_GOAL := help
-.PHONY: help prep generate build run release deploy test test-app test-ios lint dist clean
+.PHONY: help prep generate build run release deploy test test-app lint dist dist-linux packages-linux clean
 
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -27,9 +27,7 @@ run: ## debug build + launch (scripts/run.sh)
 release: ## release build, no launch (scripts/build.sh)
 	./scripts/build.sh
 
-deploy: release ## release build, Developer ID signed when the keychain has one, copied to ~/Applications
-	bash -euo pipefail -c '. scripts/sign.sh; id="$$(sign_identity)"; \
-	  if [ -n "$$id" ]; then sign_app "$(RELEASE_APP)" "$$id"; else echo "no Developer ID identity: installing ad-hoc"; fi'
+deploy: release ## release build + copy to ~/Applications
 	rm -rf "$(INSTALL_DIR)/agterm.app"
 	cp -R "$(RELEASE_APP)" "$(INSTALL_DIR)/agterm.app"
 	@echo "installed $(INSTALL_DIR)/agterm.app"
@@ -40,15 +38,23 @@ test: ## host-free agtermCore unit tests (scripts/test.sh)
 test-app: ## application-hosted AppKit unit tests (scripts/test-app.sh)
 	./scripts/test-app.sh
 
-test-ios: ## iOS app tests on a simulator plus an unsigned device build (scripts/test-ios.sh)
-	./scripts/test-ios.sh
-
 lint: ## swiftlint over the tree (strict — warnings fail too)
 	swiftlint lint --strict --quiet
 
 dist: ## signed + notarized DMG — usage: make dist VERSION=x.y.z [PUBLISH=1]
 	@test -n "$(VERSION)" || { echo "usage: make dist VERSION=x.y.z [PUBLISH=1]" >&2; exit 1; }
 	./scripts/release.sh $(VERSION) $(if $(PUBLISH),--publish,)
+
+dist-linux: ## self-contained Linux tarball (binary + Swift runtime + libghostty + launcher)
+	./scripts/dist-linux.sh
+
+packages-linux: ## Linux tar/DEB/RPM/Arch — usage: make packages-linux VERSION=x.y.z
+	@test -n "$(VERSION)" || { echo "usage: make packages-linux VERSION=x.y.z" >&2; exit 1; }
+	./scripts/package-linux.sh "$(VERSION)"
+	./scripts/verify-linux-packages.sh "$(VERSION)"
+	@case "$(VERSION)" in *-*) ;; *) \
+		./scripts/test-aur-package.sh "$(VERSION)" dist-linux && \
+		./scripts/verify-linux-packages.sh "$(VERSION)" ;; esac
 
 clean: ## remove build artifacts (build/)
 	rm -rf build
