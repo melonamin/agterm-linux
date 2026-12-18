@@ -18,10 +18,13 @@ public struct ControlDispatcher {
         switch request.cmd {
         case .msgSend, .msgRead, .msgAck: return dispatchMessageCommand(request)
         case .sessionInfo: return dispatchSessionInfo(request)
-        case .sidebarDensity: return dispatchAppCommand(request)
+        case .sessionCloseChecked: return dispatchCheckedClose(request)
+        case .sessionProgress: return dispatchSessionProgress(request)
+        case .sidebarDensity, .sidebarWorkspaceWeight: return dispatchAppCommand(request)
         case .sessionTint, .workspaceTint: return dispatchTint(request)
         case .pickOpen, .pickResult, .pickCancel: return dispatchPickCommand(request)
-        case .askOpen, .askResult, .askCancel: return dispatchAskCommand(request)
+        case .askOpen, .askAgent, .askResult, .askCancel: return dispatchAskCommand(request)
+        case .questionAnswer, .questionPresence: return dispatchQuestionCommand(request)
         case .sessionOverlayOpen, .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayResult,
              .sessionOverlayReload, .sessionOverlayNavigate, .sessionOverlaySubmit, .sessionOverlayCopy,
              .sessionOverlayText, .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle,

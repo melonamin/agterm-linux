@@ -20,7 +20,7 @@ public enum AgentHooksInstall {
     static let claudeWrapperName = "agterm-claude-status.sh"
 
     /// claudeQuestionName is the adapter behind Claude's AskUserQuestion hook.
-    static let claudeQuestionName = "agterm-claude-question.sh"
+    public static let claudeQuestionName = "agterm-claude-question.sh"
 
     /// The bundled Pi extension's path relative to the agent-status package, and its destination filename.
     public static let piExtensionRelativePath = "pi/agterm-status.ts"
