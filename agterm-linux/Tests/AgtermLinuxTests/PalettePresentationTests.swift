@@ -19,8 +19,9 @@ struct PalettePresentationTests {
 
     @Test("an unbound catalog command has no shortcut")
     func actionWithoutChord() {
-        #expect(LinuxPaletteRow.action(.editKeymap, in: PaletteContext(), chord: nil)
+        #expect(LinuxPaletteRow.action(.editKeymap, in: PaletteContext(hasActiveSession: true), chord: nil)
             == LinuxPaletteRow(title: "Edit Keymap"))
+        #expect(!LinuxPaletteRow.action(.editKeymap, in: PaletteContext(), chord: nil).enabled)
     }
 
     @Test("GTK origin history remains available through the remote-window palette")

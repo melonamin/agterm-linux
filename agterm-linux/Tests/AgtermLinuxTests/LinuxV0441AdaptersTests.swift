@@ -14,6 +14,10 @@ import agtermCore
             baseEnvironment: ["HOME": "/local/home"], localWorkingDirectory: "/local/home", openerPath: path)
         #expect(request.arguments == ["-c", line])
         #expect(request.environment["AGT_PATH"] == path)
+        #expect(request.environment["AGT_LINE"] == "")
+        let located = LinuxCustomCommandProcess.request(command: command, context: context,
+            baseEnvironment: ["AGT_LINE": "stale"], openerPath: path, openerLine: 42)
+        #expect(located.environment["AGT_LINE"] == "42")
         #expect(request.environment["AGT_PANE"] == "right")
         #expect(request.currentDirectoryPath == "/local/home")
     }

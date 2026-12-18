@@ -187,4 +187,29 @@ struct LinuxForegroundCaptureTests {
         #expect(pane.reads == 0)
         #expect(session.foregroundCommand == ["npm", "run", "dev"])
     }
+
+    @Test("a hidden Live split supersedes a stale launch even when the shell is idle")
+    func hiddenDaemonWins() {
+        for argv: [String]? in [nil, ["make", "test"]] {
+            let session = Session(initialCwd: "/home", splitPaneIdentity: UUID())
+            session.pendingSplitForegroundCommand = ["stale"]
+            let count = LinuxForegroundCapture.capture(sessions: [session], preserveUnconsumedPending: true,
+                panes: { _ in (FakePane(nil), nil) }, snapshot: { Snapshot() },
+                hidden: { _, _ in .init(argv: argv) }, read: { _, _ in nil })
+            #expect(session.splitForegroundCommand == argv)
+            #expect(count == (argv == nil ? 0 : 1))
+        }
+    }
+
+    @Test("autosave keeps a failed read and rejects commands outside the launch directory")
+    func processSampling() {
+        let session = Session(initialCwd: FileManager.default.currentDirectoryPath)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        #expect(LinuxForegroundAutosave.sample(session, pane: .left, pid: pid, shell: nil))
+        let sample = session.foregroundCommand
+        #expect(sample != nil)
+        #expect(!LinuxForegroundAutosave.sample(session, pane: .left, pid: -1, shell: nil))
+        #expect(session.foregroundCommand == sample)
+        #expect(LinuxForegroundAutosave.program(pid: pid, directory: "/different", shell: nil)?.argv == nil)
+    }
 }

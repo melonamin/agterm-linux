@@ -3332,6 +3332,17 @@ def verify_remote_presentation(env):
                                if surface.get("kind") == "left"), None) == "leader",
                  "attached viewer did not claim the primary pane lead")
 
+        # A local and a mirrored session can both start as "home". Verify the origin write and
+        # identify this specific row by its new name during the disconnect assertions below.
+        mapped = [item for item in viewer_session()['surfaces'] if item['kind'] in ('left', 'right')]
+        assert len(mapped) == 2 and all(item.get('originPaneID') for item in mapped), mapped
+        rename = raw_control_json(viewer_env, {'cmd': 'session.rename', 'target': viewer_id,
+                                               'args': {'name': 'Mirror renamed on origin'}})
+        assert rename['ok'], rename
+        wait_for(lambda: viewer_session()['name'] == 'Mirror renamed on origin'
+                 and any(item['id'] == origin_id and item['name'] == 'Mirror renamed on origin'
+                         for item in origin_tree()['sessions']), "rename did not reach both hosts")
+
         def remote_row_notice():
             """The viewer row's lead-icon tooltip, which GTK publishes as the image's accessible name."""
             row = sidebar_session_row(viewer_app, viewer_session()["name"])
@@ -4515,6 +4526,25 @@ def verify_sidebar_multiselect_collapse(env):
         header_expected = {"ws-home": ["pick-three"], "ws-dest": ["pick-one", "pick-two"]}
         wait_for(lambda: distribution() == header_base,
                  "the tree did not settle before the header block drop")
+
+        # Nest the block on the parent, then promote it through the workspace header.
+        # Both operations preserve the flat order here, so inspect the actual parent IDs.
+        parent = session_id_of("pick-three")
+
+        def grouped_under(identity):
+            rows = sessions()
+            return [item["name"] for item in rows] == expected and all(
+                item.get("parent") == identity for item in rows[1:])
+
+        for destination, identity in ((lambda: sidebar_session_row_label(app, "pick-three"), parent),
+                                      (lambda: named(app, "ws-home", role="label"), None)):
+            if not all(row_selected(app, name) for name in ("pick-one", "pick-two")):
+                build_block("pick-two", ("pick-one", "pick-two"))
+            mouse_drag(lambda: sidebar_session_row_label(app, "pick-one"), destination,
+                       process.pid, target_fraction=0.5, dy=row_dy + 4)
+            wait_for(lambda: grouped_under(identity), f"dragged rows did not move together under {identity}")
+            # Allow GTK to reallocate the indented rows before targeting the next drag.
+            time.sleep(0.5)
 
         def restore_header_base():
             ws_home_id = next((w["id"] for w in window_tree(env, window_id)["workspaces"]
@@ -6755,6 +6785,10 @@ def verify_chrome_focus_buttons(env):
         owner = ctx.owner_after("scratch")
         assert owner == ctx.scratch_owner, (
             f"the scratch terminal did not take the keyboard when it opened (marker read {owner!r})")
+        # MRU respects the flagged-only scope selected by the footer earlier.
+        empty = raw_control_json(env, {"cmd": "dashboard", "args": {"mru": True}})
+        assert not empty["ok"] and empty.get("error") == "no recent sessions", empty
+        control_json(env, "session", "flag", "on", "--target", ctx.session_id, "--json")
         control_json(env, "dashboard", "--mru", "--json")
         wait_for(lambda: ctx.tree().get("dashboardMembers"),
                  "the dashboard did not open over the control socket")
@@ -7464,7 +7498,7 @@ def main():
         failures = []
         scenarios = (
             "normal", "upstream-controls", "upstream-v0391", "upstream-v0400", "upstream-v0411", "upstream-v0430", "sidebar-v0400", "links-v0400", "remote-v0391", "html-overlay", "overlay-visual", "live-restart", "live-fish-restart", "live-command-restart",
-            "v0430-gui", "v0430-input", "v0430-sidebar", "v0441", "live-wait-output", "live-control-memory", "live-scratch",
+            "v0430-gui", "v0430-input", "v0430-sidebar", "v0441", "v0472", "live-wait-output", "live-control-memory", "live-scratch",
             "v0441-audit-gui", "v0441-audit-live", "v0441-audit-transfers", "v0441-audit-pages", "v0441-audit-capture",
             "startup-environment",
             "dashboard-modal", "context-menu",
@@ -7570,6 +7604,9 @@ def main():
         elif scenario == "upstream-v0411":
             from atspi_v0411 import verify_v0411
             verify_v0411(env, state)
+        elif scenario == "v0472":
+            from atspi_v0472 import verify_v0472
+            verify_v0472(env, state)
         elif scenario == "v0441":
             from atspi_v0441 import verify_v0441
             verify_v0441(env, state)

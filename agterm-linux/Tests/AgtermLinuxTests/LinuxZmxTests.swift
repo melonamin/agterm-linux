@@ -5,6 +5,17 @@ import agtermCore
 
 @Suite("Linux zmx adapters")
 struct LinuxZmxTests {
+    @Test func unknownRestoreModeNeverReapsDaemons() {
+        let client = LinuxZmxClient(executablePath: "/zmx", socketDirectory: "/unused") { _ in
+            Issue.record("zmx must not be invoked when settings are unreadable")
+            return ""
+        }
+        let decision = RestoreMode.none.launchDecision(liveUnavailableReason: nil, modeKnown: false)
+        let outcome = client.reap(knownPaneIdentities: [], launchDecision: decision)
+        #expect(outcome.runningNames == nil)
+        #expect(outcome.killedAll)
+    }
+
     @Test("kill output requires an exact confirmation")
     func killOutcome() {
         #expect(LinuxZmxClient.outcome(

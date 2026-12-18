@@ -876,6 +876,8 @@ struct IntegrationServiceTests {
                 ".config/agterm/agent-status/agterm-agent-status.sh"),
             encoding: .utf8
         )
+        let question = fixture.home.appendingPathComponent(".config/agterm/agent-status/agterm-claude-question.sh")
+        #expect(try String(contentsOf: question, encoding: .utf8).contains(stableTool.path))
         #expect(wrapper.contains(stableTool.path))
         #expect(!wrapper.contains(temporaryTool.path))
         #expect(service.status()[.codexHooks]?.state == .installed)
@@ -923,10 +925,13 @@ final class Fixture {
     func makeHookResources() throws {
         try write("#!/bin/sh\n", to: bin.appendingPathComponent("agtermctl-linux"), mode: 0o755)
         let root = resources.appendingPathComponent("agent-status")
+        try write("\(AgentHooksInstall.OpenCode.marker(version: .v2))\n",
+                  to: root.appendingPathComponent("opencode/agterm-v2/tui.js"))
         try write("#!/bin/sh\n# agterm wrapper\n", to: root.appendingPathComponent("agterm-agent-status.sh"),
                   mode: 0o755)
         try write("#!/bin/sh\n# agterm codex wrapper\n", to: root.appendingPathComponent("agterm-codex-status.sh"),
                   mode: 0o755)
+        try write("#!/bin/sh\n# agterm question hook\n", to: root.appendingPathComponent(AgentHooksInstall.claudeQuestionName), mode: 0o755)
         try write("# agterm shell", to: root.appendingPathComponent("shell/integration.sh"))
         try write("# agterm fish", to: root.appendingPathComponent("shell/integration.fish"))
         try write(
