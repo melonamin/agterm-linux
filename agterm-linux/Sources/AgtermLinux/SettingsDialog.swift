@@ -21,18 +21,18 @@ extension AppController {
             return
         }
 
-        let settings = linuxSettingsStore().load()
+        let (settings, known) = linuxSettingsStore().loadChecked()
         let dialog = OpaquePointer(adw_preferences_dialog_new())
         attachControllerContext(to: dialog, windowID: windowID)
         settingsDialog = dialog
         "preferences".withCString { gtk_widget_set_name(W(dialog), $0) }
         adw_preferences_dialog_set_search_enabled(cast(dialog), 1)
-        let pages = [makeGeneralSettingsPage(settings), makeAppearanceSettingsPage(settings),
+        let pages = known ? [makeGeneralSettingsPage(settings), makeAppearanceSettingsPage(settings),
                      makeInterfaceSettingsPage(settings),
                      makeNotificationsSettingsPage(settings), makeAgentStatusSettingsPage(settings),
-                     makeKeyMappingSettingsPage(settings), makeIntegrationsSettingsPage(), makePhonesPage(settings)]
+                     makeKeyMappingSettingsPage(settings), makeIntegrationsSettingsPage(), makePhonesPage(settings)] : [makeSettingsRecoveryPage()]
         for preferencesPage in pages { adw_preferences_dialog_add(cast(dialog), cast(preferencesPage)) }
-        page.rawValue.withCString { adw_preferences_dialog_set_visible_page_name(cast(dialog), $0) }
+        if known { page.rawValue.withCString { adw_preferences_dialog_set_visible_page_name(cast(dialog), $0) } }
         connect(dialog, "closed", unsafeBitCast(onSettingsClosed, to: GCallback.self),
                 Unmanaged.passRetained(self).toOpaque())
         adw_dialog_present(cast(dialog), W(window))

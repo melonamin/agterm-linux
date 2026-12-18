@@ -4,6 +4,22 @@ import agtermCore
 
 @MainActor
 extension AppController {
+    private static let restoreModes = ["Fresh shells", "Re-run commands", "Live sessions (experimental)"]
+
+    func makeSettingsRecoveryPage() -> OpaquePointer? {
+        let page = preferencesPage("General", name: .general, icon: "preferences-system-symbolic")
+        let group = preferencesGroup("Cannot read the restore mode")
+        let message = "Repair settings.json and reopen Preferences, or choose a restore mode to replace the file. "
+            + "Fresh shells and Re-run commands end detached Live sessions at the next launch."
+        adw_preferences_group_set_description(cast(group), message)
+        let restore = preferencesCombo("Restore sessions", values: Self.restoreModes + ["Choose a mode…"],
+                                       selected: Self.restoreModes.count,
+                                       handler: unsafeBitCast(onSettingsRestoreMode, to: GCallback.self))
+        adw_preferences_group_add(cast(group), W(restore))
+        adw_preferences_page_add(cast(page), cast(group))
+        return page
+    }
+
     func makeGeneralSettingsPage(_ settings: AppSettings) -> OpaquePointer? {
         let page = preferencesPage("General", name: .general, icon: "preferences-system-symbolic")
 
@@ -54,7 +70,6 @@ extension AppController {
                 preferencesButton(
                     "Choose…", handler: unsafeBitCast(onChooseSessionDirectory, to: GCallback.self))))
         adw_preferences_group_add(cast(sessions), W(custom))
-        let restoreModes = ["Fresh shells", "Re-run commands", "Live sessions (experimental)"]
         let restoreIndex: Int
         switch settings.effectiveRestoreMode {
         case .none: restoreIndex = 0
@@ -62,7 +77,7 @@ extension AppController {
         case .live: restoreIndex = 2
         }
         let restore = preferencesCombo(
-            "Restore sessions", values: restoreModes, selected: restoreIndex,
+            "Restore sessions", values: Self.restoreModes, selected: restoreIndex,
             handler: unsafeBitCast(onSettingsRestoreMode, to: GCallback.self))
         let restoreSubtitle = settings.effectiveRestoreMode == .live
             ? LinuxZmxLaunch.liveUnavailableReason().map { "Live unavailable: \($0)" }
@@ -149,7 +164,7 @@ private let onSettingsRightClickPaste: @MainActor @convention(c) (OpaquePointer?
 }
 private let onSettingsRestoreMode: @MainActor @convention(c) (OpaquePointer?, OpaquePointer?, gpointer?) -> Void = { row, _, _ in
     MainActor.assumeIsolated {
-        controllerForWidget(row)?.setRestoreModeAtIndex(Int(adw_combo_row_get_selected(cast(row))))
+        controllerForWidget(row)?.setRestoreModeAtIndex(Int(adw_combo_row_get_selected(cast(row))), row: row)
     }
 }
 private let onSettingsConfirmClose: @MainActor @convention(c) (OpaquePointer?, OpaquePointer?, gpointer?) -> Void = { row, _, _ in
@@ -210,11 +225,10 @@ private let onSessionDirectoryChosen: @MainActor @convention(c) (UnsafeMutablePo
 
 private let onSettingsSessionPlacement: @MainActor @convention(c)
     (OpaquePointer?, OpaquePointer?, gpointer?) -> Void = { row, _, _ in
-        guard let row, controllerForWidget(row) != nil else { return }
-        let settingsStore = linuxSettingsStore()
-        var settings = settingsStore.load()
+        guard let row, let controller = controllerForWidget(row) else { return }
+        var settings = linuxSettingsStore().load()
         settings.newSessionPlacement = adw_combo_row_get_selected(cast(row)) == 1 ? "afterCurrent" : nil
-        try? settingsStore.save(settings)
+        controller.savePreferences(settings)
     }
 
 private let onSettingsLinkMode: @MainActor @convention(c)

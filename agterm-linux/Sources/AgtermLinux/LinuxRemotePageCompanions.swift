@@ -3,11 +3,10 @@ import agtermCore
 
 extension ControlServer {
     func attachRemotePageRow(_ remote: ControlRemoteSession, tree: ControlRemoteTree, host: String,
-                             window: String?, workspace: ControlAttachWorkspace? = nil) -> ControlResponse {
+                             window: String?, workspace: ControlAttachWorkspace? = nil, select: Bool = true) -> ControlResponse {
         if remote.parent == nil {
-            guard let argv = try? RemoteSession.controlCommand(host: host,
-                arguments: ["session", "overlay", "page-attach", "--target", remote.id]) else { return ControlResponse(ok: false, error: "invalid host") }
-            let result = LinuxRemoteCommand.run(argv, deadline: 30)
+            guard let attach = try? LinuxPageAttach(host: host, target: remote.id) else { return ControlResponse(ok: false, error: "invalid host") }
+            let result = attach.run()
             guard let response = try? JSONDecoder().decode(ControlResponse.self, from: Data(result.stdout.utf8)) else {
                 return ControlResponse(ok: false, error: "\(host) did not answer")
             }
@@ -28,7 +27,7 @@ extension ControlServer {
                 }
                 let binding = RemoteBinding(remoteSessionID: remote.id, daemonsByLocalPane: [:], presentationVersion: tree.presentation,
                     origin: RemoteBinding.Origin(host: host, endpoint: tree.endpoint, sessionName: remote.name), originHeadless: tree.headless == true)
-                return controller.placeRemotePage(page, host: host, originSession: remote.id, placement: .root(destination), select: true,
+                return controller.placeRemotePage(page, host: host, originSession: remote.id, placement: .root(destination), select: select,
                                                   binding: binding, name: remote.name)
             }
         }
@@ -54,7 +53,7 @@ extension ControlServer {
             return ControlResponse(ok: true, result: ControlResult(id: parent.id.uuidString))
         }
         guard resolved.ok, let parent = resolved.result?.id.flatMap(UUID.init(uuidString:)) else { return resolved }
-        return attachRemotePage(remote.id, host: host, parent: parent, select: true)
+        return attachRemotePage(remote.id, host: host, parent: parent, select: select)
     }
 }
 

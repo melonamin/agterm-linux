@@ -125,7 +125,7 @@ extension AppController: ControlActions {
                 guard let session = store.addSession(toWorkspace: location.workspace, cwd: cwd,
                                                      command: options.command, name: options.name, wait: options.wait == true,
                                                      at: index,
-                                                     select: !options.noSelect, tint: tint) else {
+                                                     select: !options.noSelect, tint: tint, recordsHistory: false) else {
                     return err("no such workspace")
                 }
                 reconcile(focusActive: shouldFocus)
@@ -151,7 +151,7 @@ extension AppController: ControlActions {
         }
         guard let session = store.addSession(toWorkspace: workspaceID, cwd: cwd,
                                              command: options.command, name: options.name, wait: options.wait == true,
-                                             select: !options.noSelect, tint: tint) else {
+                                             select: !options.noSelect, tint: tint, recordsHistory: false) else {
             return err("no such workspace")
         }
         reconcile(focusActive: shouldFocus)
@@ -162,7 +162,7 @@ extension AppController: ControlActions {
         switch resolveSessionResponse(target) {
         case .failure(let response): return response
         case .success(let id):
-            guard let session = store.duplicateSession(id) else { return err("could not duplicate session") }
+            guard let session = store.duplicateSession(id, recordsHistory: false) else { return err("could not duplicate session") }
             reconcile(focusActive: gtk_window_is_active(WIN(windowPointer)) != 0)
             return ok(session.id)
         }
@@ -177,6 +177,7 @@ extension AppController: ControlActions {
     }
 
     func goSession(window: String?, direction: SessionNavigation) -> ControlResponse {
+        if let error = store.navigationError(direction) { return err(error) }
         navigate(direction, userInitiated: false)
         guard let id = store.selectedSessionID else { return err("no session to navigate") }
         return ok(id)
@@ -465,7 +466,7 @@ extension AppController: ControlActions {
                 store.replaceScratch(id, emitVisibility: !replacingVisible)
                 session.scratchCommand = command
             }
-            if want, follow, store.selectedSessionID != id { store.selectSession(id) }
+            if want, follow, store.selectedSessionID != id { store.selectSession(id, recordsHistory: false) }
             if want != session.scratchActive {
                 store.toggleScratch(id, emitVisibility: !replacingVisible)
             }
@@ -596,7 +597,7 @@ extension AppController: ControlActions {
                 surface = scratch
             }
             if store.session(withID: id)?.htmlHidesTerminal(pane) == true {
-                LinuxHtmlOverlayRegistry.shared.stepZoom(action)
+                if let error = LinuxHtmlOverlayRegistry.shared.stepZoom(action) { return err(error) }
                 return ok(id)
             }
             guard let surface else { return err("session not realized") }
@@ -676,7 +677,11 @@ extension AppController: ControlActions {
                 settings.followSystemAppearance = nil
             }
         }
-        try? linuxSettingsStore().save(settings)
+        do {
+            try linuxSettingsStore().save(settings)
+        } catch {
+            return err(LinuxSettingsStore.failure(error, saving: "the theme to settings.json"))
+        }
         reloadConfig()
         return ControlResponse(ok: true, result: ControlResult(
             theme: currentTheme,

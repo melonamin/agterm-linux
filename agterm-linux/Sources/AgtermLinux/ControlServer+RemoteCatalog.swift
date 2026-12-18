@@ -7,9 +7,9 @@ private final class LinuxCatalogResponse: @unchecked Sendable {
 
 extension ControlServer {
     /// Runs on a socket/file-page worker. The worker waits for the reply while GTK keeps draining its main loop.
-    func performCatalogRequest(_ request: ControlRequest) -> ControlResponse? {
+    func performCatalogRequest(_ request: ControlRequest, recordsHistory: Bool) -> ControlResponse? {
         if request.cmd == .windowRemoteOpen { return openRemoteCatalog(request) }
-        if request.cmd == .sessionRemoteNew { return createRemoteSession(request) }
+        if request.cmd == .sessionRemoteNew { return createRemoteSession(request, recordsHistory: recordsHistory) }
         let commands: Set<Command> = RemoteOperation.structuralCommands.union([
             .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach, .windowRemoteDismiss,
             .recentList, .recentClear, .recentOpen, .sessionUndo,
@@ -85,7 +85,7 @@ extension ControlServer {
                 completion((try? JSONDecoder().decode(ControlResponse.self, from: Data(result.stdout.utf8)))
                     ?? ControlResponse(ok: false, error: "the origin did not answer"))
             }
-        default: catalog.perform(request, completion: completion)
+        default: catalog.perform(request, recordsHistory: false, completion: completion)
         }
     }
 
@@ -130,7 +130,7 @@ extension ControlServer {
             .map(Optional.some).mapError { .init(message: $0.message) }
     }
 
-    private func createRemoteSession(_ request: ControlRequest) -> ControlResponse {
+    private func createRemoteSession(_ request: ControlRequest, recordsHistory: Bool) -> ControlResponse {
         let create: RemoteSessionCreate
         switch RemoteSessionCreate.parse(request) {
         case .failure(let failure): return ControlResponse(ok: false, error: failure.message)
@@ -178,7 +178,8 @@ extension ControlServer {
                     guard let controller = gWindows[window], controller.store.workspaces.contains(where: { $0.id == workspace }) else {
                         return ControlResponse(ok: false, error: "the destination workspace closed; the session remains on \(create.host)")
                     }
-                    return controller.attachRemoteSession(host: create.host, session: id, tree: tree, select: create.select, placementWorkspace: workspace)
+                    return controller.attachRemoteSession(host: create.host, session: id, tree: tree, select: create.select, placementWorkspace: workspace,
+                                                          recordsHistory: recordsHistory)
                 }
             }
             Thread.sleep(forTimeInterval: 0.2)

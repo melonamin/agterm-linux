@@ -23,7 +23,7 @@ extension ControlServer {
     ]
 
     /// Resolve on GTK, run SSH on the request worker, then apply only the acknowledged local effects.
-    func performAttachedRequest(_ request: ControlRequest) -> ControlResponse? {
+    func performAttachedRequest(_ request: ControlRequest, recordsHistory: Bool) -> ControlResponse? {
         if request.cmd == .sessionTerminate { return terminateAttachedRequest(request) }
         guard Self.attachedCommands.contains(request.cmd) else { return nil }
         let box = LinuxAttachedBox()
@@ -52,7 +52,7 @@ extension ControlServer {
         guard let plan = box.plan else { return nil }
         switch runAttached(plan.action, origin: plan.origin, attaching: plan.attaches) {
         case .refused(let reason), .unknown(let reason): return ControlResponse(ok: false, error: reason)
-        case .done(let reply): return finishAttached(plan, reply: reply)
+        case .done(let reply): return finishAttached(plan, reply: reply, recordsHistory: recordsHistory)
         }
     }
 
@@ -66,7 +66,7 @@ extension ControlServer {
         return action.outcome(of: result, host: origin.host)
     }
 
-    private func finishAttached(_ plan: LinuxAttachedPlan, reply: ControlResponse) -> ControlResponse {
+    private func finishAttached(_ plan: LinuxAttachedPlan, reply: ControlResponse, recordsHistory: Bool) -> ControlResponse {
         switch plan.action {
         case .duplicate, .convert:
             let convert: Bool
@@ -74,7 +74,7 @@ extension ControlServer {
             guard let created = convert ? reply.result?.parent : reply.result?.id else {
                 return ControlResponse(ok: false, error: "\(plan.origin.host) did it but did not name the session it created")
             }
-            return attachCreatedFromOrigin(created, beside: plan, convert: convert)
+            return attachCreatedFromOrigin(created, beside: plan, convert: convert, recordsHistory: recordsHistory)
         default:
             return companionOnMain {
                 guard let store = gLibrary.store(forSession: plan.row), let window = gLibrary.windowID(for: store),
@@ -92,7 +92,7 @@ extension ControlServer {
                         return controller.err("top-level on \(plan.origin.host), but not here: \(refusal.message)")
                     }
                 }
-                if case .scratch = plan.action, plan.index == -1 { store.selectSession(plan.row) }
+                if case .scratch = plan.action, plan.index == -1 { store.selectSession(plan.row, recordsHistory: recordsHistory) }
                 var result = reply.result ?? ControlResult()
                 result.id = plan.row.uuidString
                 if let receipt = result.restart, let pane = UUID(uuidString: receipt.paneID),
@@ -106,7 +106,7 @@ extension ControlServer {
         }
     }
 
-    private func attachCreatedFromOrigin(_ created: String, beside plan: LinuxAttachedPlan, convert: Bool) -> ControlResponse {
+    private func attachCreatedFromOrigin(_ created: String, beside plan: LinuxAttachedPlan, convert: Bool, recordsHistory: Bool) -> ControlResponse {
         let deadline = Date().addingTimeInterval(20)
         repeat {
             let listing = readRemoteTree(host: plan.origin.host)
@@ -117,11 +117,12 @@ extension ControlServer {
                           let workspace = store.workspace(forSession: source.id) else {
                         return ControlResponse(ok: false, error: "created \(created) on \(plan.origin.host), but its local row closed")
                     }
-                    let response = controller.attachRemoteSession(host: plan.origin.host, session: created, tree: tree,
-                                                                 placementWorkspace: workspace.id)
+                    let response = controller.attachRemoteSession(host: plan.origin.host, session: created, tree: tree, select: !convert,
+                                                                 placementWorkspace: workspace.id, recordsHistory: recordsHistory)
                     guard response.ok, let local = response.result?.id.flatMap(UUID.init(uuidString:)) else { return response }
                     if convert {
                         store.nest(plan.row, under: local)
+                        store.selectSession(plan.row, recordsHistory: recordsHistory)
                     } else if let index = workspace.sessions.firstIndex(where: { $0.id == source.id }) {
                         _ = store.moveSessions([local], toWorkspace: workspace.id, at: index + 1)
                     }

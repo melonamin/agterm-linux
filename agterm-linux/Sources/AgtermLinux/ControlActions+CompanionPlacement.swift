@@ -13,10 +13,14 @@ extension AppController {
     }
 
     func convertToCompanion(_ target: String?, window: String?) -> ControlResponse {
+        convertCompanion(target, recordsHistory: false)
+    }
+
+    func convertCompanion(_ target: String?, recordsHistory: Bool) -> ControlResponse {
         switch resolveSessionResponse(target) {
         case .failure(let response): return response
         case .success(let id):
-            switch store.convertToCompanion(id) {
+            switch store.convertToCompanion(id, recordsHistory: recordsHistory) {
             case .failure(let failure): return err(failure.message)
             case .success(let parent):
                 reconcile()

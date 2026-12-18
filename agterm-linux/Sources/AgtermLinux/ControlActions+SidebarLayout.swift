@@ -12,7 +12,7 @@ extension AppController {
         case .toggle: settings.effectiveSidebarDensity == .standard ? .compact : .standard
         }
         settings.sidebarDensity = next == .standard ? nil : next.rawValue
-        do { try settingsStore.save(settings) } catch { return err("could not save sidebar density") }
+        do { try settingsStore.save(settings) } catch { return err(LinuxSettingsStore.failure(error, saving: "sidebar density")) }
         for controller in gWindows.values {
             controller.applySidebarFontSize()
             controller.syncSidebar(force: true)
@@ -35,7 +35,7 @@ extension AppController {
             do {
                 try settingsStore.save(settings)
             } catch {
-                return err("could not save flagged view layout")
+                return err(LinuxSettingsStore.failure(error, saving: "flagged view layout"))
             }
             library.setFlaggedLayout(layout)
             for controller in gWindows.values {
@@ -51,7 +51,7 @@ extension AppController {
         let persistence = linuxSettingsStore()
         var settings = persistence.load()
         settings.sidebarWorkspaceWeight = weight == .medium ? nil : weight.rawValue
-        do { try persistence.save(settings) } catch { return err("could not save workspace name weight") }
+        do { try persistence.save(settings) } catch { return err(LinuxSettingsStore.failure(error, saving: "workspace name weight")) }
         for controller in gWindows.values {
             controller.applySidebarFontSize()
             controller.syncSidebar(force: true)

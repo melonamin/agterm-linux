@@ -44,6 +44,7 @@ extension AppController {
         "cancel".withCString { adw_alert_dialog_set_close_response(cast(dialog), $0) }
         let dontAsk = OpaquePointer(gtk_check_button_new_with_label("Don't ask again"))
         gtk_widget_set_halign(W(dontAsk), GTK_ALIGN_CENTER)
+        gtk_widget_set_sensitive(W(dontAsk), linuxSettingsStore().loadChecked().restoreModeKnown ? 1 : 0)
         adw_alert_dialog_set_extra_child(cast(dialog), W(dontAsk))
         quitDontAskCheck = dontAsk
         connect(dialog, "response", unsafeBitCast(onQuitResponse as @convention(c) (OpaquePointer?, UnsafePointer<CChar>?, gpointer?) -> Void, to: GCallback.self))
@@ -58,7 +59,7 @@ extension AppController {
         if let check = quitDontAskCheck, gtk_check_button_get_active(cast(check)) != 0 {
             var settings = linuxSettingsStore().load()
             settings.confirmQuit = false
-            try? linuxSettingsStore().save(settings)
+            savePreferences(settings)
         }
         confirmedClose = true
         library.isTerminating = true

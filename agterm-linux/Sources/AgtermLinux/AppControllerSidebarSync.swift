@@ -424,6 +424,8 @@ extension AppController {
                                    outcome: SidebarSyncOutcome, heldSearchEntry: Bool) {
         store.noteSidebarExpansion(expanded)
         updateWorkspaceFilterButton()
+        updateDashboardButton()
+        updateHistoryButtons(settings)
         updateDashboardStatusIndicators(settings: settings)
         updateSessionPickerStatusIcons(settings: settings)
         refreshPaletteContents()

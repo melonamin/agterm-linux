@@ -64,10 +64,9 @@ extension AppController {
                   !LinuxAttachedRestore.pageRefusals.contains(row.id),
                   LinuxAttachedRestore.pageClaims.insert(row.id).inserted,
                   let host = row.remoteHost, let origin = row.remotePresentation?.binding.remoteSessionID,
-                  let argv = try? RemoteSession.controlCommand(host: host,
-                    arguments: ["session", "overlay", "page-attach", "--target", origin]) else { continue }
+                  let attach = try? LinuxPageAttach(host: host, target: origin) else { continue }
             let id = row.id
-            LinuxRemoteCatalog.run(argv) { [weak self, weak row] result in
+            attach.restore { [weak self, weak row] result in
                 guard let self, let row, self.store.session(withID: id) === row else {
                     LinuxAttachedRestore.pageClaims.remove(id)
                     return

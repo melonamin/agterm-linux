@@ -15,18 +15,8 @@ func linuxRemotes(configDirectory: URL) -> [RemoteEntry] {
 @MainActor
 extension AppController {
     func showRemoteAttach(scope: RemoteAttachScope = .all) {
-        guard !pickController.modalPending, terminalZoom.target == nil, !dashboard.isOpen else { return }
-        let entries = linuxRemotes(configDirectory: configDirectory())
-        guard let first = entries.first else { return }
-        if entries.count == 1 { return listRemoteSessions(first.destination, scope: scope) }
-        let pick = PendingPick(id: UUID().uuidString, items: entries.map {
-            ControlPickItem(id: $0.destination, label: $0.label, subtitle: $0.label == $0.destination ? nil : $0.destination)
-        }, prompt: "Attach from which machine?")
-        if openPick(pick, window: nil, follow: true).ok {
-            controlPickCompletion = { [weak self] result in
-                guard result.result == .picked, let host = result.id else { return }
-                self?.listRemoteSessions(host, scope: scope)
-            }
+        chooseRemoteHost(prompt: "Attach from which machine?") { [weak self] host in
+            self?.listRemoteSessions(host, scope: scope)
         }
     }
 
@@ -79,7 +69,7 @@ extension AppController {
     func remoteAttachRequest(_ request: ControlRequest, completion: @escaping @MainActor (ControlResponse) -> Void) {
         let server = gControlServer
         DispatchQueue.global().async { [weak self] in
-            let response = server.performRequest(request)
+            let response = server.performRequest(request, recordsHistory: true)
             runOnMain {
                 MainActor.assumeIsolated {
                     guard let self, gWindows[self.windowID] === self else { return }

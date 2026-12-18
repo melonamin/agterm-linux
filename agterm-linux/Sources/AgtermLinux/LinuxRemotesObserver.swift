@@ -12,6 +12,12 @@ final class LinuxRemotesObserver {
     private let debounce = Debouncer()
     private(set) var localHosts: Set<String>?
     private var destinations: [String]?
+    private var pendingPickers: [UUID: @MainActor () -> Void] = [:]
+
+    /// A shortcut can be the first read of remotes.conf. Keep only the latest request per window.
+    func whenResolved(window: UUID, _ action: @escaping @MainActor () -> Void) {
+        if localHosts != nil { action() } else { pendingPickers[window] = action }
+    }
 
     func resolve(_ entries: [RemoteEntry]) {
         let hosts = entries.map(\.destination)
@@ -25,6 +31,9 @@ final class LinuxRemotesObserver {
                     guard let self, self.destinations == hosts else { return }
                     self.localHosts = local
                     for controller in gWindows.values { controller.refreshPaletteContents() }
+                    let pending = self.pendingPickers
+                    self.pendingPickers.removeAll()
+                    for picker in pending.values { picker() }
                 }
             }
         }

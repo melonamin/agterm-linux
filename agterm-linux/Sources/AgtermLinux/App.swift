@@ -211,6 +211,10 @@ private let onOpen: @MainActor @convention(c) (OpaquePointer?, UnsafeMutablePoin
     }
     let settingsStore = linuxSettingsStore()
     let (currentSettings, restoreModeKnown) = settingsStore.loadChecked()
+    if !restoreModeKnown {
+        let message = "agterm: cannot determine restore mode. Repair settings.json or choose a restore mode before saving preferences.\n"
+        FileHandle.standardError.write(Data(message.utf8))
+    }
     let welcomeDue = FirstRunWelcome.isDue(
         welcomeShown: currentSettings.welcomeShown,
         hasPriorState: FirstRunWelcome.hasPriorState(in: stateDirectory))
@@ -301,10 +305,13 @@ private let onOpen: @MainActor @convention(c) (OpaquePointer?, UnsafeMutablePoin
     let toOpen = ids.isEmpty ? [gLibrary.windows.first?.id].compactMap { $0 } : ids
     for id in toOpen { openWindow(id) }
     LinuxLaunchTrace.mark("restored windows presented")
+    if !restoreModeKnown {
+        gWindows.values.first?.showToast("Cannot read restore mode. Open Preferences to recover settings.json.")
+    }
     if let controller = gWindows.values.first {
         _ = controller.reloadConfigForAppearanceChange(appearanceSide)
     }
-    if welcomeDue,
+    if restoreModeKnown, welcomeDue,
        ProcessInfo.processInfo.environment["AGTERM_ATSPI_SCENARIO"] == nil,
        ProcessInfo.processInfo.environment["AGTERM_ATSPI_OPEN_PREFERENCES"] == nil,
        let id = toOpen.first, let controller = gWindows[id] {
@@ -335,8 +342,8 @@ func linuxStateDirectory() -> URL {
     return PersistenceStore.defaultDirectory
 }
 
-func linuxSettingsStore() -> SettingsStore {
-    SettingsStore(directory: linuxStateDirectory())
+func linuxSettingsStore() -> LinuxSettingsStore {
+    LinuxSettingsStore(directory: linuxStateDirectory())
 }
 
 /// On clean quit: capture each pane's foreground command (when restore is enabled), then flush every

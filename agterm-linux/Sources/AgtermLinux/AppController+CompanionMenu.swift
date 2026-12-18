@@ -12,7 +12,7 @@ extension AppController {
                 dismissContextMenu()
                 let request = ControlRequest(cmd: .sessionCompanionConvert, target: id.uuidString)
                 if sendRemoteGUI(request) { return }
-                let response = convertToCompanion(id.uuidString, window: nil)
+                let response = convertCompanion(id.uuidString, recordsHistory: true)
                 if !response.ok { NotificationManager.send(title: "Convert to Companion", body: response.error ?? "could not convert session") }
             }
         } else {

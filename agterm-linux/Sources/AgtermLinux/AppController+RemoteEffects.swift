@@ -24,6 +24,7 @@ extension AppController {
                 if connection != .connected { remoteOpeners.renew(id) }
                 let previous = store.session(withID: id)?.remotePresentation?.connection
                 store.setRemoteConnection(connection, forSession: id)
+                if connection != .connected { store.session(withID: id)?.syncLeadDeviceLabels() }
                 if Self.remoteConnectionNeedsReconcile(from: previous, to: connection) {
                     reconcile(focusActive: false)
                 } else {
@@ -103,6 +104,10 @@ extension AppController {
             jobProgress: { [weak self] report in
                 guard GhosttyApp.shared.progressStyle else { return }
                 self?.store.applyRemoteJobProgress(report, forSession: id)
+            },
+            leadDevices: { [weak self] devices in
+                self?.store.applyRemoteLeadDevices(devices, forSession: id)
+                self?.store.session(withID: id)?.syncLeadDeviceLabels()
             },
             leads: { [weak self] in
                 guard let self, let session = store.session(withID: id) else { return [] }

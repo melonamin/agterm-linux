@@ -83,7 +83,8 @@ extension AppController {
 
     private func presentAskRemotely(_ ask: PendingAsk, in session: Session,
                                     placement: ControlAskPlacement) -> ControlResponse? {
-        guard store.presentationHub?.hasPresenter(session: session.id) == true else { return nil }
+        // A phone can lead a pane as a mirror without ever requesting the presenter role.
+        guard let hub = store.presentationHub, hub.subscriberCount(session: session.id) > 0 else { return nil }
         switch resolveControlPanePlacement(placement.pane, paneID: placement.paneID, in: session,
                                            requireVisible: false, invalidPaneError: "ask pane must be left or right") {
         case .resolved(let identity, let pane):

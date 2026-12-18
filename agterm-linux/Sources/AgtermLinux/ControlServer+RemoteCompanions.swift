@@ -17,7 +17,7 @@ final class LinuxRemoteCompanionBox: @unchecked Sendable {
 
 extension ControlServer {
     /// Creation runs once. Polling readiness may retry; a failed attach always names the created origin row.
-    func createRemoteCompanion(_ plan: LinuxRemoteCompanionPlan) -> ControlResponse {
+    func createRemoteCompanion(_ plan: LinuxRemoteCompanionPlan, recordsHistory: Bool) -> ControlResponse {
         let current = readRemoteTree(host: plan.host)
         guard current.ok, let tree = current.result?.remote else { return current }
         guard tree.sessions.contains(where: { $0.id == plan.parentOrigin }) else {
@@ -79,7 +79,7 @@ extension ControlServer {
                         return ControlResponse(ok: false, error: "its parent row here was closed or changed")
                     }
                     return controller.attachRemoteSession(host: plan.host, session: created, tree: tree,
-                                                          parent: plan.parent, select: plan.select, tint: plan.request.tint)
+                                                          parent: plan.parent, select: plan.select, tint: plan.request.tint, recordsHistory: recordsHistory)
                 }
                 if response.ok { leaveToUser() }
                 return response.ok ? response : failed(response.error ?? "attach failed")
@@ -91,10 +91,10 @@ extension ControlServer {
     }
 
     func attachRemotePage(_ origin: String, host: String, parent: UUID, select: Bool) -> ControlResponse {
-        guard let argv = try? RemoteSession.controlCommand(host: host, arguments: ["session", "overlay", "page-attach", "--target", origin]) else {
+        guard let attach = try? LinuxPageAttach(host: host, target: origin) else {
             return ControlResponse(ok: false, error: "invalid host")
         }
-        let result = LinuxRemoteCommand.run(argv, deadline: 30)
+        let result = attach.run()
         guard !result.refusedArguments else { return companionUnsupported(host) }
         guard let reply = try? JSONDecoder().decode(ControlResponse.self, from: Data(result.stdout.utf8)) else {
             return ControlResponse(ok: false, error: "\(host) gave no answer")

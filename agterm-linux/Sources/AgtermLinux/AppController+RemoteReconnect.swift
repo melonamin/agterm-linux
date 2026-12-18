@@ -15,6 +15,7 @@ extension AppController {
         let claim = ZmxLeadBook.shared.takeClaim(pane: pane)
         ZmxLeadBook.shared.forget(pane: pane)
         if claim { ZmxLeadBook.shared.claimOnReport(pane: pane) }
+        store.clearProgress(token: surface.progressToken, reason: .linkLost)
         store.remotePaneHeld(pane, forSession: session.id)
         remoteHeldExits.paneHeld(surface, forSession: session.id)
         RemoteReconnectBook.shared.wait(pane: pane, session: session.id, host: host, cover: cover, reclaim: reclaim, now: Date())

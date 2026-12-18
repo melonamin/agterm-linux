@@ -113,6 +113,7 @@ extension AppController {
         if session.remoteHost != nil { RemoteRespawnBook.shared.attachStarted(pane: identity, session: session.id) }
         if cover { ZmxLeadBook.shared.begin(lead, pane: identity, reattaching: true) }
         replacement.syncLeadCover()
+        store.clearProgress(token: old.progressToken, reason: .replaced)
         _ = old.claimProcessExit()
         if searchSurface === old { abandonSearch(ownedBy: session.id) }
         if role == .right {
@@ -138,12 +139,27 @@ extension AppController {
 }
 
 @MainActor
+extension Session {
+    func syncLeadDeviceLabels() {
+        (surface as? GhosttySurface)?.syncLeadDeviceLabel()
+        (splitSurface as? GhosttySurface)?.syncLeadDeviceLabel()
+    }
+}
+
+@MainActor
 extension GhosttySurface {
+    func syncLeadDeviceLabel() {
+        guard let leadCover, let button = gtk_widget_get_first_child(W(leadCover)) else { return }
+        let device = controller?.store.session(withID: sessionID)?.leadDevice(ofPane: UUID(uuidString: paneToken))
+        let text = device.map { "In use from \($0.displayName)" } ?? "Pane in use elsewhere"
+        gtk_button_set_label(BUTTON(OpaquePointer(button)), text + " · Take lead")
+    }
+
     func syncLeadCover() {
         let covered = ZmxLeadBook.shared.covered(pane: UUID(uuidString: paneToken))
         if covered, leadCover == nil {
             let cover = OpaquePointer(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0))
-            let button = OpaquePointer(gtk_button_new_with_label("Pane in use elsewhere · Take lead"))
+            let button = OpaquePointer(gtk_button_new())
             gtk_widget_add_css_class(W(cover), "view")
             gtk_widget_set_hexpand(W(cover), 1)
             gtk_widget_set_vexpand(W(cover), 1)
@@ -170,6 +186,7 @@ extension GhosttySurface {
             leadCover = cover
         }
         if let leadCover {
+            if covered { syncLeadDeviceLabel() }
             let focused = gtk_widget_has_focus(W(glArea)) != 0
             gtk_widget_set_visible(W(leadCover), covered ? 1 : 0)
             if covered, focused, let button = gtk_widget_get_first_child(W(leadCover)) {

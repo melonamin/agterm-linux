@@ -87,7 +87,7 @@ final class GhosttyApp: @unchecked Sendable {
         if let app, let cfg {
             ghostty_app_set_color_scheme(
                 app, appearanceSide.isDark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
-            ghostty_app_update_config(app, cfg)
+            updateConfig(cfg)
         }
         appliedAppearanceSide = appearanceSide
         ghostty_config_free(cfg)
@@ -97,6 +97,9 @@ final class GhosttyApp: @unchecked Sendable {
 
     func updateConfig(_ config: ghostty_config_t) {
         guard let app else { return }
+        var enabled = true
+        let key = "progress-style"
+        progressStyle = key.withCString { ghostty_config_get(config, &enabled, $0, UInt(key.utf8.count)) } ? enabled : true
         ghostty_app_update_config(app, config)
     }
 
@@ -148,9 +151,6 @@ final class GhosttyApp: @unchecked Sendable {
     /// Keep the user's title at the host boundary and let the terminal report every role change.
     private func clearStaticTitle(_ candidate: ghostty_config_t?) {
         guard let config = candidate else { return }
-        var enabled = true
-        let progressKey = "progress-style"
-        progressStyle = progressKey.withCString { ghostty_config_get(config, &enabled, $0, UInt(progressKey.utf8.count)) } ? enabled : true
         let key = "title"
         var value: UnsafePointer<CChar>?
         let found = key.withCString { ghostty_config_get(config, &value, $0, UInt(key.utf8.count)) }
@@ -246,7 +246,7 @@ final class GhosttyApp: @unchecked Sendable {
                     // the held hook reaches the store, which may close and free this surface: never inside the callback
                     guard let retained else { return false }
                     runOnMain { MainActor.assumeIsolated {
-                        retained.surface.onExitHeld?()
+                        retained.surface.didHoldChildExit()
                         retained.release()
                     } }
                     return false

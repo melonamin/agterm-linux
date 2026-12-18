@@ -112,7 +112,7 @@ extension AppController {
     func applyTheme(_ name: String?) {
         Self.themePreviewSettings = nil
         let settings = Self.themeSettings(name, base: linuxSettingsStore().load())
-        try? linuxSettingsStore().save(settings)
+        guard savePreferences(settings) else { return reloadConfig() }
         applySettings(settings)
     }
 

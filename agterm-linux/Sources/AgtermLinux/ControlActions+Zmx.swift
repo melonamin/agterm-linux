@@ -43,7 +43,7 @@ extension AppController {
         settings.restoreMode = mode
         settings.restoreRunningCommand = nil
         do {
-            try store.save(settings)
+            try store.save(settings, choosingRestoreMode: true)
         } catch {
             return ControlResponse(ok: false, error: "could not save the restore mode; settings keep "
                 + store.load().effectiveRestoreMode.rawValue)
@@ -196,7 +196,7 @@ extension AppController {
     func attachRemoteSession(host: String, session remoteID: String,
                              tree: ControlRemoteTree, parent: UUID? = nil, select: Bool = true, tint: SidebarTint? = nil,
                              placementWorkspace: UUID? = nil, workspaceTarget: ControlAttachWorkspace? = nil,
-                             claimLead: Bool = true) -> ControlResponse {
+                             claimLead: Bool = true, recordsHistory: Bool = false) -> ControlResponse {
         guard let remote = tree.sessions.first(where: { $0.id == remoteID }) else {
             return ControlResponse(ok: false, error: "no attachable session \(remoteID) on \(host)")
         }
@@ -238,7 +238,7 @@ extension AppController {
         guard let created = store.addSession(
             toWorkspace: workspace, cwd: Self.homeCwd, command: primary,
             name: remote.name, wait: true, select: select, remoteHost: host, remoteSessionID: remote.id,
-            tint: tint, parentID: parent
+            tint: tint, parentID: parent, recordsHistory: recordsHistory
         ) else {
             return ControlResponse(ok: false, error: "could not create the session")
         }

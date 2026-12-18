@@ -1,19 +1,49 @@
 import Foundation
+import Observation
 import agtermCore
 
 extension ControlServer: CatalogStreamHost {
     @MainActor var catalogHelloDeadline: TimeInterval { 5 }
-    @MainActor var catalogHubs: [CatalogHub] { originCatalogs.values.map(\.hub) }
+    @MainActor var catalogHubs: [CatalogHub] { originCatalogs.values.flatMap(\.hubs) }
     @MainActor var originVersions: CatalogVersions {
         CatalogVersions(server: LinuxAppMetadata.version, protocolVersion: PresentationCodec.version, catalog: CatalogCodec.version,
-                        live: gRestoreLaunchDecision.active == .live && gZmxClient != nil)
+                        live: gRestoreLaunchDecision.active == .live && gZmxClient != nil, statusSince: true, windows: true)
+    }
+
+    @MainActor
+    func catalogViewersChanged() {
+        for catalog in originCatalogs.values { catalog.activityPublisher.publish() }
+    }
+
+    @MainActor
+    func catalogWindows(for hello: CatalogHello) -> CatalogWindowsSubscription {
+        guard originVersions.live == true else {
+            return .refuse(reason: OriginCatalogRefusal.notLive.message(host: ProcessInfo.processInfo.hostName), final: true)
+        }
+        if originWindows == nil { trackOriginWindows() }
+        return .serve(originVersions, originWindows ?? [])
+    }
+
+    @MainActor
+    private func trackOriginWindows() {
+        let entries = withObservationTracking { gLibrary.originWindowEntries() } onChange: { [weak self] in
+            MainActorHop.enqueue { self?.trackOriginWindows() }
+        }
+        guard entries != originWindows else { return }
+        let initial = originWindows == nil
+        originWindows = entries
+        if !initial {
+            for stream in catalogStreams { stream.windowsChanged(entries) }
+        }
     }
 
     @MainActor
     func catalogSubscription(for hello: CatalogHello) -> CatalogSubscription {
         switch gLibrary.originCatalogStore(window: hello.window, liveActive: originVersions.live == true) {
         case .failure(let refusal): return .refuse(reason: refusal.message(host: ProcessInfo.processInfo.hostName), final: refusal.final)
-        case .success(let origin): return .serve(originCatalog(origin.id, store: origin.store).hub, originVersions)
+        case .success(let origin):
+            let catalog = originCatalog(origin.id, store: origin.store)
+            return .serve(hello.activity == true ? catalog.activityHub : catalog.hub, originVersions)
         }
     }
 
@@ -25,8 +55,8 @@ extension ControlServer: CatalogStreamHost {
                 return count > 0 ? count : nil
             }
             shape.question = { [weak self] in self?.heldBook.catalogQuestion(forSession: $0) }
-            shape.configuredStatus = { state in
-                let settings = linuxSettingsStore().load()
+            shape.configuredStatus = { [weak self] state in
+                guard let settings = self?.catalogStatusSettings else { return (nil, nil) }
                 return (settings.effectiveStatusShape(for: state), settings.statusColorHex(for: state))
             }
             let options = OriginCatalog.Options(epoch: originEpoch, staleTimeout: 30, shape: shape, versions: originVersions,
@@ -46,7 +76,9 @@ extension ControlServer: CatalogStreamHost {
     func originWindowClosed(_ id: UUID) {
         guard let catalog = originCatalogs[id] else { return }
         catalog.bind(nil)
-        for stream in catalogStreams where stream.serves(catalog.hub) { stream.refuse(reason: "the origin window is closed", final: false) }
+        for stream in catalogStreams where catalog.hubs.contains(where: stream.serves) {
+            stream.refuse(reason: "the origin window is closed", final: false)
+        }
     }
 
     @MainActor
@@ -93,7 +125,7 @@ extension ControlServer: CatalogStreamHost {
             nativeCatalogHeartbeat = nil
             guard !catalogStreams.isEmpty else { return }
             refreshOriginEvidence { _ in }
-            for hub in catalogHubs { hub.heartbeat() }
+            beatCatalogStreams()
             scheduleLinuxCatalogHeartbeat()
         }
     }
@@ -101,8 +133,9 @@ extension ControlServer: CatalogStreamHost {
     func handleCatalogSubscribe(_ descriptor: Int32) -> Bool {
         let box = LinuxOriginResponse(), ready = DispatchSemaphore(value: 0)
         runOnMain { MainActor.assumeIsolated {
+            // Let the hello carry a final refusal, so the phone does not retry a disabled Live mode.
             guard self.originVersions.live == true else {
-                box.value = ControlResponse(ok: false, error: "Live sessions are required to serve a remote window")
+                box.value = ControlResponse(ok: true)
                 ready.signal(); return
             }
             self.refreshOriginEvidence { success in
@@ -185,7 +218,7 @@ extension ControlServer: CatalogStreamHost {
         switch request.cmd {
         case .sessionRestart: controller.restartPane(request, completion: finish)
         case .sessionUndo:
-            let restored = store.preservingSelection { request.target.flatMap(UUID.init(uuidString:)).map { store.undoPendingClose($0) } == true }
+            let restored = store.preservingSelection { request.target.flatMap(UUID.init(uuidString:)).map { store.undoPendingClose($0, recordsHistory: false) } == true }
             controller.reconcile(focusActive: false)
             finish(ControlResponse(ok: restored, error: restored ? nil : AppStore.closeNoLongerUndoable))
         case .recentClear:

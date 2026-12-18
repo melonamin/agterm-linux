@@ -40,6 +40,9 @@ final class LinuxPresentationStream: PresentationSink {
         }
         if let subscriber {
             server.presentationHub.receive(frame, from: subscriber)
+            if case .leadReport = frame.body {
+                gLibrary?.store(forSession: session)?.session(withID: session)?.syncLeadDeviceLabels()
+            }
             return
         }
         guard case .hello(let hello) = frame.body,
@@ -54,7 +57,10 @@ final class LinuxPresentationStream: PresentationSink {
     }
 
     func closed() {
-        if let subscriber { server?.presentationHub.unsubscribe(subscriber) }
+        if let subscriber {
+            server?.presentationHub.unsubscribe(subscriber)
+            gLibrary?.store(forSession: session)?.session(withID: session)?.syncLeadDeviceLabels()
+        }
         subscriber = nil
         server?.presentationStreams.removeAll { $0 === self }
     }
@@ -213,6 +219,9 @@ extension ControlServer {
         if case .rename(let rename) = body {
             let result = gLibrary?.store(forSession: id)?.applyPresenterRename(rename, forSession: id)
                 ?? PresentationRenameResult(id: rename.id, error: RenameError.closing)
+            if result.error == nil, let window = gLibrary?.windowID(forSession: id) {
+                gWindows[window]?.rebuildAfterRename()
+            }
             presentationHub.send(.renameResult(result), toOwner: sender)
             return
         }

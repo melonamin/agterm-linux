@@ -21,7 +21,7 @@ extension AppController {
         var settings = settingsStore.load()
         if let mode {
             settings.linkOpenMode = mode == .browser ? nil : mode.rawValue
-            do { try settingsStore.save(settings) } catch { return err("could not save link-open mode") }
+            do { try settingsStore.save(settings) } catch { return err(LinuxSettingsStore.failure(error, saving: "link-open mode")) }
         }
         return ControlResponse(ok: true, result: ControlResult(text: settings.effectiveLinkOpenMode.rawValue))
     }

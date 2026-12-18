@@ -3,6 +3,24 @@ import Foundation
 import Observation
 import agtermCore
 
+extension GhosttySurface {
+    func didHoldChildExit() {
+        childExitHeld = true
+        // A replacement can inherit the same pane token before the queued exit runs.
+        if let store = controller?.store, let row = store.session(withID: sessionID), row.progressSlot(of: self) != nil {
+            store.clearProgress(token: progressToken, reason: .exited)
+            // A short-lived command may start and exit between daemon inventory reads.
+            if let controller, let catalog = gControlServer.originCatalogs[controller.windowID] {
+                catalog.markDirty()
+                if let pane = UUID(uuidString: paneToken), catalog.projection.evidence.runs(pane) {
+                    gControlServer.refreshOriginEvidence { _ in }
+                }
+            }
+        }
+        onExitHeld?()
+    }
+}
+
 extension AppController {
     func setSessionProgress(_ target: String?, window: String?, write: ControlProgressWrite) -> ControlResponse {
         guard GhosttyApp.shared.progressStyle else { return err("progress bars are off (progress-style = false)") }
@@ -42,6 +60,7 @@ extension AppController {
                 guard let self, gWindows[self.windowID] === self else { return }
                 self.observeSessionProgress()
                 self.syncSidebar()
+                self.updateTitle()
             }
         }
     }

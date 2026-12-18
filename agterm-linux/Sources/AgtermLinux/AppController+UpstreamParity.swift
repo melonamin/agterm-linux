@@ -86,7 +86,7 @@ extension AppController {
     @discardableResult
     func navigateWorkspace(_ direction: WorkspaceNavigation, userInitiated: Bool = true) -> WorkspaceStep? {
         if userInitiated { noteUserActivity() }
-        guard let step = store.navigateWorkspace(direction) else { return nil }
+        guard let step = store.navigateWorkspace(direction, recordsHistory: userInitiated) else { return nil }
         reconcile()
         syncSidebarSelection()
         return step

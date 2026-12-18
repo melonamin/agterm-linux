@@ -33,7 +33,7 @@ extension LinuxControlDispatcher {
             return actions.duplicateLinuxCompanion(request.target, window: request.args?.window,
                                                       select: request.args?.noSelect != true)
         case .sessionCompanionPageAttach:
-            return actions.attachCompanionPage(request.target, window: request.args?.window)
+            return actions.attachCompanionPage(request.target, window: request.args?.window, acceptsFiles: request.args?.acceptFiles == true)
         case .sessionCollapse:
             return actions.setSessionExpansion(request.target, window: request.args?.window, expanded: false)
         case .sessionExpand:

@@ -24,6 +24,7 @@ final class GhosttySurface: PaneRoleMutableSurface {
     var surface: ghostty_surface_t?
     var retainedGLOwner: OpaquePointer?
     var isRealized: Bool { surface != nil }
+    var childExitHeld = false
     /// The key controller + a GtkIMContext for composed input (dead-keys / compose / CJK): key events are
     /// filtered through the IM, which commits the composed text via the `commit` signal.
     private var keyController: OpaquePointer?
@@ -489,7 +490,7 @@ final class GhosttySurface: PaneRoleMutableSurface {
     private(set) lazy var progressToken = paneToken.isEmpty ? "overlay-\(UUID().uuidString)" : paneToken
 
     func applyProgress(_ report: ProgressReport) {
-        guard GhosttyApp.shared.progressStyle, let controller, let session = controller.store.session(withID: sessionID),
+        guard !childExitHeld, GhosttyApp.shared.progressStyle, let controller, let session = controller.store.session(withID: sessionID),
               session.progressSlot(of: self) != nil else { return }
         controller.store.reportProgress(report, token: progressToken, session: session)
     }

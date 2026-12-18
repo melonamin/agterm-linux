@@ -22,6 +22,8 @@ final class ControlServer: @unchecked Sendable {
     private let logger = LinuxStructuredLogger(category: "ControlServer")
     @MainActor var openWorkTracking = 0
     @MainActor var originCatalogs: [UUID: OriginCatalog] = [:]
+    @MainActor var originWindows: [CatalogWindowEntry]?
+    @MainActor lazy var catalogStatusSettings = linuxSettingsStore().load()
     @MainActor var originEvidence = CatalogPaneEvidence()
     @MainActor var catalogStreams: [CatalogStream] = []
     @MainActor var catalogHeartbeat: Task<Void, Never>?
@@ -32,7 +34,7 @@ final class ControlServer: @unchecked Sendable {
     @MainActor lazy var presentationHub = PresentationHub(staleTimeout: 30)
     @MainActor lazy var mailRelay = PresentationMailRelay { [unowned self] in
         for id in presentationHub.subscribedSessions { gLibrary.store(forSession: id)?.publishPresentationMail(forSession: id) }
-        for catalog in originCatalogs.values { catalog.publisher.markDirty() }
+        for catalog in originCatalogs.values { catalog.markDirty() }
     }
     @MainActor var presentationStreams: [LinuxPresentationStream] = []
     @MainActor var presentationHeartbeatCancel: (@MainActor () -> Void)?
@@ -208,25 +210,25 @@ final class ControlServer: @unchecked Sendable {
         return false
     }
 
-    /// Shared one-request entry point for socket and file-page workers.
-    func performRequest(_ request: ControlRequest) -> ControlResponse {
+    /// Only requests originating from a GUI action may add a visit to session history.
+    func performRequest(_ request: ControlRequest, recordsHistory: Bool = false) -> ControlResponse {
         if request.cmd == .remoteList { return remoteList(request) }
         if request.cmd == .sessionPaste { return performPasteRequest(request) }
         if let response = performOriginRequest(request) { return response }
         if let response = performRemoteTextRequest(request) { return response }
-        if let response = performAttachedRecent(request) { return response }
-        if let response = performCatalogRequest(request) { return response }
+        if let response = performAttachedRecent(request, recordsHistory: recordsHistory) { return response }
+        if let response = performCatalogRequest(request, recordsHistory: recordsHistory) { return response }
         if request.cmd == .sessionRename, let response = renameOnOrigin(request) { return response }
-        if let response = performAttachedRequest(request) { return response }
+        if let response = performAttachedRequest(request, recordsHistory: recordsHistory) { return response }
         if [.sessionCompanionNew, .sessionCompanionPage, .sessionCompanionDuplicate].contains(request.cmd) {
-            return performCompanionRequest(request)
+            return performCompanionRequest(request, recordsHistory: recordsHistory)
         }
         if request.cmd == .sessionRestart { return restartOnMain(request) }
         if request.cmd == .browserClear { return clearBrowserOnMain(request) }
-        return Self.isRemoteZmxRequest(request) ? dispatchRemoteZmx(request) : dispatchOnMain(request)
+        return Self.isRemoteZmxRequest(request) ? dispatchRemoteZmx(request, recordsHistory: recordsHistory) : dispatchOnMain(request)
     }
 
-    private func performCompanionRequest(_ request: ControlRequest) -> ControlResponse {
+    private func performCompanionRequest(_ request: ControlRequest, recordsHistory: Bool) -> ControlResponse {
         let box = LinuxRemoteCompanionBox(), ready = DispatchSemaphore(value: 0)
         runOnMain {
             MainActor.assumeIsolated {
@@ -256,7 +258,7 @@ final class ControlServer: @unchecked Sendable {
             }
         }
         ready.wait()
-        return box.plan.map(createRemoteCompanion) ?? box.response
+        return box.plan.map { createRemoteCompanion($0, recordsHistory: recordsHistory) } ?? box.response
     }
 
     private func restartOnMain(_ request: ControlRequest) -> ControlResponse {
@@ -307,12 +309,12 @@ final class ControlServer: @unchecked Sendable {
     }
 
     /// SSH waits on a per-connection worker, never GTK's main thread and never the listener thread.
-    private func dispatchRemoteZmx(_ request: ControlRequest) -> ControlResponse {
+    private func dispatchRemoteZmx(_ request: ControlRequest, recordsHistory: Bool) -> ControlResponse {
         Self.dispatchRemoteZmx(request, readTree: readRemoteTree(host:)) { host, session, tree, window in
             let workspace = try? ControlDispatcher.attachWorkspace(request.args).get()
             return request.cmd == .zmxAttachGroup
-                ? self.attachRemoteGroup(host: host, session: session, tree: tree, window: window, workspace: workspace)
-                : self.attachRemoteOnMain(host: host, session: session, tree: tree, window: window, workspace: workspace)
+                ? self.attachRemoteGroup(host: host, session: session, tree: tree, window: window, workspace: workspace, recordsHistory: recordsHistory)
+                : self.attachRemoteOnMain(host: host, session: session, tree: tree, window: window, workspace: workspace, recordsHistory: recordsHistory)
         }
     }
 
@@ -365,10 +367,11 @@ final class ControlServer: @unchecked Sendable {
     }
 
     func attachRemoteOnMain(
-        host: String, session: String, tree: ControlRemoteTree, window: String?, workspace: ControlAttachWorkspace? = nil
+        host: String, session: String, tree: ControlRemoteTree, window: String?, workspace: ControlAttachWorkspace? = nil,
+        select: Bool = true, recordsHistory: Bool = false
     ) -> ControlResponse {
         if let remote = tree.sessions.first(where: { $0.id == session && $0.content == "page" }) {
-            return attachRemotePageRow(remote, tree: tree, host: host, window: window, workspace: workspace)
+            return attachRemotePageRow(remote, tree: tree, host: host, window: window, workspace: workspace, select: select)
         }
         let sem = DispatchSemaphore(value: 0)
         let box = ResponseBox()
@@ -392,7 +395,8 @@ final class ControlServer: @unchecked Sendable {
                 } else {
                     controller = gController
                 }
-                box.value = controller?.attachRemoteSession(host: host, session: session, tree: tree, workspaceTarget: workspace)
+                box.value = controller?.attachRemoteSession(host: host, session: session, tree: tree, select: select,
+                                                          workspaceTarget: workspace, recordsHistory: recordsHistory)
                     ?? ControlResponse(ok: false, error: "window not open")
                 sem.signal()
             }

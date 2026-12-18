@@ -66,6 +66,7 @@ extension AppController {
             surface(for: .session($0.session, $0.surface))
         })
         dashboard.open(members: members, fontMode: fontMode)
+        updateDashboardButton()
         refreshPaneOverlayCoverage()
         suppressAutoFollow()
         showDashboardSourcePages()
@@ -96,6 +97,7 @@ extension AppController {
         dashboardRuntime.targets = [:]
         dashboardRuntime.clickContexts = []
         dashboard.close()
+        updateDashboardButton()
         refreshPaneOverlayCoverage()
         resumeAutoFollow()
         restoreSessionTopPages()

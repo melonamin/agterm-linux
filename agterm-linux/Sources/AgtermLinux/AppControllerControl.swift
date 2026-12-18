@@ -122,7 +122,10 @@ extension AppController {
 
     func reopenRecentClosed() {
         if store.isRemoteWindow { sendRemoteHistory(.recentOpen); return }
-        if !library.remoteRecentClosedItems.isEmpty { sendRemoteHistory(.recentOpen); return }
+        if case .success(.remote(let id)) = RecentClosedTarget.resolve(nil, in: library.recentClosedItems, remote: library.remoteRecentClosedItems) {
+            sendRemoteHistory(.recentOpen, target: id.uuidString)
+            return
+        }
         if library.reopenLatestRecentClosed(into: store) { reconcile() }
     }
 

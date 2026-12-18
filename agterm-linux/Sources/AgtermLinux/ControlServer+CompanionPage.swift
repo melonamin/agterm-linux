@@ -21,11 +21,12 @@ struct CompanionPageServing {
 @MainActor
 extension ControlServer {
     /// attachCompanionPage answers `session.companion.page.attach`: a token for one `page-serve` claim, and the page.
-    func attachCompanionPage(_ id: UUID, in store: AppStore) -> ControlResponse {
+    func attachCompanionPage(_ id: UUID, in store: AppStore, acceptsFiles: Bool) -> ControlResponse {
             guard let session = store.session(withID: id), session.content == .page, let overlay = session.htmlOverlay,
                   let source = AppStore.presentationSource(overlay.source) else {
                 return ControlResponse(ok: false, error: "not a page companion")
             }
+            if overlay.acceptFiles, !acceptsFiles { return ControlResponse(ok: false, error: PageAttachmentBook.acceptRefusal) }
             // a loopback address names this Mac's own server, which the other Mac would never reach
             if case .url(let url) = overlay.source, HtmlSource.isLoopback(url.absoluteString) {
                 return ControlResponse(ok: false, error: "a page on this Mac's loopback cannot be shown on another Mac")
@@ -40,7 +41,7 @@ extension ControlServer {
                 page: overlay.id.uuidString, token: token, source: source, identity: overlay.identity,
                 chromeless: overlay.chromeless, javascript: overlay.javascript, navigation: overlay.navigation,
                 browse: overlay.browse, persistent: overlay.persistent, backgroundColor: session.overlayBackgroundColor,
-                pane: nil, sizePercent: nil, follow: false)
+                pane: nil, sizePercent: nil, follow: false, markdownLinks: overlay.markdownLinks, acceptFiles: overlay.acceptFiles)
             return ControlResponse(ok: true, result: ControlResult(id: id.uuidString, parent: session.parentID?.uuidString,
                                                                    companionPage: page))
     }

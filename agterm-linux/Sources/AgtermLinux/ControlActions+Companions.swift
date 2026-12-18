@@ -5,17 +5,21 @@ import agtermCore
 @MainActor
 extension AppController {
     func attachCompanionPage(_ target: String?, window: String?) -> ControlResponse {
+        attachCompanionPage(target, window: window, acceptsFiles: false)
+    }
+
+    func attachCompanionPage(_ target: String?, window: String?, acceptsFiles: Bool) -> ControlResponse {
         switch resolveSessionResponse(target) {
         case .failure(let response): return response
-        case .success(let id): return gControlServer.attachCompanionPage(id, in: store)
+        case .success(let id): return gControlServer.attachCompanionPage(id, in: store, acceptsFiles: acceptsFiles)
         }
     }
 
-    func createLinuxCompanion(_ target: String?, options: CompanionOptions, window: String?) -> ControlResponse {
+    func createLinuxCompanion(_ target: String?, options: CompanionOptions, window: String?, recordsHistory: Bool = false) -> ControlResponse {
         switch resolveSessionResponse(target) {
         case .failure(let response): return response
         case .success(let id):
-            switch store.addCompanion(to: id, options: options) {
+            switch store.addCompanion(to: id, options: options, recordsHistory: recordsHistory) {
             case .failure: return err("could not create companion")
             case .success(let companion):
                 reconcile(focusActive: options.select && gtk_window_is_active(WIN(windowPointer)) != 0)
@@ -45,7 +49,7 @@ extension AppController {
         }
     }
 
-    func duplicateLinuxCompanion(_ target: String?, window: String?, select: Bool) -> ControlResponse {
+    func duplicateLinuxCompanion(_ target: String?, window: String?, select: Bool, recordsHistory: Bool = false) -> ControlResponse {
         switch resolveSessionResponse(target) {
         case .failure(let response): return response
         case .success(let id):
@@ -78,7 +82,7 @@ extension AppController {
                 }
             } else { right = nil }
             switch store.duplicateAsCompanion(of: id, left: left, right: right, axis: source.splitAxis,
-                                              ratio: source.splitRatio, select: select) {
+                                              ratio: source.splitRatio, select: select, recordsHistory: recordsHistory) {
             case .failure: return err("could not duplicate companion")
             case .success(let copy):
                 reconcile(focusActive: select)
@@ -115,8 +119,8 @@ extension AppController {
         if let id, store.session(withID: id)?.remoteHost != nil {
             return beginRemoteCompanionFromGUI(id, duplicate: duplicate)
         }
-        let response = duplicate ? duplicateLinuxCompanion(id?.uuidString, window: nil, select: true)
-            : createLinuxCompanion(id?.uuidString, options: CompanionOptions(), window: nil)
+        let response = duplicate ? duplicateLinuxCompanion(id?.uuidString, window: nil, select: true, recordsHistory: true)
+            : createLinuxCompanion(id?.uuidString, options: CompanionOptions(), window: nil, recordsHistory: true)
         if !response.ok, let message = response.error {
             _ = openHud(nil, window: nil, spec: HudSpec(message: message, hideAfter: 8))
         }

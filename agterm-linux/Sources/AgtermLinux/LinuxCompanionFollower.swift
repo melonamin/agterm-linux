@@ -186,9 +186,8 @@ final class LinuxCompanionFollower {
     }
 
     nonisolated private static func attachPage(_ attempt: Attempt, server: ControlServer) -> Outcome {
-        guard let argv = try? RemoteSession.controlCommand(host: attempt.host.host,
-            arguments: ["session", "overlay", "page-attach", "--target", attempt.child]) else { return .handled }
-        let result = LinuxRemoteCommand.run(argv, deadline: 30)
+        guard let attach = try? LinuxPageAttach(host: attempt.host.host, target: attempt.child) else { return .handled }
+        let result = attach.run()
         if result.refusedArguments { return .handled }
         guard let reply = try? JSONDecoder().decode(ControlResponse.self, from: Data(result.stdout.utf8)) else { return .retry }
         guard reply.ok, let page = reply.result?.companionPage else {

@@ -126,7 +126,7 @@ final class LinuxAutoFollowCoordinator: @unchecked Sendable {
             ($0.statusChangedAt ?? .distantFuture) < ($1.statusChangedAt ?? .distantFuture)
         }) else { return }
         let statusPane = target.agentIndicator.statusPane
-        store.selectSession(target.id)
+        store.selectSession(target.id, recordsHistory: false)
         target.autoFollowConsumed = true
         handleAutoFollow(target.id, statusPane: statusPane)
     }

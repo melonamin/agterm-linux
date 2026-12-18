@@ -162,7 +162,7 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
         }
     }
 
-    func perform(_ request: ControlRequest, completion: @escaping @MainActor (ControlResponse) -> Void) {
+    func perform(_ request: ControlRequest, recordsHistory: Bool, completion: @escaping @MainActor (ControlResponse) -> Void) {
         guard let controller else { return completion(ControlResponse(ok: false, error: "window not open")) }
         switch RemoteOperation.parse(request, in: controller.store) {
         case .refused(let response): completion(response)
@@ -170,7 +170,7 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
             switch actions.prepare(operation) {
             case .refused(let response): completion(response)
             case .ready(let prepared):
-                actions.send(prepared, selectingCreated: select, launch: runPooled, completion: completion)
+                actions.send(prepared, selectingCreated: select, recordsHistory: recordsHistory, launch: runPooled, completion: completion)
             }
         }
     }

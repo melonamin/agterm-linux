@@ -9,7 +9,7 @@ extension LinuxControlDispatcher {
             guard let target = request.target, let id = UUID(uuidString: target) else {
                 return actions.err("session.undo requires --target with the undo id a close answered")
             }
-            guard actions.store.undoPendingClose(id) else { return actions.err(AppStore.closeNoLongerUndoable) }
+            guard actions.store.undoPendingClose(id, recordsHistory: false) else { return actions.err(AppStore.closeNoLongerUndoable) }
             actions.reconcile()
             return actions.ok(id)
         case .sessionOverlayFollow, .sessionOverlaySearch, .sessionOverlayChanges, .sessionOverlayFiles, .sessionOverlayWrap, .sessionOverlayExpand: return dispatchTextPage(request)

@@ -2,6 +2,19 @@ import CGtk
 import Foundation
 import agtermCore
 
+extension AppSettings {
+    mutating func setInterfaceElementVisible(_ element: InterfaceElement, visible: Bool) {
+        let key = element.hiddenByDefault ? \AppSettings.shownInterfaceElements : \AppSettings.hiddenInterfaceElements
+        var overrides = Set(self[keyPath: key] ?? [])
+        if visible == element.hiddenByDefault {
+            overrides.insert(element.rawValue)
+        } else {
+            overrides.remove(element.rawValue)
+        }
+        self[keyPath: key] = overrides.isEmpty ? nil : overrides.sorted()
+    }
+}
+
 @MainActor func synchronizeLiveColorScheme(_ side: LinuxAppearanceSide) {
     GhosttyApp.shared.applyColorScheme(side)
     for controller in gWindows.values {
@@ -15,6 +28,9 @@ import agtermCore
 /// them only through a sync — whose tail repaints the dashboard tiles and the attention picker too.
 @MainActor private func refreshLiveStatusGlyphs() {
     for controller in gWindows.values { controller.syncSidebar() }
+    // Refresh the phone projection once per settings change, avoiding a file read per active row.
+    gControlServer.catalogStatusSettings = linuxSettingsStore().load()
+    for catalog in gControlServer.originCatalogs.values { catalog.activityPublisher.markDirty() }
 }
 
 @MainActor
@@ -59,6 +75,7 @@ extension AppController {
             for surface in controller.configurableSurfaces {
                 surface.queueRender()
             }
+            if !GhosttyApp.shared.progressStyle { controller.store.clearAllProgress(reason: .disabled) }
             controller.applyWindowThemeColors(for: activeTheme, resolvedColors: chromeColors)
             controller.updateAllPaneDimming(windowOpacity: settings.backgroundOpacity ?? 1)
         }
@@ -74,10 +91,26 @@ extension AppController {
             linuxSettingsStore().load(), preserveSessionConfig: true, appearanceSide: side)
     }
 
+    @discardableResult
+    func savePreferences(_ settings: AppSettings) -> Bool {
+        do {
+            try linuxSettingsStore().save(settings)
+            return true
+        } catch {
+            let message = LinuxSettingsStore.failure(error, saving: "preferences")
+            if let settingsDialog {
+                adw_preferences_dialog_add_toast(cast(settingsDialog), adw_toast_new(message))
+            } else {
+                showToast(message)
+            }
+            return false
+        }
+    }
+
     func persist<V>(_ keyPath: WritableKeyPath<AppSettings, V>, _ value: V) {
         var settings = linuxSettingsStore().load()
         settings[keyPath: keyPath] = value
-        try? linuxSettingsStore().save(settings)
+        savePreferences(settings)
     }
 
     func setToolbarModeAtIndex(_ index: Int) {
@@ -85,16 +118,24 @@ extension AppController {
         var settings = linuxSettingsStore().load()
         settings.toolbarMode = mode == .compact ? nil : mode.rawValue
         settings.compactToolbar = nil
-        try? linuxSettingsStore().save(settings)
+        guard savePreferences(settings) else { return }
         for controller in gWindows.values { controller.applyToolbarMode() }
     }
 
-    func setRestoreModeAtIndex(_ index: Int) {
+    func setRestoreModeAtIndex(_ index: Int, row: OpaquePointer?) {
+        guard (0...2).contains(index) else { return }
         let mode: RestoreMode = index == 1 ? .rerun : (index == 2 ? .live : .none)
-        var settings = linuxSettingsStore().load()
-        settings.restoreMode = mode
-        settings.restoreRunningCommand = nil
-        try? linuxSettingsStore().save(settings)
+        let recovering = !linuxSettingsStore().loadChecked().restoreModeKnown
+        let result = setRestoreMode(mode)
+        if !result.ok, let dialog = settingsDialog {
+            if recovering { adw_combo_row_set_selected(cast(row), 3) }
+            adw_preferences_dialog_add_toast(cast(dialog), adw_toast_new("Could not save the restore mode"))
+        } else if recovering, let dialog = settingsDialog {
+            MainTimer.schedule(after: 0) { [weak self] in
+                guard let self, settingsDialog == dialog, gWindows[windowID] === self else { return }
+                rebuildSettings(page: .general)
+            }
+        }
     }
     func setConfirmCloseSession(_ enabled: Bool) { persist(\.confirmCloseSession, enabled ? true : nil) }
     func setConfirmQuit(_ enabled: Bool) { persist(\.confirmQuit, enabled ? nil : false) }
@@ -118,14 +159,8 @@ extension AppController {
 
     func setInterfaceElementVisible(_ element: InterfaceElement, visible: Bool) {
         var settings = linuxSettingsStore().load()
-        var hidden = Set(settings.hiddenInterfaceElements ?? [])
-        if visible {
-            hidden.remove(element.rawValue)
-        } else {
-            hidden.insert(element.rawValue)
-        }
-        settings.hiddenInterfaceElements = hidden.isEmpty ? nil : hidden.sorted()
-        try? linuxSettingsStore().save(settings)
+        settings.setInterfaceElementVisible(element, visible: visible)
+        guard savePreferences(settings) else { return }
         for controller in gWindows.values {
             controller.applyInterfaceElements(settings: settings)
             controller.syncSidebar()
@@ -250,7 +285,7 @@ extension AppController {
             settings.darkTheme = nil
             settings.followSystemAppearance = nil
         }
-        try? linuxSettingsStore().save(settings)
+        guard savePreferences(settings) else { return }
         applySettings(settings)
     }
 
@@ -264,7 +299,7 @@ extension AppController {
             settings.darkTheme = themes[index]
         }
         settings.followSystemAppearance = true
-        try? linuxSettingsStore().save(settings)
+        guard savePreferences(settings) else { return }
         applySettings(settings)
     }
 
@@ -280,7 +315,7 @@ extension AppController {
             settings.darkTheme = nil
             settings.followSystemAppearance = nil
         }
-        try? linuxSettingsStore().save(settings)
+        guard savePreferences(settings) else { return }
         applySettings(settings)
         rebuildSettings(page: .appearance)
     }
@@ -445,7 +480,7 @@ extension AppController {
         settings.theme = AppSettings.defaultTheme
         settings.darkTheme = nil
         settings.followSystemAppearance = nil
-        try? linuxSettingsStore().save(settings)
+        guard savePreferences(settings) else { return }
         reloadConfig()
         library.resetSessionFontSizesAllWindows()
         rebuildSettings(page: .appearance)
@@ -466,7 +501,7 @@ extension AppController {
         settings.interfaceFontSize = nil
         settings.inactivePaneMuteStrength = nil
         settings.quickTerminalSizePercent = nil
-        try? linuxSettingsStore().save(settings)
+        guard savePreferences(settings) else { return }
         reloadConfig()
         for controller in gWindows.values {
             controller.applyToolbarMode()
@@ -489,7 +524,7 @@ extension AppController {
         settings.completedStatusShape = nil
         settings.blockedStatusSoundName = nil
         settings.statusReset = nil
-        try? linuxSettingsStore().save(settings)
+        guard savePreferences(settings) else { return }
         refreshLiveStatusGlyphs()
         rebuildSettings(page: .agentStatus)
     }

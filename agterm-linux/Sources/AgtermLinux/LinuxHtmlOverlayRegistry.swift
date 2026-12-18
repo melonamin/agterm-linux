@@ -49,13 +49,21 @@ final class LinuxHtmlOverlayRegistry {
         }
     }
 
-    func stepZoom(_ action: String) {
+    @discardableResult
+    func stepZoom(_ action: String) -> String? {
         let settingsStore = linuxSettingsStore()
         var settings = settingsStore.load()
-        guard let zoom = HtmlZoom.applying(fontAction: action, to: settings.effectiveHtmlOverlayZoom) else { return }
+        guard let zoom = HtmlZoom.applying(fontAction: action, to: settings.effectiveHtmlOverlayZoom) else { return nil }
         settings.htmlOverlayZoom = zoom == 1 ? nil : zoom
-        try? settingsStore.save(settings)
+        do {
+            try settingsStore.save(settings)
+        } catch {
+            let message = LinuxSettingsStore.failure(error, saving: "page zoom")
+            gController?.showToast(message)
+            return message
+        }
         for page in pages.values { page.applyZoom() }
+        return nil
     }
 
     func refreshChrome() { for page in pages.values { page.apply(page.overlay) } }

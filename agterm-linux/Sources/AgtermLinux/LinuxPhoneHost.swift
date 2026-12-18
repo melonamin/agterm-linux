@@ -9,10 +9,29 @@ final class LinuxDesktopActivity {
     private var proxy: UnsafeMutablePointer<GDBusProxy>?
 
     private init() {
+        // The auto alias selects the calling process's session but logind emits changes only on
+        // its canonical object. Resolve the ID through the manager before caching any activity.
         g_dbus_proxy_new_for_bus(G_BUS_TYPE_SYSTEM, GDBusProxyFlags(rawValue: 1 << 2), nil,
                                  "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
                                  "org.freedesktop.login1.Session", nil, { _, result, _ in
-            MainActor.assumeIsolated { LinuxDesktopActivity.shared.proxy = g_dbus_proxy_new_for_bus_finish(result, nil) }
+            guard let alias = g_dbus_proxy_new_for_bus_finish(result, nil) else { return }
+            defer { g_object_unref(alias) }
+            guard let id = g_dbus_proxy_get_cached_property(alias, "Id") else { return }
+            defer { g_variant_unref(id) }
+            var argument: OpaquePointer? = id
+            g_dbus_connection_call(g_dbus_proxy_get_connection(alias), "org.freedesktop.login1",
+                                   "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "GetSession",
+                                   g_variant_new_tuple(&argument, 1), nil, GDBusCallFlags(rawValue: 0), 5000, nil, { source, result, _ in
+                guard let reply = g_dbus_connection_call_finish(OpaquePointer(source), result, nil) else { return }
+                defer { g_variant_unref(reply) }
+                guard let path = g_variant_get_child_value(reply, 0) else { return }
+                defer { g_variant_unref(path) }
+                guard let name = g_variant_get_string(path, nil) else { return }
+                g_dbus_proxy_new_for_bus(G_BUS_TYPE_SYSTEM, GDBusProxyFlags(rawValue: 1 << 2), nil,
+                                         "org.freedesktop.login1", name, "org.freedesktop.login1.Session", nil, { _, result, _ in
+                    MainActor.assumeIsolated { LinuxDesktopActivity.shared.proxy = g_dbus_proxy_new_for_bus_finish(result, nil) }
+                }, nil)
+            }, nil)
         }, nil)
     }
 
@@ -108,7 +127,8 @@ extension ControlServer {
     }
 
     func makePhonePush() -> PhonePush {
-        let push = PhonePush(book: .standard(), phones: AuthorizedPhones(file: HostIdentity.current().defaultKeysFile),
+        let push = PhonePush(book: PhonePushBook(stateDirectory: linuxStateDirectory().path),
+                             phones: AuthorizedPhones(file: HostIdentity.current().defaultKeysFile),
                              hostName: ProcessInfo.processInfo.hostName, send: PhonePushRelay.sender())
         push.held = heldBook
         push.away = { [weak self] in self?.away == true }

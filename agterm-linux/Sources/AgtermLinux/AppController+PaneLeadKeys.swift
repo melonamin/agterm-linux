@@ -10,7 +10,15 @@ extension AppController {
     /// After `handleKey` declined a press on `surface`; true when it must not reach the terminal.
     func paneLeadConsumesPress(_ surface: GhosttySurface, keyval: UInt32, keycode: UInt32, state: UInt32) -> Bool {
         let decision = Self.paneLeadKeys.press(keyval: keyval, keycode: keycode, state: state,
-                                               pane: UUID(uuidString: surface.paneToken))
+                                               pane: UUID(uuidString: surface.paneToken)) { pane in
+            if let held = store.heldQuestions, held.held.contains(where: { $0.pane == pane }) {
+                held.handBack(pane: pane)
+                return true
+            }
+            guard let client = remoteClients[surface.sessionID], let row = store.session(withID: surface.sessionID),
+                  let origin = store.originPanes([pane], of: row).first else { return false }
+            return client.handBack(pane: origin)
+        }
         if decision == .takeover { takePaneLead(surface) }
         return decision != .pass
     }

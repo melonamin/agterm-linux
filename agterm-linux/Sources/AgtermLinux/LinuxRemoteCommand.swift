@@ -4,6 +4,30 @@ import agtermCore
 import Glibc
 #endif
 
+/// Only an argument-parser refusal means the peer predates file negotiation.
+struct LinuxPageAttach: Sendable {
+    let current: [String]
+    let legacy: [String]
+
+    init(host: String, target: String) throws {
+        let arguments = ["session", "overlay", "page-attach", "--target", target]
+        current = try RemoteSession.controlCommand(host: host, arguments: arguments + ["--accept-files"])
+        legacy = try RemoteSession.controlCommand(host: host, arguments: arguments)
+    }
+
+    func run(using execute: ([String]) -> RemoteCommandResult = { LinuxRemoteCommand.run($0, deadline: 30) }) -> RemoteCommandResult {
+        let result = execute(current)
+        return result.refusedArguments ? execute(legacy) : result
+    }
+
+    func restore(completion: @escaping @MainActor (RemoteCommandResult) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = run { LinuxRemoteCommand.run($0, deadline: 8) }
+            runOnMain { MainActor.assumeIsolated { completion(result) } }
+        }
+    }
+}
+
 enum LinuxRemoteCommand {
     static let treeDeadline: TimeInterval = 8
     private static let terminationGrace: TimeInterval = 0.25

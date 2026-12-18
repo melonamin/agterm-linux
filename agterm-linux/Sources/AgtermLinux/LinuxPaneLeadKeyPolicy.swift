@@ -26,9 +26,17 @@ final class LinuxPaneLeadKeyPolicy {
         return press(keyval: keyval, keycode: keycode, state: state, pane: pane)
     }
 
-    func press(keyval: UInt32, keycode: UInt32, state: UInt32, pane: UUID?) -> Press {
+    func press(keyval: UInt32, keycode: UInt32, state: UInt32, pane: UUID?,
+               handBack: (UUID) -> Bool = { _ in false }) -> Press {
         if keycode == takeoverKeycode { return .consume }
-        guard book.covered(pane: pane) else { return .pass }
+        guard book.covered(pane: pane) else {
+            // The first key returns a held question to the agent. Its repeats must not reach
+            // the newly opened prompt (notably Escape, which would decline it).
+            guard let pane, takeoverKeycode == nil, state & ModifierKeyMods.superBit == 0,
+                  ModifierKeyMods.modifierBit(forKeyval: keyval) == nil, handBack(pane) else { return .pass }
+            takeoverKeycode = keycode
+            return .consume
+        }
         if state & ModifierKeyMods.superBit != 0 || ModifierKeyMods.modifierBit(forKeyval: keyval) != nil {
             return .consume
         }

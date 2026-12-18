@@ -8,7 +8,7 @@ private final class LinuxAttachedRecentBox: @unchecked Sendable {
 }
 
 extension ControlServer {
-    func performAttachedRecent(_ request: ControlRequest) -> ControlResponse? {
+    func performAttachedRecent(_ request: ControlRequest, recordsHistory: Bool) -> ControlResponse? {
         guard request.cmd == .recentOpen else { return nil }
         let box = LinuxAttachedRecentBox()
         _ = companionOnMain {
@@ -55,27 +55,41 @@ extension ControlServer {
             guard reopened.ok, let open = reopened.result?.recentOpen else { return reopened }
             sessions = open.item.sessionIDs
         }
-        return reattachRecent(sessions, item: item, window: box.window)
+        var attached: UUID?
+        defer { if recordsHistory { visitAttached(attached) } }
+        return reattachRecent(sessions, item: item, window: box.window, select: !recordsHistory, attached: &attached)
     }
 
     func undoAttached(_ undo: AttachedUndo, window: UUID) -> ControlResponse {
         let undone = linuxOriginCommand(undo.host, words: ["session", "undo", "--target", undo.undoID])
         guard undone.ok else { return undone }
         let box = LinuxAttachedRecentBox()
+        var attached: UUID?
+        defer { visitAttached(attached) }
         for session in undo.sessions {
             _ = companionOnMain {
                 box.item = gLibrary.remoteRecentClosedItems.first { $0.host == undo.host && $0.originSessionID == session }
                 return ControlResponse(ok: true)
             }
             if let item = box.item {
-                let reply = reattachRecent([session], item: item, window: window.uuidString)
+                let reply = reattachRecent([session], item: item, window: window.uuidString, select: false, attached: &attached)
                 if !reply.ok { return reply }
             }
         }
         return undone
     }
 
-    private func reattachRecent(_ sessions: [String], item: RemoteRecentClosedItem, window: String?) -> ControlResponse {
+    /// A GUI reopen visits the last newly attached row once, even on a partial group restore.
+    private func visitAttached(_ id: UUID?) {
+        guard let id else { return }
+        _ = companionOnMain {
+            if let window = gLibrary.windowID(forSession: id) { gWindows[window]?.selectSession(id) }
+            return ControlResponse(ok: true)
+        }
+    }
+
+    private func reattachRecent(_ sessions: [String], item: RemoteRecentClosedItem, window: String?,
+                                select: Bool, attached: inout UUID?) -> ControlResponse {
         let deadline = Date().addingTimeInterval(20)
         repeat {
             let listing = readRemoteTree(host: item.host)
@@ -95,9 +109,11 @@ extension ControlServer {
                     }
                     return ControlResponse(ok: row != nil, result: ControlResult(id: row?.id.uuidString))
                 }
-                let attached = found.ok ? found : attachRemoteOnMain(host: item.host, session: session, tree: tree, window: window)
-                guard attached.ok else { return attached }
-                if session == item.originSessionID { shown = attached.result?.id.flatMap(UUID.init(uuidString:)) }
+                let reply = found.ok ? found : attachRemoteOnMain(host: item.host, session: session, tree: tree, window: window, select: select)
+                guard reply.ok else { return reply }
+                let id = reply.result?.id.flatMap(UUID.init(uuidString:))
+                if !found.ok { attached = id ?? attached }
+                if session == item.originSessionID { shown = id }
             }
             guard let shown else { return ControlResponse(ok: false, error: "the origin session did not attach") }
             return companionOnMain {

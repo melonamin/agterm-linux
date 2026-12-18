@@ -36,7 +36,7 @@ extension AppController {
         }
         guard let catalog = LinuxRemoteCatalogs.windows[windowID], RemoteOperation.structuralCommands.contains(request.cmd),
               !RemoteOperation.runsLocally(request, in: store) else { return false }
-        catalog.perform(request) { [weak self] response in
+        catalog.perform(request, recordsHistory: true) { [weak self] response in
             guard let self, !response.ok else { return }
             NotificationManager.send(title: "Remote action", body: response.error ?? "the remote action failed")
             self.reconcile(focusActive: false)
@@ -45,11 +45,20 @@ extension AppController {
     }
 
     func chooseRemoteHost(prompt: String, completion: @escaping @MainActor (String) -> Void) {
+        guard !pickController.modalPending, terminalZoom.target == nil, !dashboard.isOpen else { return }
         let entries = linuxRemotes(configDirectory: configDirectory())
+        if LinuxRemotesObserver.shared.localHosts == nil {
+            LinuxRemotesObserver.shared.whenResolved(window: windowID) { [weak self] in
+                guard let self, gWindows[self.windowID] === self else { return }
+                self.chooseRemoteHost(prompt: prompt, completion: completion)
+            }
+            return
+        }
         guard let first = entries.first else { return }
         if entries.count == 1 { return completion(first.destination) }
         let pick = PendingPick(id: UUID().uuidString,
-                              items: entries.map { ControlPickItem(id: $0.destination, label: $0.label) }, prompt: prompt)
+                              items: entries.map { ControlPickItem(id: $0.destination, label: $0.label,
+                                  subtitle: $0.label == $0.destination ? nil : $0.destination) }, prompt: prompt)
         guard openPick(pick, window: nil, follow: true).ok else { return }
         controlPickCompletion = { answer in
             if answer.result == .picked, let host = answer.id { completion(host) }
@@ -121,7 +130,7 @@ extension AppController {
     func convertActiveCompanion() {
         let request = ControlRequest(cmd: .sessionCompanionConvert, target: store.selectedSessionID?.uuidString)
         if sendRemoteGUI(request) { return }
-        let response = convertToCompanion(request.target, window: nil)
+        let response = convertCompanion(request.target, recordsHistory: true)
         if !response.ok { NotificationManager.send(title: "Convert to Companion", body: response.error ?? "could not convert session") }
     }
 

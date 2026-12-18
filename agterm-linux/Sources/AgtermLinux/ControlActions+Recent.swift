@@ -22,7 +22,7 @@ extension AppController {
             return err("parent session is not open or in Recent Closed")
         }
         guard let item = library.recentClosedItems.first(where: { $0.id == itemID }),
-              let outcome = library.reopenRecentClosedOutcome(itemID, into: store) else {
+              let outcome = library.reopenRecentClosedOutcome(itemID, into: store, recordsHistory: false) else {
             return err("could not reopen \(itemID.uuidString)")
         }
         gWindows[outcome.window]?.reconcile(focusActive: false)

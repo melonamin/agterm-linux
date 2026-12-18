@@ -370,7 +370,7 @@ final class AppController {
         let prev = store.selectedSessionID
         if prev != id { endSearchForSelectionChange() }
         if userInitiated { noteUserActivity() }
-        store.selectSession(id)
+        store.selectSession(id, recordsHistory: userInitiated)
         NotificationManager.withdraw(windowID: windowID, sessionID: id)
         showActive()
         syncSidebarSelection()
@@ -381,7 +381,7 @@ final class AppController {
 
     func navigate(_ dir: SessionNavigation, userInitiated: Bool = true) {
         if userInitiated { noteUserActivity() }
-        store.navigateSession(dir)
+        store.navigateSession(dir, recordsHistory: userInitiated)
         showActive()
         syncSidebarSelection()
         updateTitle()
