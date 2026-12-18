@@ -121,8 +121,8 @@ paths:
   surfaces, within its 1 s drain, so a surface can still hold its owner at exit.
 - The last-chance free is the widget's `destroy` (`surfaceWidgetDestroyed`), GTK's last hold on the wrapper, and is the normal
   free for `closeQuick`, which unparents before `teardown()`. `deinit` only asserts a discharged handle: it can run inside
-  `destroy` or later, so it frees nothing and touches no `glArea`. `destroy` also clears `awaitingSpawnPermit`, because
-  `resumePacedSpawn` is the one creation path that can outlive the widget. Any branch that called free consumes the handle,
+  `destroy` or later, so it frees nothing and touches no `glArea`. `destroy` also calls `cancelPendingCreation()`,
+  because a paced grant or a size could create a surface after the widget is gone. Any branch that called free consumes the handle,
   whatever the restore did.
 - Anything but `ownerCurrent` with `restored` is degraded and logged with `agterm: retained GL context:`.
   A failed make-current clears and frees with no context, a possible GPU leak; a clear that cannot be established, or a closed

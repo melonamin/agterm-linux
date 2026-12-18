@@ -87,17 +87,17 @@ enum LinuxRetainedGLTeardown {
 @MainActor
 protocol LinuxEngineSurfaceOwner: AnyObject {
     var isRealized: Bool { get }
-    var awaitingSpawnPermit: Bool { get set }
+    func cancelPendingCreation()
     func dischargeEngineSurface()
 }
 
 enum LinuxSurfaceWidgetLifecycle {
-    /// GTK's reference is released only at `destroy`, so this is the last moment `owner` can be pinned, and `closeQuick`
-    /// reaches here before `teardown()`. `resumePacedSpawn` is the one creation path that could outlive the widget.
+    /// GTK's reference is released only at `destroy`, which can come before `teardown()`, so this is the last moment
+    /// `owner` can be pinned. `resumePacedSpawn` and the size wait could create a surface after the widget is gone.
     @MainActor
     static func destroyed(_ owner: some LinuxEngineSurfaceOwner, releaseWidgetReference: () -> Void) {
         if owner.isRealized { owner.dischargeEngineSurface() }
-        owner.awaitingSpawnPermit = false
+        owner.cancelPendingCreation()
         releaseWidgetReference()
     }
 }

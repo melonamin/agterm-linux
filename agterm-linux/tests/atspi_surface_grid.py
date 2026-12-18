@@ -5,12 +5,8 @@ own `stty size`. `tree` survives only for addressing, the off-screen vacuity gua
 `dashboardMembers` waits.
 
 The dashboard leg is a GUARD, not a discriminator: it pins realization to dashboard-open time and is
-EXPECTED to pass even with the stored `sizeFallback` removed, since `pushSize`'s deck fallback covers
+EXPECTED to pass even with the stored `sizeFallback` removed, since `initialSize`'s deck fallback covers
 that path. Do not delete it as pointless — it catches realization moving out from under the fallback.
-
-The deterministic `GhosttySurfaceGeometryTests.creationPushesFallbackSize` test records the exact size
-sent through the immediate post-creation libghostty boundary. This E2E deliberately samples only settled
-PTY grids; it must never infer correctness from whether a child happened to run before that size push.
 """
 
 import os
@@ -33,7 +29,7 @@ def assert_near_reference_grid(reference, sample, what):
 def assert_floating_band(reference, sample, what):
     """A 60% floating panel's pty must be STRICTLY smaller than the reference pane in BOTH axes.
     The ONLY check here that can see the stored `sizeFallback`: delete `ov.sizeFallback = ...` in
-    `syncOverlay` and `pushSize` falls through to `controller?.deckAllocationSize()`, so the panel spawns
+    `syncOverlay` and `initialSize` falls through to `controller?.deckAllocationSize()`, so the panel spawns
     at the FULL deck and measures the reference exactly. ROWS are asserted alongside cols because the
     deck fallback is a PAIR: an estimate keeping the panel's width but the deck's HEIGHT passes a
     columns-only band. Both bounds were derived with the percentage (see its `--size-percent 60` open).
@@ -45,6 +41,17 @@ def assert_floating_band(reference, sample, what):
     )
 
 
+def pty_grid(path):
+    """(rows, cols) from a `stty size` sample, or None until it is readable.
+    A shell redirect creates the file before `stty` writes to it."""
+    try:
+        with open(path, encoding="utf-8") as source:
+            rows, _, cols = source.read().strip().partition(" ")
+        return int(rows), int(cols)
+    except (OSError, ValueError):
+        return None
+
+
 def verify_background_overlay_grid(env):
     """A surface realized while its deck page is HIDDEN must spawn at the pane's grid: a selected
     reference session's pty is the ground truth, and each background leg (full-pane overlay, floating
@@ -52,10 +59,9 @@ def verify_background_overlay_grid(env):
     state = env["AGTERM_STATE_DIR"]
     probe = os.path.join(state, "grid-probe.sh")
     with open(probe, "w", encoding="utf-8") as target:
-        # One SETTLED sample only. An earlier sample is scheduler-dependent: a correct host may push the
-        # initial size before the child runs, so no assertion may require observing libghostty's default.
         target.write(
             "#!/bin/sh\n"
+            'stty size > "$1.first" 2>&1\n'
             'if [ -n "$2" ]; then : > "$2"; fi\n'
             "sleep 3\n"
             'stty size > "$1" 2>&1\n'
@@ -66,30 +72,21 @@ def verify_background_overlay_grid(env):
     def markers(tag):
         return os.path.join(state, f"{tag}-grid")
 
-    def pty_grid(path):
-        """(rows, cols) from one of the probe's `stty size` samples, or None until it is readable.
-        An `os.path.exists` check would RACE: `stty size > "$1"` creates and truncates the marker at
-        REDIRECT time and only then forks and execs `/usr/bin/stty` (not a shell builtin), so a tick
-        landing in that window reads a zero-byte file. Parsing IS therefore the readiness predicate."""
+    def settled_pty(path, what):
+        """The probe redirects `2>&1`, so quoting the file tells a failing `stty` from a probe that never ran."""
+        missing = f"{what} never reported its settled pty size"
         try:
-            with open(path, encoding="utf-8") as source:
-                rows, _, cols = source.read().strip().partition(" ")
-            return int(rows), int(cols)
-        except (OSError, ValueError):
-            return None
-
-    def wait_for_pty(path, what, timeout=30):
-        """`pty_grid` under `wait_for`, quoting the file so a failing `stty` (the probe redirects `2>&1`)
-        is distinguishable from a probe that never ran."""
-        try:
-            return wait_for(lambda: pty_grid(path), what, timeout=timeout)
+            grid = wait_for(lambda: pty_grid(path), missing, timeout=30)
         except AssertionError as timed_out:
             try:
                 with open(path, encoding="utf-8") as source:
                     held = repr(source.read())
             except OSError as unreadable:
                 held = f"<unreadable: {unreadable}>"
-            raise AssertionError(f"{what}; the marker file held {held}") from timed_out
+            raise AssertionError(f"{missing}; the marker file held {held}") from timed_out
+        first = pty_grid(f"{path}.first")
+        assert first == grid, f"{what} started on a {first} grid and settled at {grid}"
+        return grid
 
     process, _ = launch(env)
     try:
@@ -106,12 +103,10 @@ def verify_background_overlay_grid(env):
 
         # The experimental control: a SELECTED session running the same probe. Its surface is mapped, so
         # GTK layout emits `GtkGLArea::resize` and libghostty re-sizes the pty to the real pane within a
-        # frame, overwriting whatever `pushSize()` estimated — which makes this settled sample ground
-        # truth on a fixed build and a fix-disabled one alike. Every band below is expressed against it.
+        # frame, overwriting whatever `initialSize()` estimated. Every band below is expressed against it.
         sample = markers("reference")
         reference_id = make_session("grid-reference", "--command", f"{probe} {sample}")
-        reference = wait_for_pty(sample,
-                                 "the selected reference session never reported its settled pty size")
+        reference = settled_pty(sample, "the selected reference session")
         # An ABSOLUTE floor on the control, because every other band here is RELATIVE to it: a uniform
         # regression sizing every surface at half the pane satisfies them all. These conservative bounds
         # stay well below the pinned 1440x900 harness's normal full-pane grid but above a half-size spawn.
@@ -122,7 +117,7 @@ def verify_background_overlay_grid(env):
 
         def assert_off_screen(target, what):
             """The leg's target must be unmapped AND the reference must still be the selected session.
-            A mapped surface is `::resize`-corrected, which heals whatever `pushSize()` spawned at. And
+            A mapped surface is `::resize`-corrected, which replaces whatever size `initialSize()` gave it. And
             selection is not the only way a page gets mapped: a dashboard open flips EVERY deck page
             child-visible, realizing and `::resize`-correcting every hidden surface WITHOUT moving any
             `active` flag — hence the `dashboardMembers` half. Every leg calls this on BOTH sides of its
@@ -153,7 +148,7 @@ def verify_background_overlay_grid(env):
         assert_off_screen(background, "the full-pane overlay's target session")
         control_json(env, "session", "overlay", "open", f"{probe} {sample}",
                      "--target", background, "--window", window_id, "--json")
-        settled_full = wait_for_pty(sample, "the background overlay never reported its settled pty size")
+        settled_full = settled_pty(sample, "the background overlay")
         assert_off_screen(background, "the full-pane overlay's target session")
         assert_near_reference_grid(reference, settled_full,
                                    "the background overlay's settled pty")
@@ -170,8 +165,7 @@ def verify_background_overlay_grid(env):
                      "--size-percent", "60", "--target", floating, "--window", window_id, "--json")
         # The pty is the ONLY channel here: the frame is never mapped while the session is backgrounded,
         # so no `::resize` can correct the spawn estimate.
-        settled_floating = wait_for_pty(
-            sample, "the floating background overlay never reported its settled pty size")
+        settled_floating = settled_pty(sample, "the floating background overlay")
         assert_off_screen(floating, "the floating overlay's target session")
         assert_floating_band(reference, settled_floating, "the floating overlay's settled pty")
 
@@ -201,8 +195,7 @@ def verify_background_overlay_grid(env):
         wait_for(lambda: not window_tree(env, window_id).get("dashboardMembers"), "dashboard did not close")
         # Bracketed like the two overlay legs, so the settled sample can only describe the map storm.
         assert_off_screen(dashboard_id, "the dashboard-realized session")
-        settled_dashboard = wait_for_pty(
-            sample, "the dashboard-realized session never reported its settled pty size")
+        settled_dashboard = settled_pty(sample, "the dashboard-realized session")
         assert_off_screen(dashboard_id, "the dashboard-realized session")
         assert_near_reference_grid(reference, settled_dashboard,
                                    "a session realized by a DASHBOARD open, before any select")

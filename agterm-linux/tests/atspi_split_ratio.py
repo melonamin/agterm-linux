@@ -1,9 +1,8 @@
 """Check actual pane proportions across cold restoration and hidden control resizing."""
 
-import json
 import os
 
-from atspi_smoke import launch, raw_control_json, stop, wait_for, window_list
+from atspi_smoke import launch, persisted_window, raw_control_json, stop, wait_for, window_list
 from x11_capture import capture
 
 
@@ -58,12 +57,7 @@ def verify_split_ratio_restore(env, state):
             rendered_ratio(ratio, "initial-" + axis)
 
         def persisted():
-            try:
-                with open(os.path.join(state, "windows", window + ".json"), encoding="utf-8") as source:
-                    snapshot = json.load(source)
-            except (OSError, ValueError):
-                return False
-            rows = {row["id"]: row for workspace in snapshot["workspaces"] for row in workspace["sessions"]}
+            snapshot, rows = persisted_window(state, window)
             return (snapshot.get("selectedSessionID") == sessions[1]
                     and rows.get(sessions[0], {}).get("splitRatio") == 0.30
                     and rows.get(sessions[1], {}).get("splitRatio") == 0.65)

@@ -55,13 +55,17 @@ private final class GLStandIn {
 @MainActor
 private final class EngineOwnerStandIn: LinuxEngineSurfaceOwner {
     var isRealized: Bool
-    var awaitingSpawnPermit = false
+    var pendingCreation = false
     var events: [String] = []
     var frees = 0
     var onDischarge: (EngineOwnerStandIn) -> Void = { _ in }
 
     init(realized: Bool) {
         isRealized = realized
+    }
+
+    func cancelPendingCreation() {
+        pendingCreation = false
     }
 
     func dischargeEngineSurface() {
@@ -278,15 +282,15 @@ struct LinuxRetainedGLTeardownTests {
     }
 
     @MainActor
-    @Test("a paced grant arriving after destroy finds nothing to create")
-    func pacedGrantAfterDestroy() {
+    @Test("a paced grant or a size arriving after destroy finds nothing to create")
+    func pendingCreationAfterDestroy() {
         let owner = EngineOwnerStandIn(realized: false)
-        owner.awaitingSpawnPermit = true
+        owner.pendingCreation = true
 
         LinuxSurfaceWidgetLifecycle.destroyed(owner) {}
 
         #expect(owner.frees == 0)
-        #expect(!owner.awaitingSpawnPermit)
+        #expect(!owner.pendingCreation)
     }
 
     @Test("the skip-free injection needs the scenario and names one role")

@@ -79,6 +79,9 @@ extension AppController {
                                   env: launch.environment, controller: self,
                                   fontSize: s.fontSize, backedByZmx: launch.backedByZmx)
         surf.launchSeed = launch
+        surf.waitsForSize = s.wasRestored
+        // `wasRestored` also holds for a session split after its restore.
+        surf.restoredSplit = s.wasRestored ? s.splitPaneIdentity : nil
         gSpawnRegistry.enqueue(surf, key: s.paneIdentity, shouldPace: launch.shouldPace)
         s.surface = surf
         if let title = GhosttyApp.shared.staticTitle { surf.applyTitle(title) }
@@ -414,6 +417,7 @@ extension AppController {
                                        backedByZmx: launch.backedByZmx)
             split.launchSeed = launch
             if let identity = s.splitPaneIdentity {
+                split.waitsForSize = surfaces[s.id]?.restoredSplit == identity
                 gSpawnRegistry.enqueue(split, key: identity, shouldPace: launch.shouldPace)
             }
             s.splitSurface = split
@@ -616,7 +620,7 @@ extension AppController {
                 windowID: windowID, sessionID: sessionID, paned: paned, generation: generation),
               sessionPanes[sessionID] == paned,
               let ratio = store.session(withID: sessionID)?.splitRatio else {
-            splitRatioRestore.complete(sessionID: sessionID, generation: generation)
+            completeSplitRatioRestore(sessionID: sessionID, generation: generation)
             return 0
         }
         guard let session = store.session(withID: sessionID),
@@ -625,8 +629,15 @@ extension AppController {
             ? gtk_widget_get_height(W(paned)) : gtk_widget_get_width(W(paned))
         guard extent > 0 else { return 1 }
         gtk_paned_set_position(paned, Int32(panedFraction(ratio, session: sessionID) * Double(extent)))
-        splitRatioRestore.complete(sessionID: sessionID, generation: generation)
+        completeSplitRatioRestore(sessionID: sessionID, generation: generation)
         return 0
+    }
+
+    /// GTK reports no resize for a restore that leaves the divider in place.
+    private func completeSplitRatioRestore(sessionID: UUID, generation: UInt64) {
+        splitRatioRestore.complete(sessionID: sessionID, generation: generation)
+        surfaces[sessionID]?.resumeSizeWait()
+        splitSurfaces[sessionID]?.resumeSizeWait()
     }
 
     func applySplitRatio(to session: Session) {

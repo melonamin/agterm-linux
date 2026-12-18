@@ -993,6 +993,16 @@ def window_sessions(env, window_id):
             for session in workspace["sessions"]]
 
 
+def persisted_window(state, window_id):
+    """The window's saved snapshot and its sessions by id, both empty until it is readable."""
+    try:
+        with open(os.path.join(state, "windows", window_id + ".json"), encoding="utf-8") as source:
+            snapshot = json.load(source)
+    except (OSError, ValueError):
+        return {}, {}
+    return snapshot, {row["id"]: row for workspace in snapshot["workspaces"] for row in workspace["sessions"]}
+
+
 def active_session_name(env, window_id):
     return next((session["name"] for session in window_sessions(env, window_id) if session["active"]), None)
 
@@ -7591,7 +7601,7 @@ def main():
             "custom-command-failures", "remote-presentation", "control-hooks",
             "surface-lifetimes", "surface-failures", "gl-teardown", "gl-teardown-glx", "gl-teardown-quarantine",
             "gl-teardown-quarantine-close",
-            "background-overlay-grid", "zoom-floating-overlay",
+            "background-overlay-grid", "initial-grid", "zoom-floating-overlay",
             "sidebar-row-height", "companion-layout", "companion-identity", "ibus-lifecycle",
             "sidebar-narrow-clipping",
             "sidebar-width-floor",
@@ -7836,6 +7846,9 @@ def main():
             # import would re-enter that copy while it is still initializing.
             from atspi_surface_grid import verify_background_overlay_grid
             verify_background_overlay_grid(env)
+        elif scenario == "initial-grid":
+            from atspi_initial_grid import verify_initial_grid
+            verify_initial_grid(env, state)
         elif scenario == "zoom-floating-overlay":
             from atspi_zoom_floating_overlay import verify_zoom_floating_overlay
             verify_zoom_floating_overlay(env)

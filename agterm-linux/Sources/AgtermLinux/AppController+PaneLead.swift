@@ -109,6 +109,7 @@ extension AppController {
                                          env: environment, controller: self, waitAfterCommand: wait,
                                          role: role == .right ? .split : .main, fontSize: session.fontSize,
                                          backedByZmx: old.backedByZmx)
+        replacement.restoredSplit = old.restoredSplit
         installPaneExitHandler(replacement, sessionID: session.id)
         if session.remoteHost != nil { RemoteRespawnBook.shared.attachStarted(pane: identity, session: session.id) }
         if cover { ZmxLeadBook.shared.begin(lead, pane: identity, reattaching: true) }

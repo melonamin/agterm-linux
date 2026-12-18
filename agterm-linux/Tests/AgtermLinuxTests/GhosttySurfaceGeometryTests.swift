@@ -28,10 +28,7 @@ struct GhosttySurfaceGeometryTests {
     }
 
     @Test("non-positive viewport inputs clamp to one")
-    func clampsNonPositiveDimensionsAndScale() {
-        #expect(GhosttySurfaceGeometry.initialBackingSize(
-            gtkWidth: 0, gtkHeight: -12, scaleFactor: 0, storedFallback: nil
-        ) == .init(width: 1, height: 1))
+    func clampsNonPositiveDimensions() {
         #expect(GhosttySurfaceGeometry.resizedViewport(
             widthPixels: 0, heightPixels: -12
         ) == .init(width: 1, height: 1))
@@ -47,25 +44,10 @@ struct GhosttySurfaceGeometryTests {
         ) == .init(width: 1_698, height: 1_288))
     }
 
-    @Test("surface creation pushes the fallback through the libghostty size boundary")
-    func creationPushesFallbackSize() {
-        var calls: [(UInt32, UInt32)] = []
-        let inputs = GhosttySurfaceGeometry.InitialSizeInputs(
-            gtkWidth: 0,
-            gtkHeight: 0,
-            scaleFactor: 2,
-            storedFallback: (width: 849, height: 644),
-            deckFallback: (width: 700, height: 500))
-        GhosttySurfaceGeometry.pushInitialSize(inputs, setSurfaceSize: { calls.append(($0, $1)) })
-
-        #expect(calls.count == 1)
-        #expect(calls.first?.0 == 1_698)
-        #expect(calls.first?.1 == 1_288)
-    }
-
-    @Test("surface creation checks own, stored, deck, and clamp sources in order")
+    @Test("surface creation checks own, stored, host, and deck sources in order")
     func creationSizeSourcePrecedence() {
         let stored = (width: Int32(849), height: Int32(644))
+        let host = (width: Int32(420), height: Int32(610))
         let deck = (width: Int32(700), height: Int32(500))
 
         #expect(GhosttySurfaceGeometry.initialBackingSize(
@@ -74,8 +56,12 @@ struct GhosttySurfaceGeometryTests {
         ) == .init(width: 960, height: 540))
         #expect(GhosttySurfaceGeometry.initialBackingSize(
             gtkWidth: 0, gtkHeight: 0, scaleFactor: 1,
-            storedFallback: stored, deckFallback: deck
+            storedFallback: stored, hostFallback: host, deckFallback: deck
         ) == .init(width: 849, height: 644))
+        #expect(GhosttySurfaceGeometry.initialBackingSize(
+            gtkWidth: 0, gtkHeight: 0, scaleFactor: 1,
+            storedFallback: nil, hostFallback: host, deckFallback: deck
+        ) == .init(width: 420, height: 610))
         #expect(GhosttySurfaceGeometry.initialBackingSize(
             gtkWidth: 0, gtkHeight: 0, scaleFactor: 2,
             storedFallback: (width: 849, height: 0), deckFallback: deck
@@ -83,7 +69,7 @@ struct GhosttySurfaceGeometryTests {
         #expect(GhosttySurfaceGeometry.initialBackingSize(
             gtkWidth: 0, gtkHeight: 0, scaleFactor: 2,
             storedFallback: nil, deckFallback: (width: 0, height: 500)
-        ) == .init(width: 2, height: 2))
+        ) == nil)
     }
 
     @Test("creation prefers the widget's own allocation over the fallback")
@@ -109,22 +95,17 @@ struct GhosttySurfaceGeometryTests {
         ) == .init(width: 100, height: 200))
     }
 
-    @Test("creation still clamps to one when neither source is credible")
-    func initialSizeClampsWithoutACredibleSource() {
+    @Test("creation has no size when neither source is credible")
+    func initialSizeIsUnknownWithoutACredibleSource() {
         #expect(GhosttySurfaceGeometry.initialBackingSize(
             gtkWidth: 0, gtkHeight: 0, scaleFactor: 1, storedFallback: (width: 0, height: 0)
-        ) == .init(width: 1, height: 1))
+        ) == nil)
         #expect(GhosttySurfaceGeometry.initialBackingSize(
             gtkWidth: -4, gtkHeight: -12, scaleFactor: 1, storedFallback: (width: -8, height: -9)
-        ) == .init(width: 1, height: 1))
+        ) == nil)
         #expect(GhosttySurfaceGeometry.initialBackingSize(
             gtkWidth: 0, gtkHeight: 0, scaleFactor: 1, storedFallback: (width: 100, height: 0)
-        ) == .init(width: 1, height: 1))
-        // The clamp is deliberately scale x scale, not a literal 1x1 — byte-identical to the historic
-        // `max(1, gtkWidth) * scale`. Scale 1 cannot observe that choice, so pin it at 2.
-        #expect(GhosttySurfaceGeometry.initialBackingSize(
-            gtkWidth: 0, gtkHeight: 0, scaleFactor: 2, storedFallback: nil
-        ) == .init(width: 2, height: 2))
+        ) == nil)
     }
 
     @Test("a stored frame estimate subtracts the frame's measured chrome")

@@ -34,6 +34,11 @@ final class GhosttySurface: PaneRoleMutableSurface {
     weak var spawnPacer: SpawnPacer?
     var spawnKey: UUID?
     var awaitingSpawnPermit = false
+    var cancelSizeDeadline: (() -> Void)?
+    /// A restored pane can reattach scrollback, which an estimated width would wrap. A pane that is not restored
+    /// has none, and the next control command expects its surface to exist.
+    var waitsForSize = false
+    var restoredSplit: UUID?
     var launchSeed: LinuxPaneLaunchProvider?
     var detachedLaunchCommand: String?
 
@@ -104,8 +109,8 @@ final class GhosttySurface: PaneRoleMutableSurface {
         }
     }
 
-    /// A host-supplied size estimate (logical GTK units) for a surface whose GtkGLArea carries no
-    /// allocation of its own. Set ONLY by `syncOverlay`'s floating branch — see `pushSize`.
+    /// A host-supplied size estimate (logical GTK units), set only for a floating overlay: GTK never lays out its
+    /// hidden frame while its session is backgrounded.
     var sizeFallback: (width: Int32, height: Int32)?
 
     /// Set by the host: the shell process exited.
@@ -240,16 +245,14 @@ final class GhosttySurface: PaneRoleMutableSurface {
         runOnMain { [weak controller] in MainActor.assumeIsolated { controller?.showGLError() } }
     }
 
-    func realizeWidgetIfNeeded() {
-        gtk_widget_realize(W(glArea))
-    }
-
     func applyHostConfigChange() {
         controller?.applySidebarThemeColor()
     }
 
     func createSurface() {
         guard surface == nil, let app = GhosttyApp.shared.app else { return }
+        guard !waitsForSize || hasSettledSize else { awaitSize(); return }
+        cancelPendingCreation()
         if let spawnPacer, let spawnKey {
             awaitingSpawnPermit = !spawnPacer.request(spawnKey)
             guard !awaitingSpawnPermit else { return }
@@ -265,7 +268,7 @@ final class GhosttySurface: PaneRoleMutableSurface {
         }
         cfg.userdata = Unmanaged.passUnretained(self).toOpaque()
         cfg.scale_factor = Double(scale)
-        if let fontSize { cfg.font_size = Float(fontSize) }   // restore a persisted per-session zoom
+        if let size = dashboardFontOverride ?? fontSize { cfg.font_size = Float(size) }
         guard let storage = GhosttySurfaceConfigurationStorage(
             workingDirectory: cwd, command: command, initialInput: initialInput, environment: env
         ) else {
@@ -275,6 +278,10 @@ final class GhosttySurface: PaneRoleMutableSurface {
         }
         configurationStorage = storage
         storage.apply(to: &cfg)
+        if let size = initialSize() {
+            cfg.width = size.width
+            cfg.height = size.height
+        }
         if command != nil {
             cfg.wait_after_command = waitAfterCommand
         }
@@ -295,7 +302,6 @@ final class GhosttySurface: PaneRoleMutableSurface {
         clearCreationFailure()
         syncRendererVisibility()
         ghostty_surface_set_content_scale(surface, Double(scale), Double(scale))
-        pushSize()
         ghostty_surface_set_focus(surface, true)
         applyColorScheme(appearanceSide)   // report the system light/dark scheme (OSC color-scheme queries)
         if waitAfterCommand { reapplySessionConfigIfNeeded() } else { reapplyWatermarkIfNeeded() }
@@ -323,24 +329,6 @@ final class GhosttySurface: PaneRoleMutableSurface {
         guard let label = creationErrorLabel else { return }
         gtk_overlay_remove_overlay(rootWidget, W(label))
         creationErrorLabel = nil
-    }
-
-    /// Size the surface at CREATION — the only path that reaches the fallback, since `createSurface()`
-    /// is guarded by `surface == nil` and every later size change goes through `resize(width:height:)`.
-    /// Precedence: the widget's own allocation, then the stored estimate, then the deck allocation, then
-    /// the clamp. Only the floating overlay needs a STORED estimate — its frame is
-    /// `gtk_widget_set_visible(0)` and never laid out at all while its session is backgrounded, while
-    /// every other surface is in layout and is corrected by the `GtkGLArea::resize` that follows.
-    private func pushSize() {
-        guard let surface else { return }
-        let inputs = GhosttySurfaceGeometry.InitialSizeInputs(
-            gtkWidth: gtk_widget_get_width(W(glArea)),
-            gtkHeight: gtk_widget_get_height(W(glArea)),
-            scaleFactor: gtk_widget_get_scale_factor(W(glArea)),
-            storedFallback: sizeFallback,
-            deckFallback: controller?.deckAllocationSize())
-        GhosttySurfaceGeometry.pushInitialSize(
-            inputs, setSurfaceSize: { ghostty_surface_set_size(surface, $0, $1) })
     }
 
     func render() {
@@ -529,7 +517,7 @@ final class GhosttySurface: PaneRoleMutableSurface {
     }
 
     func resize(width: Int32, height: Int32) {
-        guard let surface else { return }
+        guard let surface else { resumeSizeWait(); return }
         let scale = gtk_widget_get_scale_factor(W(glArea))
         ghostty_surface_set_content_scale(surface, Double(scale), Double(scale))
         let viewport = GhosttySurfaceGeometry.resizedViewport(
@@ -883,6 +871,7 @@ final class GhosttySurface: PaneRoleMutableSurface {
         spawnPacer = nil
         spawnKey = nil
         launchSeed = nil
+        cancelPendingCreation()
         dischargeEngineSurface()
         finishExitCodeCapture()
         ownedConfigs.forEach { ghostty_config_free($0) }
