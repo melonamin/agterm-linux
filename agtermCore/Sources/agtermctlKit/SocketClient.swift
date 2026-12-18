@@ -36,6 +36,8 @@ struct SocketReply {
 /// socket, write the request line, read the single response line, decode it.
 struct SocketClient {
     let path: String
+    /// callTimeout bounds each connect, write and read in seconds; nil waits for the server.
+    var callTimeout: TimeInterval?
 
     /// 64 MiB cap on a response line. Requests stay small; a `session.text --all` response carries the
     /// whole scrollback and can reach several MiB. It comes from our own server, so the cap only guards
@@ -87,6 +89,13 @@ struct SocketClient {
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         #endif
+        if let callTimeout {
+            var limit = timeval()
+            limit.tv_sec = .init(callTimeout)
+            for option in [SO_RCVTIMEO, SO_SNDTIMEO] {
+                setsockopt(fd, SOL_SOCKET, option, &limit, socklen_t(MemoryLayout<timeval>.size))
+            }
+        }
 
         addr.sun_family = sa_family_t(AF_UNIX)
         let pathBytes = path.utf8CString
@@ -195,9 +204,11 @@ struct SocketClient {
         print(formatResponse(reply.response, echoID: echoID, affectedNoun: affectedNoun))
     }
 
-    /// Render a pick or ask open response as the documented `{"id":"…"}` JSON object.
-    static func formatPickID(_ id: String) throws -> String {
-        String(decoding: try JSONEncoder().encode(ControlResult(id: id)), as: UTF8.self)
+    /// Render a pick or ask open response as the documented `{"id":"…"}` JSON object, plus `token` when an agent ask has one.
+    static func formatPickID(_ id: String, token: String? = nil) throws -> String {
+        var result = ControlResult(id: id)
+        result.token = token
+        return String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
     }
 
     /// Render the nested `pick.result` payload itself, rather than the enclosing control response.
@@ -271,6 +282,9 @@ struct SocketClient {
         }
         if let hooks = response.result?.hooks {
             return formatHooks(hooks)
+        }
+        if let remotes = response.result?.remotes {
+            return formatRemotes(remotes)
         }
         if let remote = response.result?.remote {
             return formatRemoteTree(remote)
@@ -484,6 +498,16 @@ struct SocketClient {
             let companions = item.kind == "session" && item.sessionIDs.count > 1
                 ? " +\(item.sessionIDs.count - 1) companion(s)" : ""
             return "\(item.id)  \(item.kind)  \(item.title)\(subtitle)\(companions)"
+        }.joined(separator: "\n")
+    }
+
+    static func formatRemotes(_ remotes: ControlRemoteList) -> String {
+        guard !remotes.entries.isEmpty else { return "(no remotes)" }
+        return remotes.entries.map { entry in
+            var line = entry.destination
+            if entry.label != entry.destination { line += "  " + entry.label }
+            if entry.isSelf == true { line += "  (this Mac)" }
+            return line
         }.joined(separator: "\n")
     }
 

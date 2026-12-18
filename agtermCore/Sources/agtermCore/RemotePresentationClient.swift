@@ -14,6 +14,15 @@ public protocol RemotePresentationTransport: AnyObject {
               onClose: @escaping @MainActor (String) -> Void) -> RemotePresentationLink
 }
 
+/// OriginRename is what became of a rename asked of a session's origin.
+public enum OriginRename: Equatable, Sendable {
+    /// local: the origin takes no renames, so the session is renamed on this Mac as before.
+    case local
+    case refused(String)
+    /// accepted: the origin applied it, and `RemotePresentationEffects.renamed` already recorded its name here.
+    case accepted
+}
+
 /// What a client does with what arrives. The app supplies these, since showing a HUD or a notification
 /// needs AppKit.
 public struct RemotePresentationEffects {
@@ -26,6 +35,10 @@ public struct RemotePresentationEffects {
     public var sound: @MainActor (PresentationSound) -> Void
     public var connection: @MainActor (RemotePresentationConnection) -> Void
     public var context: @MainActor (String?) -> Void
+    /// name carries the origin's manual name, `""` for none; a snapshot sends it too, nil from an origin that predates it.
+    public var name: @MainActor (String?) -> Void
+    /// appearance carries the origin's terminal look; a snapshot sends it too, nil from an origin that sends none.
+    public var appearance: @MainActor (PresentationAppearance?) -> Void
     /// info carries the origin's sidebar info line, nil for none; a snapshot sends it too.
     public var info: @MainActor (PresentationInfo?) -> Void
     public var layout: @MainActor (PresentationLayout) -> Void
@@ -59,13 +72,26 @@ public struct RemotePresentationEffects {
     public var mail: @MainActor (PresentationMail?) -> Void
     /// companions is the origin's companion membership of the session; nil from a snapshot that carries none.
     public var companions: @MainActor (PresentationCompanions?) -> Void
+    /// progress reports one of the origin's panes as a `session.progress` write left it; a snapshot sends each pane.
+    public var progress: @MainActor (PresentationProgress) -> Void
+    /// jobProgress is a `session.progress` write to an overlay job this Mac presents.
+    public var jobProgress: @MainActor (PresentationJobProgress) -> Void
+    /// leadDevices replaces the devices leading the origin's panes, by origin pane.
+    public var leadDevices: @MainActor ([UUID: PresentationDevice]) -> Void
     /// leads is the set of the origin's panes this Mac leads, read whenever the client checks for a change.
     public var leads: @MainActor () -> Set<UUID>
+    /// viewed is the set of the origin's panes this Mac shows while in use, read at each tick.
+    public var viewed: @MainActor () -> Set<UUID>
+    /// inUse is whether this Mac is in use, read at each tick; nil for a viewer that is not a Mac.
+    public var inUse: @MainActor () -> Bool?
     /// ended reports the origin removed the session for good, or, for an observer, that the origin's hello left out the
     /// companions kind; either way the client has stopped and never reconnects.
     public var ended: @MainActor () -> Void
     /// acked reports the origin's answer to `RemotePresentationClient.ping`.
     public var acked: @MainActor () -> Void
+    /// renamed reports the origin accepted this Mac's rename, with its manual name after it, `""` for none; the client
+    /// calls it before `rename` returns, in stream order with the frames around the answer.
+    public var renamed: @MainActor (String) -> Void
     public var warn: @MainActor (String) -> Void
 
     public init(status: @escaping @MainActor (PresentationStatus?) -> Void,
@@ -74,6 +100,8 @@ public struct RemotePresentationEffects {
                 notify: @escaping @MainActor (PresentationNotify) -> Void,
                 connection: @escaping @MainActor (RemotePresentationConnection) -> Void,
                 context: @escaping @MainActor (String?) -> Void = { _ in },
+                name: @escaping @MainActor (String?) -> Void = { _ in },
+                appearance: @escaping @MainActor (PresentationAppearance?) -> Void = { _ in },
                 info: @escaping @MainActor (PresentationInfo?) -> Void = { _ in },
                 mode: @escaping @MainActor (PresentationMode) -> Void = { _ in },
                 askRequest: @escaping @MainActor (PresentationAsk) -> Bool = { _ in false },
@@ -95,9 +123,15 @@ public struct RemotePresentationEffects {
                 message: @escaping @MainActor (PresentationMessage) -> Void = { _ in },
                 mail: @escaping @MainActor (PresentationMail?) -> Void = { _ in },
                 companions: @escaping @MainActor (PresentationCompanions?) -> Void = { _ in },
+                progress: @escaping @MainActor (PresentationProgress) -> Void = { _ in },
+                jobProgress: @escaping @MainActor (PresentationJobProgress) -> Void = { _ in },
+                leadDevices: @escaping @MainActor ([UUID: PresentationDevice]) -> Void = { _ in },
                 leads: @escaping @MainActor () -> Set<UUID> = { [] },
+                viewed: @escaping @MainActor () -> Set<UUID> = { [] },
+                inUse: @escaping @MainActor () -> Bool? = { nil },
                 ended: @escaping @MainActor () -> Void = {},
                 acked: @escaping @MainActor () -> Void = {},
+                renamed: @escaping @MainActor (String) -> Void = { _ in },
                 warn: @escaping @MainActor (String) -> Void) {
         self.status = status
         self.snapshotStatus = snapshotStatus
@@ -106,6 +140,8 @@ public struct RemotePresentationEffects {
         self.sound = sound
         self.connection = connection
         self.context = context
+        self.name = name
+        self.appearance = appearance
         self.info = info
         self.layout = layout
         self.mode = mode
@@ -126,9 +162,15 @@ public struct RemotePresentationEffects {
         self.message = message
         self.mail = mail
         self.companions = companions
+        self.progress = progress
+        self.jobProgress = jobProgress
+        self.leadDevices = leadDevices
         self.leads = leads
+        self.viewed = viewed
+        self.inUse = inUse
         self.ended = ended
         self.acked = acked
+        self.renamed = renamed
         self.warn = warn
     }
 }
@@ -171,22 +213,45 @@ public final class RemotePresentationClient {
     private var originKinds: Set<String> = []
     /// sentLeads is the lead set last reported on the current link, nil until the first report.
     private var sentLeads: Set<UUID>?
+    private var sentViews: Set<UUID> = []
+    private var sentInUse: Bool?
+    private var sentViewsAt: Date?
+    /// heldPanes are the origin panes whose question waits on the phone list, as the current link last said.
+    private var heldPanes: Set<UUID> = []
+    /// renames are the renames sent on the current link and not answered yet, by request id.
+    private var renames: [Int: (deadline: Date, done: CheckedContinuation<OriginRename, Never>)] = [:]
+    private var lastRename = 0
 
-    /// observerKinds are all an observer asks for: an origin's companion membership and the session's end.
-    public static let observerKinds = [PresentationHub.companionsKind, PresentationHub.endedKind]
+    static let renameTimeout: TimeInterval = 10
+
+    /// observerKinds are all an observer asks for: an origin's companion membership, the session's end, and a view
+    /// report saying whether this Mac is in use.
+    public static let observerKinds = [PresentationHub.companionsKind, PresentationHub.endedKind, PresentationHub.viewReportKind]
 
     /// observer is a client that only follows the origin's companion membership, for a row the origin shows its asks
-    /// and pages to itself: it never asks for the presenter role and answers nothing but pings.
+    /// and pages to itself: it never asks for the presenter role, answers nothing but pings, and reports only whether
+    /// this Mac is in use.
     public let observer: Bool
+    /// activeMirror is a client that reports its leads and answers what it is handed, and never asks for the presenter role.
+    public let activeMirror: Bool
+    private let kinds: [String]
+    private let device: PresentationDevice?
 
+    /// `kinds` replaces the default hello kinds as given. `acceptsFiles` adds `page.accept` only to the default
+    /// presenter kinds: a client says so when its page renderer takes drops and pastes as paths.
     public init(argv: [String], presentationVersion: Int?, transport: RemotePresentationTransport,
-                effects: RemotePresentationEffects, now: @escaping () -> Date = Date.init, observer: Bool = false) {
+                effects: RemotePresentationEffects, now: @escaping () -> Date = Date.init, observer: Bool = false,
+                activeMirror: Bool = false, acceptsFiles: Bool = false, kinds: [String]? = nil, device: PresentationDevice? = nil) {
         self.argv = argv
         self.presentationVersion = presentationVersion
         self.transport = transport
         self.effects = effects
         self.now = now
         self.observer = observer
+        self.activeMirror = activeMirror
+        self.device = device
+        self.kinds = kinds ?? (observer ? Self.observerKinds
+            : PresentationHub.supportedKinds.filter { acceptsFiles || $0 != PresentationHub.pageAcceptKind })
     }
 
     /// Opens the stream. An origin that predates the protocol is never launched at all.
@@ -222,6 +287,13 @@ public final class RemotePresentationClient {
     /// status clears as the presenter does.
     public var claimsLead: Bool { originSupports(PresentationHub.leadReportKind) && sentLeads?.isEmpty == false }
 
+    /// handBack returns the question the origin holds for its `pane` to the agent, false when it holds none there.
+    public func handBack(pane: UUID) -> Bool {
+        guard let link, originKinds.contains(PresentationHub.heldQuestionKind), heldPanes.remove(pane) != nil else { return false }
+        send(.handBack(PresentationHandBack(pane: pane)), on: link)
+        return true
+    }
+
     /// refreshLeads reports the panes this Mac leads to an origin that takes lead reports, when they differ from
     /// what the current link last reported.
     public func refreshLeads() {
@@ -248,8 +320,42 @@ public final class RemotePresentationClient {
         return true
     }
 
+    /// rename asks the origin to set its manual name to `name`. It answers `local` when the origin takes no renames, so
+    /// the caller renames here, and is refused while the stream is not up or another Mac presents the session.
+    public func rename(_ name: String) async -> OriginRename {
+        guard presentationVersion != nil, !observer else { return .local }
+        guard let link, connection == .connected else { return .refused(RenameError.notConnected) }
+        guard originKinds.contains(PresentationHub.nameKind) else { return .local }
+        guard mode == .presenter || claimsLead else { return .refused(RenameError.notPresenter) }
+        let canonical = TerminalText.sanitized(name).trimmedOrNil ?? ""
+        guard canonical.unicodeScalars.count <= PresentationRename.maxNameScalars else { return .refused(RenameError.tooLong) }
+        lastRename += 1
+        let id = lastRename
+        let deadline = now().addingTimeInterval(Self.renameTimeout)
+        return await withCheckedContinuation { done in
+            renames[id] = (deadline, done)
+            send(.rename(PresentationRename(id: id, name: canonical)), on: link)
+        }
+    }
+
+    private func finishRename(_ result: PresentationRenameResult) {
+        guard let pending = renames.removeValue(forKey: result.id) else { return }
+        if let error = result.error { return pending.done.resume(returning: .refused(error)) }
+        effects.renamed(result.name ?? "")
+        pending.done.resume(returning: .accepted)
+    }
+
+    // an unanswered rename may still have been applied, so it is refused as unconfirmed, never as failed
+    private func expireRenames(before cutoff: Date) {
+        for (id, pending) in renames where pending.deadline <= cutoff {
+            renames[id] = nil
+            pending.done.resume(returning: .refused(RenameError.unconfirmed))
+        }
+    }
+
     /// Reconnects when a retry is due and drops a link that has gone quiet.
     public func tick() {
+        expireRenames(before: now())
         guard running else { return }
         if link != nil, now().timeIntervalSince(lastFrameAt) > Self.staleAfter {
             fail("no frames for \(Int(Self.staleAfter)) seconds")
@@ -258,6 +364,25 @@ public final class RemotePresentationClient {
         if link == nil, let retryAt, now() >= retryAt { launch() }
         // a binding the catalog or a restore rewrote changes the set with no event of its own
         refreshLeads()
+        refreshViews()
+    }
+
+    /// viewRefresh is how often a view report naming a pane or a Mac in use is repeated, inside the origin's
+    /// `PresentationHub.viewLife`.
+    static let viewRefresh: TimeInterval = 5
+
+    /// refreshViews reports the panes this Mac shows while in use, and whether it is in use, to an origin that takes
+    /// view reports, on a change and again every `viewRefresh` while any is shown or the Mac is in use.
+    func refreshViews() {
+        guard let link, originKinds.contains(PresentationHub.viewReportKind) else { return }
+        let views = effects.viewed()
+        let inUse = effects.inUse()
+        let due = sentViewsAt.map { now().timeIntervalSince($0) >= Self.viewRefresh } ?? true
+        guard views != sentViews || inUse != sentInUse || ((!views.isEmpty || inUse == true) && due) else { return }
+        sentViews = views
+        sentInUse = inUse
+        sentViewsAt = now()
+        send(.viewReport(PresentationViewReport(panes: views.sorted { $0.uuidString < $1.uuidString }, inUse: inUse)), on: link)
     }
 
     /// Takes one line from the link opened by `launch`. One from an earlier launch is dropped.
@@ -307,12 +432,21 @@ public final class RemotePresentationClient {
             effects.snapshotStatus(snapshot.status)
             effects.hud(snapshot.hud)
             effects.context(snapshot.context)
+            effects.name(snapshot.name)
+            effects.appearance(snapshot.appearance)
             effects.info(snapshot.info)
             effects.mail(snapshot.mail)
             effects.companions(snapshot.companions)
+            effects.leadDevices(snapshot.leadDevices?.devices ?? [:])
+            heldPanes = Set(snapshot.heldPanes?.panes ?? [])
+            // after the respawn effect, which replaces a pane held at its exit, or the new shell's report is dropped
             if let respawns = snapshot.respawns { effects.respawns(respawns, true) }
+            snapshot.progress?.forEach(effects.progress)
         case .status(let status): effects.status(status)
         case .context(let context): effects.context(context)
+        case .name(let name): effects.name(name)
+        case .appearance(let appearance): effects.appearance(appearance)
+        case .renameResult(let result): finishRename(result)
         case .info(let info): effects.info(info)
         case .layout(let layout): applyLayout(layout)
         case .hud(let hud): effects.hud(hud)
@@ -320,16 +454,21 @@ public final class RemotePresentationClient {
         case .message(let message): effects.message(message)
         case .mail(let mail): effects.mail(mail)
         case .companions(let companions): effects.companions(companions)
+        case .progress(let progress): effects.progress(progress)
+        case .jobProgress(let progress): effects.jobProgress(progress)
+        case .leadDevices(let devices): effects.leadDevices(devices.devices)
+        case .heldPanes(let held): heldPanes = Set(held.panes)
         case .sound(let sound): effects.sound(sound)
         case .ping: send(.ack, on: link)
         // an origin that predates the role answers mirror, and nothing is asked of it
         case .hello(let answer):
             originKinds = Set(answer.kinds)
-            if answer.mode == .presenter { send(.presenterAcquire, on: link) }
+            if answer.mode == .presenter, !activeMirror { send(.presenterAcquire, on: link) }
             refreshLeads()
+            refreshViews()
         case .presenterGranted: report(.presenter)
         case .presenterRefused: report(.mirror)
-        case .presenterVacant: if mode != .presenter { send(.presenterAcquire, on: link) }
+        case .presenterVacant: if mode != .presenter, !activeMirror { send(.presenterAcquire, on: link) }
         case .askRequest(let ask):
             if !effects.askRequest(ask) { send(.askRejected(PresentationAskRef(id: ask.id, owner: ask.owner, offer: ask.offer)), on: link) }
         case .askDismiss(let ref): effects.askDismiss(ref)
@@ -362,7 +501,8 @@ public final class RemotePresentationClient {
                 }
             }
         case .ack: effects.acked()
-        case .presenterAcquire, .leadReport, .linkClick, .statusClear, .statusSeen, .askResolve, .askRejected, .pickResolve, .pickRejected, .overlayRejected,
+        case .presenterAcquire, .leadReport, .viewReport, .handBack, .linkClick, .statusClear, .statusSeen, .askResolve, .askRejected, .pickResolve, .pickRejected, .overlayRejected,
+             .rename,
              .overlayClosed, .unknown,
              .pageRejected, .pageClosed, .pageState, .pageResult:
             break
@@ -414,8 +554,8 @@ public final class RemotePresentationClient {
             onLine: { [weak self] line in self?.receive(line, launch: launch) },
             onClose: { [weak self] reason in self?.linkClosed(reason: reason, launch: launch) })
         link = opened
-        let hello = PresentationHello(version: PresentationCodec.version, kinds: observer ? Self.observerKinds : PresentationHub.supportedKinds,
-                                      mode: observer ? .mirror : .presenter)
+        let hello = PresentationHello(version: PresentationCodec.version, kinds: kinds, mode: observer || activeMirror ? .mirror : .presenter,
+                                      device: device?.rawValue)
         send(.hello(hello), on: opened)
     }
 
@@ -433,10 +573,15 @@ public final class RemotePresentationClient {
     }
 
     private func dropLink() {
+        expireRenames(before: .distantFuture)
         link?.stop()
         link = nil
         originKinds = []
         sentLeads = nil
+        sentViews = []
+        sentInUse = nil
+        sentViewsAt = nil
+        heldPanes = []
     }
 
     private func send(_ body: PresentationFrame.Body, on link: RemotePresentationLink) {

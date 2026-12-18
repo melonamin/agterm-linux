@@ -10,6 +10,7 @@ paths:
 - OSC 9/777 reaches `GHOSTTY_ACTION_DESKTOP_NOTIFICATION`; copy its call-scoped C strings immediately,
   recover the `GhosttySurfaceView`, and call `NotificationManager.notify`. `GHOSTTY_ACTION_RING_BELL`
   is not a notification source.
+- OSC 9;4 progress is not a notification: it raises no badge, banner or sound. [[control-api]] Progress owns it.
 - `NotificationManager` is an `@MainActor` singleton and `@preconcurrency`
   `UNUserNotificationCenterDelegate`. It resolves `Session` and `PaneRole` by surface identity, applies
   suppression, always increments `unseenCount`, and posts only when `bannersEnabled`. Authorization is
@@ -23,8 +24,7 @@ paths:
   Lower levels are not persisted by default, so post-event `log show --last 30m` depends on notice.
   When banners are off, return
   `ControlNotify.bannersOffNote` in `result.text`; plain `ok` cannot distinguish suppression from failure.
-  This follows the `session.restore` note precedent. `NotifyBannersUITests` seeds
-  `notificationsEnabled` through `ControlAPITestCase.seededSettings`; there is no runtime settings command.
+  This follows the `session.restore` note precedent; there is no runtime settings command.
 - Suppress only when `TerminalNotification.shouldDeliver` sees both an active app and the firing surface
   as the key window's first responder. Do not use `AppActions.focusedSurface()`: its active-session
   fallback mistakes sidebar focus for viewing the pane.
@@ -34,8 +34,7 @@ paths:
   the session, clear its badge, derive its workspace, focus the pane, and raise its window through
   `WindowRegistry.raise`, which deminiaturizes first. Unknown sessions only activate; a missing split
   falls back to primary. Activation and first-responder changes do not order a background window front.
-  XCUITest cannot drive the notification delegate, so verify clicks manually; `testWindowMinimizeAndRestore`
-  covers the raise mechanism. Internal `reveal` composes controllable selection and is keep-in-sync exempt.
+  XCUITest cannot drive the notification delegate, so verify clicks and the raise manually. Internal `reveal` composes controllable selection and is keep-in-sync exempt.
 
 ## Badges
 
@@ -72,8 +71,7 @@ paths:
   Bounce after every unseen increment in OSC and control paths, independent of banners. Both requests are
   no-ops while frontmost, so no extra app-active gate is needed.
 - `SettingsModel.applyDockBounce` mirrors the setting into `NotificationManager`; it is neither a Ghostty
-  key nor rendered chrome. The GUI-only picker is keep-in-sync exempt. Bounce is visually verified;
-  tests cover tolerant settings round-trip and `SettingsUITests.testDockBouncePickerPersists`.
+  key nor rendered chrome. The GUI-only picker is keep-in-sync exempt. Bounce is visually verified.
 - `notificationSoundName` is nil/empty for silence or a system sound name. Attach it as
   `UNNotificationSound` to both OSC and control banners; do not use raw `NSSound` (#232). Sound must obey
   banners, authorization, and Focus, unlike badge and bounce. Assume `.aiff` without an extension;
@@ -129,7 +127,7 @@ paths:
   without `view.session`. `AgentIndicator.clearedBy` takes the key's kind (`InterruptKeystroke.classify`:
   interrupt, submit for a bare Return or keypad Enter, else other) and the `StatusReset` mode: blocked and
   completed clear on any key under `firstKey`, on submit alone under `enter`, never under `never`;
-  under `enter` an interrupt also clears blocked, since a cancelled prompt fires no hook; active
+  under `enter` an interrupt also clears blocked, so a cancelled prompt does not stay blocked; active
   clears on interrupt in every mode; and only when the key's pane owns the status. Thus foreground typing
   cannot clear another pane's status. An interrupt also ends its own pane's retained activity when the row
   shows another pane's status (`AppStore.clearStatus(by:)`).
@@ -156,14 +154,13 @@ paths:
   from that pane leaves nothing. Only per-pane status storage fixes that; discussion #517 tracks it.
 - Interrupt means Esc (`keyCode == 53`) or bare Ctrl-C: control with no command/option/shift and either
   character `c` or physical key code 8. Physical matching covers non-Latin layouts; character matching
-  covers Dvorak; excluding shift preserves Ctrl-Shift-C. Keep the full host-free truth table in
-  `InterruptKeystrokeTests`.
+  covers Dvorak; excluding shift preserves Ctrl-Shift-C.
 - On pane teardown, `closeSplit`, `closePrimaryPane`, and `closeScratch` clear status and activity owned by the
   removed `.right`, `.left`/nil, or `.scratch` pane, respectively, as they do search state.
-- Input clearing covers the hookless Esc/Ctrl-C decline and completed re-engagement. It must also clear
-  active on quick interrupt: Esc/manual decline emits neither `Stop` nor `PostToolUse`, and a prompt
-  `PermissionRequest` does not cover turns blocked only through `Notification[permission_prompt]`,
-  about six seconds after the last keystroke.
+- Input clearing covers an Esc/Ctrl-C decline and completed re-engagement, and clears active on an
+  interrupt, so a cancel no status hook reports still clears. A prompt `PermissionRequest` does not
+  cover turns blocked only through `Notification[permission_prompt]`, about six seconds after the last
+  keystroke.
   The main thread's `PostToolUse` reasserts `active --blink` after an answered prompt; a subagent's is
   `--if-idle` and cannot. cmux can observe its
   own permission UI and herdr scrapes PTY state; agterm does neither.

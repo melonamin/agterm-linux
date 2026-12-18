@@ -7,8 +7,39 @@ import agtermCore
 struct Keymap: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Keymap commands.",
-        subcommands: [Reload.self, List.self, Run.self]
+        subcommands: [Reload.self, List.self, Run.self, Check.self]
     )
+
+    struct Check: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Check a keymap file for errors without loading it.",
+            discussion: """
+            Parses FILE with the parser agterm itself uses and prints each diagnostic `keymap list` would \
+            show for it, or `ok` when there are none. Exits 1 on any diagnostic, and when FILE is missing, \
+            unreadable or not UTF-8. The running app is neither needed nor touched, so a change can be \
+            checked before it replaces the live keymap.conf.
+            """
+        )
+        @Argument(help: "The keymap file to check.") var file: String
+
+        func run() throws {
+            let text: String
+            do {
+                text = try String(contentsOfFile: file, encoding: .utf8)
+            } catch {
+                throw SocketClientError("could not read \(file): \(error.localizedDescription)")
+            }
+            let report = Self.report(parseKeymap(text).diagnostics)
+            print(report.text)
+            if !report.clean { throw ExitCode(1) }
+        }
+
+        static func report(_ diagnostics: [KeymapDiagnostic]) -> (text: String, clean: Bool) {
+            guard !diagnostics.isEmpty else { return ("ok", true) }
+            let lines = diagnostics.map { SocketClient.diagnosticLine(line: $0.line, message: $0.message) }
+            return (lines.joined(separator: "\n"), false)
+        }
+    }
 
     struct Run: RequestCommand {
         static let configuration = CommandConfiguration(
@@ -157,24 +188,21 @@ struct Restore: ParsableCommand {
 
     struct Capture: RequestCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Capture every pane's running command now, so a forced exit restores it.",
+            abstract: "Capture every pane's running command now.",
             discussion: """
-            agterm captures the running commands when it quits, so an exit that never gets there leaves \
-            every pane restoring a plain shell: a force quit, a crash, a hard reset, a power loss. This \
-            runs the same capture on demand, app-global across every open window, and prints how many \
-            panes had a command to capture. Consumption is unchanged: the next launch arms each captured \
-            command once and clears it.
+            agterm captures the running commands every 5 minutes and when it quits. This runs the quit \
+            capture on demand, app-global across every open window, and prints how many panes had a \
+            command to capture. The next launch arms each captured command once and clears it.
 
-            A capture is only as fresh as its last run, so a pager or a build that has finished since still \
-            re-runs after a crash. "restore clear" drops every captured command, and restore-denylist.conf \
-            in the config directory keeps a named program from re-running at all.
+            A command that finished since the last capture may run again after a crash. \
+            restore-denylist.conf in the config directory blocks replay of captured commands by program name.
 
             Typed at a prompt it records ITSELF: while it runs it is that pane's foreground process, so that \
             pane comes back running the capture command. Bind it or run it from a scheduled job rather than \
             by hand; "restore clear" is app-global, so it is no per-pane undo.
 
-            This command is available only when this launch is in rerun mode. In fresh-shell or live mode \
-            it fails and names the active mode.
+            This command needs rerun configured for the next launch. With fresh shells or live configured \
+            it fails and names that mode.
             """)
         // app-global, like `restore clear`: every open window, so no `--window` selector.
         @OptionGroup var options: BasicOptions
@@ -196,7 +224,7 @@ struct Restore: ParsableCommand {
             so no setting can retrofit a shell that is already running.
 
             fresh shells (none) re-spawns each pane in its saved directory. re-run (rerun) starts the \
-            command each pane had at the last clean quit. live keeps the actual processes alive.
+            command each pane was last captured running. live keeps the actual processes alive.
 
             Switching away from live and restarting ends every detached live process in this state \
             directory. If live was requested but could not be used, the reason is reported here.
@@ -220,10 +248,12 @@ struct Restore: ParsableCommand {
 
     struct Clear: RequestCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Clear every session's saved foreground command so the next restart restores plain shells.",
+            abstract: "Clear every session's saved foreground command.",
             discussion: """
-            This is app-global and CAPTURE-scoped: it drops the foreground commands agterm captured at \
-            quit, across every open window, and leaves per-session restore-command overrides alone.
+            This is app-global and CAPTURE-scoped: it drops the foreground commands agterm captured, \
+            across every open window, and leaves per-session restore-command overrides alone. In rerun and \
+            live mode the next automatic capture, every 5 minutes or at quit, records again what is \
+            still running.
 
             Not to be confused with `agtermctl session restore --clear`, which is per-session and \
             OVERRIDE-scoped: it drops one pane's pinned command so that pane goes back to auto-capture.
@@ -419,7 +449,7 @@ struct Dashboard: RequestCommand {
         """) var ids: [String] = []
     @Option(name: .customLong("font-size"), help: "Absolute cell font size in points (mutually exclusive with --auto-size).") var fontSize: Double?
     @Flag(name: .long, help: "Size cells relative to the Settings default font, shrinking as the grid grows.") var autoSize = false
-    @Flag(name: .long, help: "Populate the grid from the window's most-recently-used sessions (up to 9).") var mru = false
+    @Flag(name: .long, help: "Populate the grid from the window's most-recently-used sessions, limited to the flagged view or workspace filter while one is on (up to 9).") var mru = false
     @Flag(name: .long, help: "Close the open dashboard (takes no ids, --mru, or font options).") var close = false
     @OptionGroup var options: ClientOptions
 
@@ -626,7 +656,7 @@ struct ModalCommandRunner {
             throw ExitCode.failure
         }
         if noBlock {
-            output(try SocketClient.formatPickID(id))
+            output(try SocketClient.formatPickID(id, token: opened.response.result?.token))
             return
         }
         var pendingPolls = 0
@@ -708,7 +738,8 @@ struct ModalCommandRunner {
 struct Sidebar: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Sidebar visibility and view mode.",
-        subcommands: [Visibility.self, Mode.self, FlaggedLayout.self, Density.self, Expand.self, Collapse.self, Width.self],
+        subcommands: [Visibility.self, Mode.self, FlaggedLayout.self, Density.self, WorkspaceWeight.self, Expand.self,
+                      Collapse.self, Width.self],
         defaultSubcommand: Visibility.self
     )
 
@@ -774,6 +805,24 @@ struct Sidebar: ParsableCommand {
 
         func makeRequest() throws -> ControlRequest {
             ControlRequest(cmd: .sidebarDensity, args: ControlArgs(mode: density))
+        }
+    }
+
+    /// app-wide, so no `--window`.
+    struct WorkspaceWeight: RequestCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "workspace-weight", abstract: "Workspace name weight in the sidebar (light|regular|medium|semibold|bold).")
+        @Argument(help: "Weight: light, regular (like session names), medium (default), semibold, or bold.") var weight: String
+        @OptionGroup var options: BasicOptions
+
+        func validate() throws {
+            guard SidebarWorkspaceWeight(rawValue: weight) != nil else {
+                throw ValidationError("weight must be light, regular, medium, semibold, or bold")
+            }
+        }
+
+        func makeRequest() throws -> ControlRequest {
+            ControlRequest(cmd: .sidebarWorkspaceWeight, args: ControlArgs(mode: weight))
         }
     }
 

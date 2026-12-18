@@ -91,7 +91,7 @@ extension GhosttySurfaceView {
     /// which reads as an empty string. Region: the visible screen by default, the whole screen plus scrollback
     /// when `all` or `lines` is set; `lines` keeps the last N CONTENT lines (trailing blank grid rows trimmed).
     /// Ignores focus and copies-then-frees the buffer like `readSelection`; UTF-8 only, no per-cell color or
-    /// SGR. Covered by the `session.text` XCUITest e2e, which needs a live surface.
+    /// SGR.
     func readScreenText(all: Bool, lines: Int?) -> String? {
         guard let surface else { return nil }
         // a zero-init ghostty_point_s is GHOSTTY_POINT_ACTIVE / GHOSTTY_POINT_COORD_EXACT (both enum 0), not
@@ -241,7 +241,12 @@ extension GhosttySurfaceView {
     /// per pane, since split/scratch pane sizes are live-only and otherwise unobservable.
     func currentFontSize() -> Double? {
         guard let surface else { return nil }
-        let size = Double(ghostty_surface_inherited_config(surface, GHOSTTY_SURFACE_CONTEXT_WINDOW).font_size)
+        let config = ghostty_surface_inherited_config(surface, GHOSTTY_SURFACE_CONTEXT_WINDOW)
+        // libghostty dupes the inherited cwd with its global allocator on every call
+        if let cwd = config.working_directory {
+            ghostty_string_free(ghostty_string_s(ptr: cwd, len: UInt(strlen(cwd)), sentinel: true))
+        }
+        let size = Double(config.font_size)
         return size > 0 ? size : nil
     }
 }

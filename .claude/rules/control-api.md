@@ -36,8 +36,8 @@ paths:
 - New commands are dispatcher-first (#78). `ControlDispatcher` owns parsing, validation, error text, and
   response shape; `ControlActions` supplies resolution and effects. Nil falls through only for unmigrated
   commands. Never add validation to the fallback switch.
-- Every change needs protocol/round-trip types, dispatcher and app action, CLI, and dispatcher/CLI/e2e
-  tests. State writes also need tree/window read-back, nil omission tests, and population coverage.
+- Every change needs protocol types, dispatcher and app action, and CLI. State writes also need tree/window
+  read-back.
 - An action whose only effect is a system-pasteboard write gets no control command. The socket never
   writes the user's clipboard — `session copy` returns the selection so it does not have to,
   `session paste` reads it as input — and returning the value instead duplicates what `tree` carries.
@@ -54,8 +54,19 @@ paths:
   otherwise wait 600 s, holding the agent's step on a stalled socket. A re-run adds it to a Claude entry
   that matches the generated command byte for byte and has no `timeout`; a re-run regenerates the
   Codex managed block whole.
-- Claude maps prompt/tool work to `active --blink`, Stop to `completed --auto-reset`, and a permission
-  request to blocked. `PermissionRequest` fires as the prompt opens.
+- Claude maps prompt/tool work to `active --blink`, Stop to `completed --auto-reset`, Interrupt to idle, and a
+  permission request to blocked. `PermissionRequest` fires as the prompt opens.
+  `Interrupt` (2.1.335) covers a cancel with no key in the pane; an Esc sent with `session type` was measured.
+  A remote client's cancel and a permission stop also fire it, read from the binary, which also skips it while the
+  remote flag `tengu_jolly_tulip` (default on) is off.
+  A queued prompt or an automatic notification turn can start right after it, so its idle can land after that
+  turn's active; the row then reads idle until the turn's next status write.
+  Claude Code 2.1.100 and older ignore a whole `settings.json` that names an unknown event, so the merge writes
+  `Interrupt` only when `claude --version` read at install time says 2.1.101 or later
+  (`AgentHooksInstall.claudeReadsUnknownHookEvents`); an unread version skips that entry alone, reported in the one
+  Claude line, not as a warning. The Mac reads it through its own login-shell probe (`ClaudeVersionProbe`), apart
+  from the OpenCode one so a stalled `claude` costs no other agent's paths; agterm-server runs it from PATH.
+  2.1.101 to 2.1.334 skip the event and run the other hooks; 2.1.334 also warns on stderr at every start.
   `Notification[permission_prompt]` waits about six idle seconds and stays for the sandboxed network
   prompt, which `PermissionRequest` skips. The main thread's PostToolUse clears a prior block because there is
   no answer event; a subagent's cannot, being `--if-idle`.
@@ -66,16 +77,36 @@ paths:
   so `--auto-reset` cannot idle the row. Anything else, an unreadable payload included, posts argv.
   `AGTERM_CLAUDE_IGNORE_SHELLS=1` (exactly `1`) in Claude's environment drops shells from that running set; it is a
   hook-local knob because the hook decides before the status reaches the app, and agterm-server has no settings to read.
+- `agterm-claude-question.sh` is Claude's `PreToolUse` hook for `AskUserQuestion` and execs `agtermctl agent-question`
+  (hidden), whose stdout is the hook's decision; empty output leaves the question to Claude. With no `agterm-phone:` line
+  in `$HOME/.ssh/authorized_keys` the script exits before the worker walk, and `agent-question` checks the parsed file again
+  before it reads the payload (bounded in size and time). It opens each question and a
+  review with `ask.agent` under one 3500 s deadline (hook timeout `questionHookTimeout`, 3600 s), so it answers at once
+  when the question cannot be held. It posts `blocked` itself after the first admission, since no status hook runs while it
+  holds. It is the one generated Claude entry outside `claudeHooks`: the merge finds it by its script path and leaves
+  every other `PreToolUse` entry alone. Esc in Claude's terminal SIGTERMs it, and Claude records the question declined.
+  Claude Code writes the `tool_use`, and the text before it in that response, to `transcript_path` only after the hook
+  returns (measured on 2.1.341), so the hook cannot read the question's preamble there.
 - `agent-owner.sh` holds the worker walk the Claude, Codex, agy and Copilot adapters source
   (Codex after its watcher entry, before any token or status write); its `is_agent` list must keep every
-  hook-driven agent and the `AGTERM_AGENT_RE` default, which `ClaudeStatusHookTests` pins.
+  hook-driven agent and the `AGTERM_AGENT_RE` default.
 - agy (installed only when `~/.gemini/config` exists) maps PreInvocation to `active --blink`, PreToolUse on
   `ask_question|ask_permission` to blocked, and Stop to completed, or `active --blink` while `fullyIdle` is false
   unless `AGTERM_AGY_IGNORE_BACKGROUND=1`. agy parses every hook's stdout as JSON, so the adapter prints its reply
   first. Measured on 1.5.16: PreToolUse's `allow` leaves the tool to agy's own permission prompt (the bundled hooks
   reference says it auto-approves; it does not), SessionStart fires only with the first prompt, Esc and exit fire no
-  hook, and a daemon server leaves `fullyIdle` true. The named hook `agterm-status` is replaced only when every
-  command in it is `AgentHooksInstall.Agy.isAdapterCommand`: our adapter's or the cookbook's path plus one action.
+  hook, and a daemon server leaves `fullyIdle` true. Measured on 1.5.20: a subagent's hooks run in the root's
+  process with their own `conversationId`, no parent field, and `lastUserInput` the empty string, so every
+  `active` such an event posts adds `--if-idle`. `fullyIdle` is per conversation: a child's Stop arrives `true`
+  while the root is mid-turn, yet is often the only final event after the root's last Stop said `false`, so it
+  still completes, over a same-pane blocked too.
+  A command approval prompt and the trust prompt fire no hook.
+  The named hook `agterm-status` is replaced only when every command in it is
+  `AgentHooksInstall.Agy.isAdapterCommand`: our adapter's or the cookbook's path plus one action.
+  To capture agy hook payloads, no agterm instance is needed: agy also loads `<workspace>/.agents/hooks.json`,
+  so a logger hook there, run with every `AGTERM_*` variable unset (the installed adapter then exits on
+  its `AGTERM_SESSION_ID` check), records real payloads. `agy -p` covers subagent and Stop cases; an
+  approval prompt needs an interactive companion with auto mode cycled off (shift+tab).
 - Copilot CLI (installed only when `~/.copilot`, or `COPILOT_HOME` resolved like `CODEX_HOME`, exists) gets
   its own `hooks/agterm-status.json`, rewritten only while every hook in it is our adapter plus one action.
   The adapter reads the payload as the Claude one does and maps prompt and finished tools to `active --blink`
@@ -97,7 +128,7 @@ paths:
   user hooks, and invalid TOML untouched; show manual instructions for the last two. Require `/hooks`
   review for command-hook changes.
 - Every install-result alert line stays ONE LINE and embeds no generated block; two or three sentences on
-  that line are fine, and `AgentHooksInstallerTests` pins exactly that. `NSAlert` sizes itself to fit
+  that line are fine. `NSAlert` sizes itself to fit
   `informativeText` with no scroll and no height cap, so embedding the hooks block grew the window past the
   bottom of the screen (#430) — the block's long `command =` lines wrap several times each in that narrow
   column. The two manual-merge cases open `site/docs.html#codex-hooks-manual` through a second button
@@ -222,20 +253,21 @@ renumbering. Do not reintroduce a count anywhere.
 - `tree`, `events.read`
 - `workspace.new`, `.rename`, `.delete`, `.select`, `.go`, `.move`, `.focus`, `.filter`, `.flag`, `.collapse`,
   `.expand`, `.tint`
-- `session.new`, `.duplicate`, `.remote.new`, `.companion.new`, `.companion.page`, `.companion.duplicate`, `.companion.convert`, `.companion.move`, `.companion.promote`, `.companion.page.attach`, `.page`, `.collapse`, `.expand`, `.close`, `.terminate`, `.select`, `.rename`, `.reveal`, `.move`, `.type`, `.split`,
+- `session.new`, `.duplicate`, `.remote.new`, `.companion.new`, `.companion.page`, `.companion.duplicate`, `.companion.convert`, `.companion.move`, `.companion.promote`, `.companion.page.attach`, `.page`, `.collapse`, `.expand`, `.close`, `.close.checked`, `.terminate`, `.select`, `.rename`, `.reveal`, `.move`, `.type`, `.split`,
   `.split.close`, `.swap`, `.lead`,
   `.scratch`, `.focus`, `.resize`, `.go`, `.copy`, `.paste`, `.paste.text`, `.selectall`, `.text`, `.search`, `.status`,
-  `.flag`, `.tint`, `.info`, `.seen`, `.restore`, `.restart`, `.background`, `.overlay.open`, `.overlay.close`, `.overlay.resize`,
+  `.flag`, `.tint`, `.info`, `.progress`, `.seen`, `.restore`, `.restart`, `.background`, `.overlay.open`, `.overlay.close`, `.overlay.resize`,
   `.overlay.reload`, `.overlay.navigate`,
   `.overlay.result`, `.overlay.submit`, `.overlay.copy`, `.overlay.text`, `.overlay.job.run`, `.overlay.page.serve`, `.overlay.hide`,
   `.overlay.show`, `.overlay.toggle`, `.overlay.follow`, `.overlay.search`, `.overlay.changes`, `.overlay.files`, `.overlay.wrap`, `.overlay.expand`,
   `.hud.open`, `.hud.update`,
   `.hud.close`
 - `surface.zoom`, `surface.cursor`, `dashboard`, `pick.open`, `pick.result`, `pick.cancel`,
-  `ask.open`, `ask.result`, `ask.cancel`
+  `ask.open`, `ask.agent`, `ask.result`, `ask.cancel`, `question.answer`, `question.presence`
 - `quick`, `quick.type`, `quick.text`
 - `msg.send`, `msg.read`, `msg.ack`
-- `sidebar`, `sidebar.mode`, `sidebar.flagged-layout`, `sidebar.density`, `sidebar.expand`, `sidebar.collapse`, `sidebar.width`,
+- `sidebar`, `sidebar.mode`, `sidebar.flagged-layout`, `sidebar.density`, `sidebar.workspace-weight`, `sidebar.expand`,
+  `sidebar.collapse`, `sidebar.width`,
   `notify`
 - `font.inc`, `font.dec`, `font.reset`
 - `window.new`, `.list`, `.select`, `.go`, `.close`, `.rename`, `.delete`, `.resize`, `.move`, `.zoom`,
@@ -243,14 +275,14 @@ renumbering. Do not reintroduce a count anywhere.
 - `session.detach`, `session.reattach`, `workspace.detach`, `workspace.reattach`: a remote window's rows only
 - `keymap.reload`, `keymap.list`, `keymap.run`, `hooks.reload`, `hooks.list`, `browser.clear`, `browser.links`, `config.reload`, `theme.set`, `theme.list`,
   `restore.capture`,
-  `restore.clear`, `restore.mode`, `version`, `update.check`
+  `restore.clear`, `restore.mode`, `version`, `update.check`, `remote.list`
 - `recent.list`, `recent.open`, `recent.clear`, `session.undo`
 - `zmx.list`, `zmx.screen`, `zmx.prune`, `zmx.kill`, `zmx.kill.pane`, `zmx.reset`, `zmx.tree`, `zmx.attach`, `zmx.attach.group`, `zmx.present`
 - `catalog.subscribe`, `catalog.op`: served by agterm-server, and by a Mac in Live sessions mode for the window the
-  stream's hello or the op's `--window` names (`ControlServer+MacCatalog`); an `opID` request never reaches a Mac's
-  remote route
+  stream's hello or the op's `--window` names, or for every window to a hello with `windows` (`ControlServer+MacCatalog`);
+  an `opID` request never reaches a Mac's remote route
 
-`terminfo install` is a CLI-only command with no protocol counterpart, one of the four exemptions from the
+`terminfo install` is a CLI-only command with no protocol counterpart, one of the local-only exemptions from the
 protocol/dispatcher contract: it runs `infocmp` and `ssh` locally and never opens the socket, so there is
 nothing for the app to dispatch or read back. `TerminfoInstall` in `agtermCore` owns the argv and the
 pipeline; the CLI owns the typed option surface, deliberately narrower than ssh's so `-G`, `-N`, `-n` and
@@ -277,7 +309,47 @@ over injectable effects, and no archive bytes are sent to the host until the tar
 run by the viewing Mac over ssh (`RemoteSession.pasteReceiveCommand`); [[libghostty]] owns the bundle and
 staging contract. `session.paste` is in `waitsOnNetwork`, since a paste into a remote pane waits on that copy.
 
-`session wait` is not a fifth exemption but a client-side composite, like `overlay open --block`: it
+`keymap check FILE` is another. It runs `parseKeymap`, the app's only source of keymap diagnostics, on the named
+file and never opens the socket, so a candidate file can be checked with no app running. Unlike `KeymapStore.load`,
+a missing file fails: the path was named, so a typo must not read as a clean keymap.
+
+`phone pair|list|remove` and the hidden `phone redeem` are another. They read or edit this user's `~/.ssh/authorized_keys` through
+`AuthorizedPhones` and open no socket.
+`phone pair` issues a confirm invite: redeem writes a `#agterm-confirm:` request row sshd ignores, prints its digits as the
+first line, and holds the one ssh connection until `confirm`, `decline` or the request's deadline, since repeated logins
+trip OpenSSH's PerSourcePenalties. The Mac's Add Phone sheet issues plain invites; the sheet is its confirmation.
+
+`phone upgrade --key KEY`, hidden and run only by the iPhone app, gives that key's managed line `AuthorizedPhones.options`
+under the same lock and answers `changed` or `current`; an unmanaged key is refused.
+Those options forward only to loopback; a TCP reverse listener stays on loopback unless sshd's `GatewayPorts yes` widens it.
+A Unix-socket listener is not limited by `permitlisten` (OpenSSH leaves streamlocal unchecked); the key's shell can bind one anyway.
+The parser accepts both options fields, and no read rewrites a line.
+`phone push --key KEY [--clear]` belongs to the same group; only the iPhone app runs it, over its own connection.
+`PhonePushBook` owns `phone-push.json` in the state directory (`standard` resolves it as the CLI and both hosts do):
+relay registrations keyed by the phone key's base64, 0600, replaced by rename under a shared lock file. A key that is
+not a managed phone is refused, and `reconciled` drops keys no longer in `authorized_keys` at each send, so
+`phone remove` ends alerts with no second write. `phone list --json` reads `push` from the book.
+`PhonePush` owns the episode rule: an episode runs from a session's first held question or first turn into `blocked`
+until it has no hold and is not blocked, and alerts at most once, when the store builds a `Target` (live
+session, no phone has the pane open) both before and after the host's `paneQuiet`, for the same pane.
+A session that alerted less than `PhonePush.repeatQuiet` ago stays quiet unless the target holds a question other than
+the one last alerted; a muted episode retries when a hold arrives in it, and only an alert the relay accepted for a phone
+starts the quiet period, while one still in flight mutes plain blocks and
+the same question.
+`paneQuiet` and the Mac's pane check count an attached Mac as viewing only through `view.report`: its tick reports the origin panes it
+shows while in use, repeated every `viewRefresh` and honored for `PresentationHub.viewLife`, since an attached Mac keeps
+every row's stream and daemon open.
+Delivery also waits on `PhonePush.away`, and hold admission uses the same check (`ControlServer.macsAway` on a Mac): the host's own `macInUse` on a Mac (`MacActivity` with the
+`macIdleMinutes` setting, read on every check), and on both hosts
+`PresentationHub.viewerInUse`, the `inUse` a desktop viewer's `view.report` carries whatever it shows (repeated while
+true, sent false on the change, ignored from a phone). An alert held back that way is attempted again every `awayCheck`
+while its episode runs, rebuilding the target. No question is held while a Mac is in use, whichever session it shows:
+it stays in Claude's own terminal with no handback wait. The accepted cost is a question left in Claude when the user
+walks away before answering; it never becomes a phone card. A blocked alert
+lives `blockedLife` at APNs, a question's until its deadline. An `unregistered` answer clears that registration only
+while the book still holds it (`clear(_:sent:)`). Triggers are agterm's own status and holds, never an agent's name.
+
+`session wait` is not an exemption but a client-side composite, like `overlay open --block`: it
 opens the socket only for existing reads (`events.read`, `window.list`, `tree`), so there is no
 `session.wait` command and nothing new to read back. It cannot be a server command: the inline accept loop
 would hold the very status writes it waits for. It anchors the cursor BEFORE reading the tree, so a status
@@ -286,13 +358,17 @@ server's own rule. `SocketClient` has no receive timeout and `runBlocking` waits
 `SessionWaitWatchdog` enforces `--timeout` from a timer that exits 124 even while a send is blocked; a
 deadline check in the poll loop alone cannot.
 
-`debug.appearance` is a private `Command` case, absent from the list above, used only by `AppearanceFlipUITests`.
-It accepts light/dark, sets `NSApp.appearance`, posts `.agtermSystemAppearanceChanged`, echoes the effective
-side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provide no CLI or skill entry.
+`debug.appearance` is a private `Command` case, absent from the list above, read by `RestoreCommandUITests`.
+It reads `lastAppliedIsDark`. Refuse it outside XCUITest; provide no CLI or skill entry.
 
 ## Organization commands
 
 - `workspace.delete` deletes the last named workspace too, leaving the root, and never shows the GUI alert.
+- `session.close.checked` requires full `target` and `args.window` UUIDs and `args.expectCompanions`
+  (an empty array expects none). Its separate opcode makes old servers refuse it.
+  `AppStore` checks the group's parent links on the main actor before closing it. Duplicate UUIDs of group members
+  in that window and any pending companion close the operation would finalize cause a refusal. The command never forwards to
+  another host or takes a catalog receipt. Read back removals through `tree` and `result.closed`.
 - `session.close` keeps legacy one-target hard close. Repeated targets are atomic and deduplicated; one
   unique target remains the legacy hard path. Multi-target close follows `closeGraceUndoEnabled`, creates
   one grouped undo/reopen record, and returns actual `affected`; selecting any recent group member restores
@@ -397,18 +473,23 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   unset shell variable cannot turn into one. Addressing is `--pane-id` or `--pane left|right`, one required; an unresolved
   token is refused even beside `--pane`, unlike `session.restore`. Non-live and scratch panes are refused; a server
   window's row goes to its server as `RemoteOperation.restart`, and a row attached from another host to its origin
-  (Remote sessions), which then publishes the respawn as `ownerRespawned` does, through `publishRespawn`. It clears the pane's status, ask, HUD and pane overlay through `AppStore.clearPaneOwnedState`
+  (Remote sessions), which then publishes the respawn as `ownerRespawned` does, through `publishRespawn`. A confirmed receipt (`result.restart`) for a pane the window lays out ends with `leadRestartedPane`'s claiming
+  attach on both routes: the old attachment can still report leader, so its role proves nothing about the new shell. It clears the pane's status, ask, HUD, pane overlay and captured command through `AppStore.clearPaneOwnedState`
   and leaves `initialCommand` and restore pins alone. Control-native, with no menu item. It leaves the
   accept thread like `zmx.tree`, because the shell it starts calls this socket while the reply is pending.
 - Every daemon kill in `ZmxClient` hangs up the shell's FOREGROUND JOB, and nothing else. `zmx kill`
   signals the shell's own process group; a pane's creation command (`session.new --command`, a restart line)
   runs in a group of its own and was measured surviving `session.close` and `zmx.kill` as an orphan, while
-  a program typed at the prompt died. Before a kill `foregroundJobs` reads the terminal's foreground group
+  a program typed at the prompt died. Before a kill `hangups` reads the terminal's foreground group
   from the process table, and a kill zmx CONFIRMED sends that group SIGHUP at once, with no timer, so it
   also lands during app termination and before panes mount. A stale-socket or failed kill sends nothing.
   This is what a closed terminal does: `nohup`, `disown`ed and other background jobs are never signalled,
   and a foreground program that ignores hangups survives a close. Do not widen it to the shell's process
   tree. `ProcessSweeper` is nil by default because a test's fake leaders name real pids.
+  A stopped job that catches SIGHUP keeps it pending until continued, so `ProcessResume` waits, off the main
+  thread and bounded, for the captured shell (pid and start time) to exit, then sends SIGCONT to the job
+  members still stopped. A quit can end the process before that pass runs. agterm-server's close, prune,
+  `zmx.kill` and restart do the same.
 - Runtime leader reads never run `zmx list`, which probes daemons one at a time, so a few stalled ones time out
   every pane's answer. The tree, companion duplicate, restart's old and new shell, and the foreground job of a pane
   or session kill read `ZmxClient.sessionLeaderPIDs` on the Mac (each daemon socket's peer pid,
@@ -440,8 +521,10 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   renders even in every toolbar mode. Only a drag captures the live divider; `session.resize`, the
   double-click reset and the first-layout seed set the value directly. A shown split therefore always
   reports a ratio, so absence means no split or one never shown, never "at the default".
-- `session.go --to next|prev|first|last|next-attention|prev-attention|N` operates on current selection in
+- `session.go --to next|prev|first|last|next-attention|prev-attention|back|forward|N` operates on current selection in
   the placement store, wraps within filtered scope, and returns selected ID. It has no target.
+  `back`/`forward` step the window's `navigationHistory` instead, never wrap, and answer `AppStore.navigationError`'s
+  no-target text at either end; [[menu-actions]] owns what records.
   `N` is a 1-based place in `navigableSessions`, so a collapsed workspace's sessions count; past the end
   is `AppStore.navigationError`, never a wrap. The
   attention steps include `active` while the window's `attentionIncludesActive` tree field is true.
@@ -493,7 +576,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   A claim, an expired token, an unanswered reply or EOF ends only that view,
   never `endRemotePage`; `HtmlOverlayReleases.onServedRelease` at the page's final release ends every view, so a
   soft-closed page keeps serving through undo. URL pages get the same channel for lifetime only (no bridge), and a
-  loopback URL is refused at both ends. `zmx tree` lists a page companion with no panes when its parent is listed; the
+  loopback URL is refused at both ends. A markdown page row's offer and channel carry its link grant; a viewer before
+  v0.41 cannot decode a markdown source and fails that attach, accepted rather than negotiated. `zmx tree` lists a page companion with no panes when its parent is listed; the
   Attach Remote picker hides those rows, and `zmx attach` places one only under the single row bound to its parent.
   A top-level page is a group root: listed with no panes and its `companions`, offered by the picker, and attached by
   `zmx attach` or `zmx.attach.group` as a top-level replica row (`addReplicaPageRoot`) in the destination workspace,
@@ -588,11 +672,12 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   window's zoom target, and never refuses a zoom hide, which stays idempotent.
 - `AppStore.closeOverlay` on a page session closes the session before slot teardown; the strip X and ⌘W go
   through `AppActions.closeSession`, so they keep the close confirmation and the grace-period undo.
-- A local page row is saved with a `PageSnapshot` (file or URL, its options) once its page is placed, so the
+- A local page row is saved with a `PageSnapshot` (file, URL or markdown file, its options) once its page is placed, so the
   save inside `addSession` leaves it out and `addPageCompanion` saves after the open; a replica row never is.
   It writes no pane identity, and `persistedClaims` and `PaneIdentityInventory.upgrade` skip it as
   `locallyManagedPaneIdentities` does. `openRestoredPages` reopens it after its group is placed, in every
   restart mode and on a Recent Closed reopen, with no source check: a failed load is the row's failed state.
+  A markdown row's link grant is not saved but computed again from its path, as a fresh open of it would.
 - A saved `page` key that does not decode, in any shape, restores as `HtmlSource.unreadable`: a page row in the
   failed state with no pane identity, saved back as `{"unreadable": reason}`, never shared with another Mac.
   An absent or null page value restores a terminal.
@@ -835,11 +920,12 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   load in flight (explicit, or started by the page) end `loaded` or `failed`: a policy cancel of its main
   frame reports `navigation blocked: URL` and the `WebKitErrorDomain` 102 that follows is ignored. An
   unreported 102, WebKit dropping a response it cannot show, restores `loaded` over a document the web
-  content process still shows, and fails a load that never committed. A failed page shows its error in the panel.
+  content process still shows, and fails a load that never committed. A failed page shows its error in the panel
+  and keeps the keyboard; its keys are in the Esc bullet below.
 - A page gets its own `WKWebsiteDataStore.nonPersistent()`, set before the web view exists, so browser
   storage lives exactly as long as the overlay and is shared with no other. `NSAllowsLocalNetworking` in
-  Info.plist lets plain http reach local addresses (not only loopback, and for file pages too); public
-  http stays subject to ATS.
+  Info.plist lets plain http reach local addresses (not only loopback, and for file pages too), and its
+  `localhost` exception domain adds `*.localhost`; public http stays subject to ATS.
 - A URL page opened with `--persistent` (`HtmlOverlay.persistent`, read back as `persistent`) uses ONE saved
   store shared by every such page, `WKWebsiteDataStore(forIdentifier:)`. File pages and a program refuse the
   flag. `BrowserProfile` keeps the store's UUID in `<stateDir>/browser-profile`, created on first use:
@@ -865,8 +951,9 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `page`, as it does for every other page. A blank document is named `about:blank`. New-window requests stay confirmed-external and a URL page still gets no bridge.
 - A clicked terminal link follows `LinkPolicy.route` through `LinkOpener.shared`, which the app points at
   the setting and at `ControlServer.openLinkOverlay`. `route` sends plain http to the overlay only for a
-  host ATS exempts (unqualified, `.local`, a loopback, private or link-local IP literal): the store would
+  host ATS exempts (unqualified, `.local`, `*.localhost`, a loopback, private or link-local IP literal): the store would
   accept any other and the load would then fail, with no refusal for the browser fallback to act on.
+  `*.localhost` goes to the browser on macOS 14 and 15, which may need DNS or `/etc/hosts` to resolve it.
   Explicit `--url` is not narrowed. That opens `--url --browse --js --navigation
   --persistent` on the click's owning session at the mode's `sizePercent` (full size for `overlay`), without
   selecting it, and returns false, sending
@@ -874,7 +961,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `openSessionOverlay` refuses. The HUD and zoom checks come first because the store would ACCEPT those
   opens: one closes the HUD for good, the other shows nothing. A HUD, a program overlay and the quick
   terminal never route to the overlay.
-- The five click paths mark their pages `HtmlOverlay.clicked` (read back as `htmlOverlays[].clicked`; the
+- The six click paths mark their pages `HtmlOverlay.clicked` (read back as `htmlOverlays[].clicked`; the
   dispatcher never sets it, presentation frames never carry it), and a click replaces the session-wide page
   only when it is marked and its `overlayHidden` bit is set: `AppStore.releaseHiddenClickedPage`, which also leaves a
   slot `pageBelongsRemote` hands to the presenter; only a forwarded click replaces that one (below). The read-back's
@@ -888,8 +975,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `ControlServer.openImageLink` (the same HUD and zoom guards) and is revealed when that refuses; one with a
   `markdownExtensions` extension routes to `ControlServer.openMarkdownLink` the same way, at the mode's size, 95 in
   browser mode (`Route.markdown` carries it), one with a `DocumentPage.extensions` extension routes to
-  `openDocumentLink` the same way, and one `TextPage.isEligible` accepts routes to `openTextLink` the same
-  way; any other local path is revealed. A pane of a session with `remoteHost` is `.remotePane`: its bare, relative and
+  `openDocumentLink` the same way, one with a `PdfPage.extensions` extension routes to `openPdfLink` the same way,
+  and one `TextPage.isEligible` accepts routes to `openTextLink` the same way; any other local path is revealed. A pane of a session with `remoteHost` is `.remotePane`: its bare, relative and
   `file://` paths (any host) name files on the far Mac and route to `.forwardRemote`, which reveals nothing here; every
   other local route from it is `.ignore`. Its scratch is `.scratch` while that shell is local; one running on the
   row's origin (`Session.originScratch`) is `.remotePane`, and its click names the origin's scratch identity, which
@@ -897,7 +984,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
 - A forwarded click (`ControlServer+RemoteLinkClick`, `+ForwardedClick`) travels as `link.click` only while this Mac
   presents the session, or leads the clicked pane on an origin taking `lead.report`, and the origin agreed the `link.click` kind (`RemotePresentationClient.originSupports`), with the
   ORIGIN's pane identity (`AppStore.linkClickRequest`). The origin resolves it with that pane's cwd and opens only page
-  routes, through the four click helpers in forwarded mode: the zoom check is skipped, the sender's token captured
+  routes, through the five click helpers in forwarded mode: the zoom check is skipped, the sender's token captured
   at receipt is rechecked after every probe, `openHtmlOverlay` refuses `.local` instead of opening on the origin, and
   `openRemotePage` replaces a hidden clicked remote page only after every other check passed. Refusals return
   `link.refused` only to that sender; the reason travels as a `RemoteLinkRefusal` raw value and is worded
@@ -917,10 +1004,12 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   and `.failed`, so a reload or a new stream cannot change or answer the click; only the path that retires the
   click from `RemoteOpeners`' book reports or launches. Under a HUD, cover or zoom a booked click goes
   `snapshotOnly`, which forbids a page fallback, so the click cannot replace the panel.
-- A web link to an exact loopback host, clicked in a program running on another host (a remote pane, a scratch on
+- A web link to a loopback host (`HtmlSource.namesLoopback`: an exact host or a `*.localhost` name),
+  clicked in a program running on another host (a remote pane, a scratch on
   its origin, an overlay running an origin job: `linkClickRemoteSession`), opens the local end of a forward to that
   host, never this Mac's loopback. `LinkOpener.loopback` asks `ControlServer.forwardLoopback`, and the browser or
-  overlay opens once the forward answers, with path, query and fragment kept. `LinkForwards` shares one forward per
+  overlay opens once the forward answers, with path, query and fragment kept. A `*.localhost` name stays in the URL
+  while both ssh ends use `localhost`, since ssh need not resolve it. `LinkForwards` shares one forward per
   host and port: on a remote window's pool until the window closes, else in its own ssh until the last attached row
   using it is released. Each waiting click opens its own address, a row that goes away gets nothing, and a failed
   forward is refused on the row as `RemoteLinkRefusal.forwardFailed`, which never travels. It is no
@@ -980,7 +1069,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   twin: `overlay open --text` and Finder reveal are already reachable. `wantsBrowser` stays public for the
   agterm-linux fork's caller.
 - An image page (`HtmlSource.image`, `--image`) is an about:blank HTML string whose picture its own
-  `ImagePageSource` serves once through the page's scheme handler, at an address that names the load, so it gets no
+  `StagedPageSource` serves once through the page's scheme handler, at an address that names the load, so it gets no
   file grant, theme or bridge, and the bytes never become base64; a presented session shows it on the presenting Mac
   as a content page (Remote sessions). `ImagePage.html(data:mimeType:)` keeps the data-URI form for agterm-linux. `BoundedFile.read` opens the path once and judges that
   descriptor (`fstat`): a symlink is measured at its target, and a non-regular file, an offloaded iCloud
@@ -1031,11 +1120,22 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   DNS-prefetch hints against rule lists, never the CSP. A refused compile fails the page. Clicking a link may still
   connect to its host before the browser prompt, which Cancel cannot undo; no request or ping is sent. Browser hand-off is refused: the browser would run its scripts. A presenter is handed one only when it lists
   `page.document`, and page-serve refuses its bridge requests. Read back `htmlOverlays[].document`.
+- A PDF page (`HtmlSource.pdf`, `--pdf` or a clicked `.pdf`) is WebKit's own PDF view as the main frame: `PdfPage.read`
+  judges one descriptor (regular file, 64 MB, `%PDF-` on the bytes read) off the main actor, and `StagedPageSource`
+  serves those bytes once as `application/pdf` at `agterm-page://<id>/pdf/<load>`. It gets no file grant, no bridge and
+  no page JavaScript, loads only after `DocumentRules` installs, and `HtmlNavigationPolicy` admits only its own
+  unactivated `/pdf/` load, ahead of the shared `about:` exit, so a link reaches the browser prompt or nothing. Browser
+  hand-off is refused (`pdfInOverlay`): the browser would run the document's scripts. The PDF view's own "Open with"
+  menu item and hover button still hand the file to the default PDF app, a deliberate pick like a Finder double-click.
+  Every page but `--html` and `--url` sets `allowsLinkPreview` false, since a Force Click preview loads a link without
+  the prompt. Esc closes it as a viewer. The margin follows the
+  terminal theme through the web view's appearance; the pages stay white. A presenter is handed one only when it lists
+  `page.pdf`. Read back `htmlOverlays[].pdf`.
 - A log page is a text page with `HtmlOverlay.textLog` (`--tail`, `--follow-file`, wire `tail`/`followFile`, or a plain
   click on a `TextPage.isLog` file). The request and the live `logState` ride the model, not `HtmlSource`, so
   `presentationSource`, replicas and the fork's `.text` matches are untouched, and the CLI can change following before a
   view exists. `TextPageBridge` owns the page side of every text page, a replica's included, whose reads go over its
-  page channel, so `HtmlOverlayRegistry.swift` keeps only hook lines; its `LogFollower` reads a log page's file:
+  page channel, so `HtmlPageWebView.swift` keeps only hook lines; its `LogFollower` reads a log page's file:
   one `fstat` per second while following and on screen, a
   `LogTail` snapshot only when the stamp moved, its own read sequence and pause epoch (never `textLoad`), and a
   document build that holds ticks until `text.js` reports ready.
@@ -1103,8 +1203,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   popup) leaves the pinned origin, cookies ignore ports so `localhost` apps share them, a cookie with no
   expiry is not promised to outlive the app, and clearing does not sign anyone out on the server.
 - `--cwd DIR` is WebKit's read grant. Without it the page is loaded from its TEXT with no base URL:
-  WebKit reads a single-file `allowingReadAccessTo` as the file's whole folder, measured in
-  `HtmlOverlayRegistryTests`, so the file-alone default needs no file URL at all, and a `--cwd` naming the
+  WebKit reads a single-file `allowingReadAccessTo` as the file's whole folder, so the file-alone default needs no file URL at all, and a `--cwd` naming the
   file itself is refused, as are `/` and the home directory.
 - A FILE page's default style is the terminal theme (`HtmlOverlayTheme`): a zero-specificity `:where(html)`
   rule for scheme and text color, injected at document start. Its background is NOT in CSS: the file web view
@@ -1139,6 +1238,13 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   the same cancel, so `text.js`'s layers take both chords. A viewer drops a repeated cancel before WebKit (Esc in
   `keyDown`, ⌘. in `performKeyEquivalent`), because a flag read at `cancelOperation` would describe a later event.
   Once the page closes, later repeats reach whatever takes focus. It is a gesture over `overlay.close` with no control twin.
+  A failed page (`HtmlOverlayWebView.loadFailed`) routes its keys itself: WebKit with no web content process claims
+  every key equivalent and drops every key, and a document kept under the error is not what the user sees.
+  Key equivalents go to the menu, which finds the stock Edit items disabled, a bare Esc and a focused `⌘.` go
+  straight to `onCancel`, and every other key is dropped with its release. A failed page matches `⌘.` by the
+  character produced with Command held and consumes `cancelOperation:` without closing. The page stays the drag target and
+  refuses every drop, so none reaches the terminal behind it. The document gets no key, edit or drop, and neither
+  cancel reaches the window's `cancelOperation:`.
 - A synthetic `a.click()` reaches the policy exactly like a real click (`.linkActivated`, button 0, no
   flags), so every hand-off the page starts goes through `HtmlBrowser.confirm`, a nonblocking sheet with
   Cancel as default; nothing in control dispatch waits on it. One pending prompt per page, a decline silences the
@@ -1151,13 +1257,16 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   reading it from `tree` must treat it as untrusted. `--chromeless` (`HtmlOverlay.chromeless`) drops the strip.
   A URL page's strip is the only statement of whose content it is, so a URL page may drop it only on an
   exact loopback host (`HtmlSource.isLoopback`: 127.0.0.1, ::1, localhost, never a range or alias, shared by
-  the CLI and the dispatcher), never with `--browse`, and its frames are then held to its own origin by
+  the CLI and the dispatcher; the remote paths use the wider `namesLoopback`), never with `--browse`, and its
+  frames are then held to its own origin by
   `HtmlNavigationPolicy`. A loopback port can still forward remote content, so this narrows what the page
   can show, never proves who wrote it. It is refused with
-  `--navigation`, whose buttons live in the strip, and closes through the Command-W ladder, which
-  `ControlHtmlOverlayUITests` pins against a `--js` page that cancels every keydown.
+  `--navigation`, whose buttons live in the strip, and closes through the Command-W ladder,
+  which must win over a `--js` page that cancels every keydown.
   Page views refuse drags and pastes
-  carrying files; WKWebView's paste commands exist only at runtime, so they are overridden by selector.
+  carrying files unless opened with `--accept-files` (the accepting-page contract, under the presenter rules);
+  WKWebView's paste commands exist only at runtime, so they are overridden by selector, and its context-menu
+  Paste, which bypasses them, is retargeted in `willOpenMenu` to the same decision.
 - Reload is `overlay.reload --current` (bare `overlay.reload` loads the original source).
   Back/forward/browser/finder share `overlay.navigate` with the toolbar, even without `--navigation`.
   Finder reveals the current file via `pageURL`; browser opens the original file or current HTTP(S) URL.
@@ -1177,13 +1286,15 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   Each admitted request calls its reply closure exactly once; a page its command closed never sees it.
 - `HtmlBridge` speaks the wire protocol only (`{cmd, target, args}`, dotted names, typed fields) and
   fills only what a page left out: its session for session-targeted commands (the `session.` names bar
-  `new`, `go` and `overlay.job.run`, plus `notify`, the `font.*` trio, `keymap.run` and a non-GUI
-  `ask.open`), its pane
+  `new`, `remote.new`, `go`, `undo`, `close.checked`, `overlay.job.run` and `overlay.page.serve`, plus `notify`,
+  the `font.*` trio, `keymap.run` and a non-GUI `ask.open` or `ask.agent`), its pane
   for its own overlay commands, its window as `target` for the window-object commands and as `args.window`
   otherwise. An explicit target, `active`, window or batch resolves as over the socket; `zmx.attach`,
-  `zmx.attach.group`, `dashboard` and `recent.open` keep their ids and still land in the page's window, and `hooks.*`, which
-  refuse any window, and `browser.clear`, `browser.links`, `recent.list` and `recent.clear` get none. `sidebar` and `sidebar.mode` read no window, so a page drives the frontmost one.
-  `zmx.present`, `session.overlay.job.run`, `session.overlay.page.serve` and `zmx.reset` are refused: a stream hand-off and post-reply work do not fit one request and reply.
+  `zmx.attach.group`, `dashboard` and `recent.open` keep their ids and get the page's window when they name none, and `hooks.*`, which
+  refuse any window, and `browser.clear`, `browser.links`, `recent.list`, `recent.clear`, `update.check` and `remote.list` get none.
+  `sidebar` and `sidebar.mode` read no window, so a page drives the frontmost one.
+  `zmx.present`, `zmx.reset`, `catalog.subscribe`, `session.overlay.job.run`, `session.overlay.page.serve` and
+  `session.companion.page.attach` are refused: a stream hand-off and post-reply work do not fit one request and reply.
 - The theme, markdown renderer, adapter and helper scripts install as ONE set: removing user scripts removes them
   all, so a separate install would lose the adapter or the renderer at the next theme change. Theme styling
   (`styled`) and the bridge (`bridged`) are separate eligibilities: a markdown or text page wears the theme with no bridge. Release unregisters the handlers;
@@ -1370,7 +1481,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   reads the hidden one; and both paths must pass `TerminalZoomController.isTargetValid`, or a guessed
   `surface:<id>:overlay` reads a HUD the tree omits and zoom rejects. `quick` gates on
   `QuickTerminalController.isVisible`, not on `currentSurface()`, which `hide()` deliberately keeps alive.
-  All three shipped as bugs once; `ControlSurfaceCursorUITests` pins each.
+  All three shipped as bugs once.
 - It is a pure read that adds NO tree field, a deliberate exception to the state-command read-back rule
   (it sets no state) and to the temptation to project it: `ghostty_surface_read_text` allocates and takes the
   renderer lock, so paying it per live and hidden surface on every tree poll is the wrong trade.
@@ -1395,8 +1506,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
 - Resolve targets in order and deduplicate by session+pane, then cap panes app-side at
   `DashboardLayout.maxCells` 9. Append dropped-pane text to unresolved text with `;`. Guard emptiness on the
   EXPANDED members, never the resolved ids: with pane refs they diverge, and opening on an empty set clears
-  zoom and silently closes a live dashboard. MRU takes up to nine valid recency entries before expansion and
-  errors on an empty window.
+  zoom and silently closes a live dashboard. MRU takes up to nine valid terminal recency entries in the
+  window's `navigableSessions` scope before expansion and errors when that scope has none.
 - `closePrimaryPane` promotes a split survivor into the primary slot, so `DashboardController`
   `promoteSplitMember` rewrites that session's `.split` cell to `.primary` from `agtermApp.handlePaneExit`.
   Reconcile cannot do this: `closeSplit` and `closePrimaryPane` leave identical `hasSplit == false` state,
@@ -1415,8 +1526,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   answers first). The palette seeds its highlight from it ONCE, against the first
   filtered list, so a `query` prefill that hides the item leaves the first visible row; later query
   edits keep the reset-to-zero behavior. Consumed at open like `query`, so it has no tree read-back: the
-  result's `id`/`index` report what was picked, and `ControlPickUITests` pins that a far-down row is
-  scrolled into view before Return.
+  result's `id`/`index` report what was picked. A far-down row must be scrolled into view
+  before Return.
   Reject duplicate IDs and control characters host-free; `prompt` and `query` stay unvalidated free text.
   Optional item `status`/`statusColor`/`statusShape` take `session.status` values and are checked the same
   way, without echoing the rejected value. App-built items skip that check, so `ControlPickItem.indicator`
@@ -1439,7 +1550,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `--no-block` prints picker ID JSON; result/cancel are one-shot commands.
 
 - `ask.open` accepts a nonblank `title`, optional `message`, and 1...6 `buttons` with unique ids and
-  nonempty labels; a plain ask requires them, a form synthesizes them when omitted. Title, message, and labels reject control characters. Optional button `hotkey` is
+  nonempty labels; a plain ask requires them, a form synthesizes them when omitted. Title, message, and labels reject control characters, except line feeds in a message of up to `PendingAsk.maxMessageLines`. Optional button `hotkey` is
   one ASCII letter, unique case-insensitively and stored lowercase.
 - `defaultButton` and `destructiveButton` name supplied ids and cannot name the same button.
   Default seeds the highlight; otherwise the first non-destructive button is selected, or the first
@@ -1516,6 +1627,22 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   consumed without resolving or closing anything behind it. `ask.cancel` and owner teardown
   return `cancelled`. Result/cancel use the exact global ask id; an explicit window must match its owner,
   including for retained results. Cancelling a retained finished result is a successful no-op.
+- `ask.agent` (CLI `ask open --agent-question`) is `ask.open`'s arguments for an agent's own question, its own command so
+  an older host refuses it and opens nothing. Terminal style with a pane only. `AppStore.openAgentAsk` holds it in
+  `HeldQuestions` for the phone list (`CatalogQuestion` on the row) while a phone is paired and nobody is at a Mac,
+  the rule phone alerts follow: neither this Mac nor an attached Mac is in use (`ControlServer.macsAway`) and, on a
+  Mac, the hub counts the pane unviewed (`PresentationHub.viewed`); on agterm-server no client is attached to its
+  daemon; and no phone has it open (`question.presence`). Otherwise `not presented`, nothing held.
+  The reply's `token` goes with the call's next question, which is held by the same rule; a token the book never
+  issued is refused. A phone
+  answers with `question.answer`, through `question answer --pane-id`, which reads the answer as JSON on stdin so its
+  text never reaches the host's argv. A hold is handed back, so the hook abstains and the agent asks in its terminal, when
+  a Mac comes into use, on agterm-server when a terminal attaches to the pane, on a Mac's first key in it (`HeldQuestionKey`, which swallows that key), when a phone
+  opens the pane, the session closes, the last phone is removed, the deadline passes, or the hook stops polling for
+  `HeldQuestions.pollGrace`. The admission checks run again on each host's 2 s sweep. An attached Mac's keys reach the pty
+  through zmx, so the host sends the held panes to viewers listing `question.held` (`PresentationHub.publishHeld`,
+  the snapshot's `heldPanes`), and that Mac's first key in one sends `question.handback` instead of reaching the agent;
+  the host acts on it only for a pane it holds in that viewer's session.
 - `AskRegistry` indexes both live owner types. Open the owner's slot before registering the id, and retain
   the result before clearing the slot. Pending requests are never evicted. Finished results keep their
   owning window in one 32-entry cache across both styles, ordered by resolution. `PickRegistry` retains
@@ -1654,6 +1781,70 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   source), `infoMarkdown` and `infoHideAfter` (configured seconds, never a countdown), all omitted
   when there is no line, and populated from `effectiveInfo`.
 
+### Progress
+
+- OSC 9;4 arrives as `GHOSTTY_ACTION_PROGRESS_REPORT`; the C callback copies it into a `ProgressReport` and
+  queues main, which calls the view's `onProgress`. `agtermApp.wireProgress` drops a report whose session no
+  open store shows or whose surface no longer holds one of its slots, so neither a replaced surface's late
+  report nor a soft-closed session's brings back a cleared one. The slots are `TerminalZoomSurface`'s six
+  (panes, scratch, the session and pane overlays); a HUD is never wired.
+- `ProgressBook` keys reports by `TerminalSurface.progressToken`, which follows the surface through a swap
+  or promotion: the pane token, or for an overlay a per-surface token of its own. A pane with no surface (a hidden
+  daemon pane written to, a mirrored report applied before mount) is keyed by the identity its surface will carry,
+  through `Session.progressToken(of:)`, so pane teardown resolves the slot's token through it or
+  `clearPaneProgress`, surface or not. An overlay never gets an
+  `AGTERM_PANE_ID`, which would make it a mail and status recipient.
+  Only `published` is observed; deadlines and queued percents are not, so a producer reporting
+  hundreds of times a second cannot drive the outline. A percent-only change publishes at most once per
+  100 ms per pane, leading and trailing; a state change, a clear and a focus change publish at once.
+- Every path that drops a surface clears its token with one `ProgressClearReason`, or the bar outlives its
+  pane: `remove` (`9;4;0`, and a full reset, which libghostty sends as the same remove), `expired`
+  (`ProgressBook.lifetime`, 15 s after the last report, Ghostty's own figure), `exited` (`onExitHeld`, an overlay's
+  held exit included, `respawnPrimaryPane`, `markSessionEnded` and a remote scratch's own exit; `handlePaneExit`
+  otherwise reaches a close, promotion or reattach),
+  `closed` (`AppStore+Panes` split close and promotion, `closeOverlay`, `closePaneOverlay`, a pane overlay torn
+  down with its pane, `dropOriginScratch`), `replaced` (`replacePane`, a scratch reattach, a restart, a catalog replacement, a
+  catalog page replacing a program in its row), `link-lost` (`ControlServer+RemoteReconnect`, a remote scratch
+  through `PaneLead.linkLost`) and `disabled`
+  (`SettingsModel.clearProgressIfDisabled`, `progress-style = false`, which also drops new reports).
+  A `cleared` event whose surface already left its slot names the slot it last reported from.
+- Read back `progress` on `ControlSessionNode`, the published value per slot. The row shows only
+  `AppStore.shownProgress(of:)`, the report of the terminal on top with no fallback to another one:
+  `Session.progressSlotOnTop`, `topmostSurface`'s order read from observed slot state, since an overlay surface is not
+  observed, or under a shown page the scratch while it stays visible (a floating page; a full one hides it), else the
+  focused pane. A shown program overlay that never reported therefore hides the covered
+  pane's bar (Eugene's pick), and a hidden one leaves it.
+  `InterfaceElement.sessionProgress` hides the row bar alone; the tree and the event keep reporting.
+- The `progress` event's transition treats set and indeterminate as one running state, so a switch between
+  them or a percent-only change emits nothing; `EventFormatter.human`'s line is owned by `site/commands.html`.
+- OSC from remote panes needs no transport: the sequence reaches a viewer in the pane's bytes and its own libghostty
+  raises it, as OSC 9/777 do. agterm-server is an approved exception for OSC: no libghostty reads the PTY there, so
+  its tree and events carry only API writes, and a fresh attach shows a program's bar only at its next report.
+  Parity would need a zmx patch at the PTY owner. An overlay handed to another Mac as a job reports on the
+  viewer only: the origin has no surface for it, so its tree and events never list that overlay (approved by
+  Eugene), and its row keeps the uncovered pane's report.
+- agterm-server holds a `--wait` pane inside the daemon's shell (`ZmxReplayScript.renderHolding`), which no exit event
+  marks, so the server accepts writes to a held pane and its bar lasts until expiry; a Mac's held surface refuses
+  through `childExitHeld`. Parity would need a hold marker in the three wrappers that the server observes.
+- `session.progress` (`AppStore.writeProgress`, shared by the Mac and agterm-server) writes the same book under the
+  slot's `progressToken`, so a program's report and a write replace each other. A pane id resolves strictly through
+  `Session.paneRole(forToken:)`; overlay tokens are not pane ids. `progressWriteToken` is the liveness rule: a
+  realized surface not held at its exit, else a pane whose daemon runs (`locallyManagedPaneIdentities` plus the daemon
+  probe on a Mac, the pane token headless); a HUD, a page and an empty overlay slot have none. The Mac refuses while
+  `progress-style = false`, since a caller, unlike OSC, can be told; the server has no such setting.
+- A write to a pane publishes one `progress` frame (`PresentationProgress`, pane identity, scratch daemon identity,
+  raw state, `remaining`) only when the token equals the layout identity, so an ordinary scratch beside a saved
+  daemon stays local. OSC gets no live frame, its bytes reaching the viewer, but the snapshot lists every
+  mirrored pane's entry (primary, split, a daemon scratch), whoever wrote it. The viewer applies by
+  the mapped identity before mount, only while the mapping still names a current slot, capped at its own lifetime,
+  last received wins, and after the snapshot's respawn effect, which replaces a pane held at its exit. The app effect
+  drops it while `progress-style = false`. A write on a viewing Mac stays local.
+- A write to an overlay slot holding a remote PROGRAM reservation goes to the job's owner alone as `job.progress`
+  (`sendJobProgress`): a page, an ended job or one no helper has claimed answers `no running terminal`, a missing or disconnected owner and a
+  dropped send the viewer-gone error, an owner without the kind `too old for this`. Nothing is recorded on the origin,
+  which is this route's read-back exemption beside the job overlay's. The presenter matches the job across
+  `overlayReplicas` and writes its realized, non-held surface.
+
 ## Message bus
 
 - `msg.*` is dispatcher-only: `ControlDispatcher+Messages` validates, runs the `MessageBus.shared` operation and
@@ -1750,6 +1941,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `ControlActions` conformer gets the unsupported-host default.
 - `sidebar.density default|compact|toggle` follows the same app-wide contract through
   `SettingsModel.setSidebarDensity`; `toggle` flips between the two, and the read-back is top-level `sidebarDensity`.
+- `sidebar.workspace-weight light|regular|medium|semibold|bold` does the same through
+  `SettingsModel.setSidebarWorkspaceWeight`; the weight is required, and the read-back is top-level `sidebarWorkspaceWeight`.
 - `sidebar.expand` and `.collapse` target optional open window, post object-scoped store notifications, and
   no-op under the flat flagged list. Collapse preserves/scrolls active workspace. GUI forms are frontmost only.
 - `sidebar.width <points>` targets an optional open window, unlike frontmost-only `sidebar`/`sidebar.mode`:
@@ -1845,7 +2038,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   classifier behind both the tree read and the restore capture, so it would change what restore re-runs too.
   The basename comes from `stripLoginDash(argv)[0]`, in that order: `basename` splits on `/`, so it drops the
   login mark from `-/bin/zsh` but keeps it on the bare `-zsh`.
-- `remoteHost` names the machine a teleported session is attached to and is omitted for a local one. It is
+- `remoteHost` names the machine an attached session comes from and is omitted for a local one. It is
   saved with an attached row and set again at relaunch (Remote sessions owns that), while a remote window rebuilds
   its rows from the server's catalog with both remote fields set.
   `remoteSessionID`, on the node and on `remote.opened` / `remote.closed`, is the origin's id the row shows.
@@ -1878,7 +2071,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   qualifies. The capture (`.command`) stays leader-only, because a non-nil capture sets `hadForeground`,
   which preempts `initialCommand` in `restorePlan` and would drop the exec path.
 - Top-level tree includes idle/auto-follow, attention-includes-active, attention-across-windows, live sidebar visibility/mode/width, workspace filter, quick
-  visibility, zoom, dashboard, pick, and GUI ask state. Prefer live tree sidebar state over cached window list.
+  visibility, zoom, dashboard, pick, GUI ask state, and `canGoBack`/`canGoForward` (nil headless: agterm-server
+  keeps no history). Prefer live tree sidebar state over cached window list.
   `sidebarWidth` is tree-only: nothing needs width discovery across windows, which is all the cached
   `window.list` copy would add.
   `quickVisible` and a `quick` `zoomedSurface` are APP-level, so every projected window reports the same
@@ -1898,10 +2092,11 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   actually WROTE in `result.count` plus its own `result.text`; counting the slots afterwards instead would
   read a stale split capture as a fresh one. It runs only when `rerun` is configured for the next launch;
   configured `none` and `live` refuse and name that mode. This is the one place the API does not follow
-  `session.restore`'s note-and-succeed behavior: see [[settings]] for why the two differ and for the exits
-  the command exists for.
+  `session.restore`'s note-and-succeed behavior: see [[settings]] for why the two differ. Unlike a
+  `ForegroundAutosave` sample, it keeps a program running outside its pane's directory.
 - `restore.clear` clears captured main/split foreground commands across open windows and saves immediately.
   It never clears durable `initialCommand`; it is app-global and works in every mode.
+  In `rerun` and `live` it lasts only until the next `ForegroundAutosave` pass or exit capture; see [[settings]].
 - The captured slots are deliberately NOT a read surface: neither command exposes what is armed, and the
   tree's `foreground`/`splitForeground` answer from the LIVE process, never from the slot. They read nil for
   an armed capture whose command has since exited, and nil again in the pre-mount launch gap where the
@@ -1964,7 +2159,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   print a future mode as `none` — the mode whose next launch reaps every daemon. The dispatcher parses
   strictly instead and refuses an unknown mode by name. Same reason the zmx states are strings: a strict
   enum would make one future value fail the WHOLE response.
-- Setting the mode changes nothing this launch, and that is not a shortcut: a pane is wrapped in a daemon
+- Setting the mode changes no running pane, only what captures follow, and that is not a shortcut: a pane is wrapped in a daemon
   or not at the moment it is created, so no setting can retrofit a running shell. The host rolls memory
   back on a failed write, following `AppStore.setRestoreCommand` — acknowledging a policy the disk
   rejected promises a next launch that is not coming.
@@ -2066,7 +2261,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
 
 - `zmx.tree` lists another Mac's attachable sessions and `zmx.attach` opens one of them here. `zmx.attach`
   imports one session, its split included, and `zmx.attach.group` a top-level session with its companions;
-  whole-workspace teleport is out of scope, and several remote
+  attaching a whole workspace is out of scope, and several remote
   rows may sit side by side.
 - `session.remote.new` creates a session on another host and attaches it into the destination window's current
   workspace; it is its own wire command for the older-app reason companions are. `RemoteSessionCreate` parses it and
@@ -2077,6 +2272,17 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `createRemoteSession`, shared by the GUI and control, runs the create once; an unattached session is named with
   `zmx attach HOST ID`, and an undecodable reply is reported as an unknown outcome, never resent. It is in `localOnlyCommands` and `waitsOnNetwork`, and agterm-server
   refuses it as a command that makes a Mac viewer.
+  `noSelect` lands the row unselected through `RemotePlacement.select`. `workspace` names an existing ORIGIN workspace
+  by id or `root` in place of `workspaceName`, never with it, and the origin argv then carries no `--create-workspace`.
+  An older app refuses both fields, since its parse rejected them.
+- `remote.list` reads `remotes.conf` and marks this Mac's entry `self`: `RemoteSelf.isSelf` matches the `ssh -G`
+  hostname, or an address it resolves to, against this Mac's names, interface addresses and loopback, and requires
+  the `ssh -G` port to be one this Mac's sshd listens on, so a forwarded loopback port stays remote.
+  `RemotesWatcher` runs the gatherer on a thread off the main actor at each file change and on `RemoteLinkObserver`'s retry,
+  publishing entries with their flags, and `configuredRemotes` drops self entries for the File-menu pickers.
+  App-global (`ControlDispatcher+Update`), in neither remote routing list, so a remote window frontmost still gets
+  this Mac's file. It is in `waitsOnNetwork` because its reply waits for a pass still running. agterm-server
+  refuses it by approved exception: a server has no `remotes.conf`.
 - Every Mac path that can start a program in an origin pane it then attaches sends `ControlArgs.attachPending`
   (CLI `--attach-pending`): a remote session or terminal companion create with a command, Duplicate as Companion,
   and `RemoteOperation.attachesPane` and `AttachedForward.attachesPane` (restart, a scratch with a command); paths
@@ -2263,7 +2469,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `RemoteSession.paneModeReset` (mouse, focus and kitty keyboard modes off, the last one so a bare modifier
   cannot close the held pane) and exits with ssh's status. A remote row's surface sets `consumesHeldExit`, so
   `SHOW_CHILD_EXITED` returns true and Ghostty prints no "Process exited" line either; Ghostty still marks the
-  child exited first, so any key that encodes closes the pane, which `GhosttySurfaceViewInputTests` pins.
+  child exited first, so any key that encodes closes the pane.
   The wrapper runs as `/usr/bin/env /bin/sh -c`, since
   libghostty's `exec -l` would otherwise replace the shell with ssh and drop it. On ssh's own 255 an attach with a
   lead or link nonce reports `RemoteLinkNotice` (`OSC 2;agterm-remote;<lead nonce>:lost`, intercepted beside
@@ -2383,8 +2589,9 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   but `connected` drops the list until the next snapshot, and a create in flight holds the origin
   (`holdCompanionFollow`) so its own New Companion is not attached twice; a failed create marks the child its error
   names, leaving that attach to the user. A Mac page root, which has no full
-  stream, opens a membership observer: hello `companions` plus `ended` as a mirror, never the presenter role or a
-  lead, answering only pings; its state never reaches the row, so the page channel keeps the row's lifetime and
+  stream, opens a membership observer: hello `companions`, `ended` and `view.report` as a mirror, never the presenter
+  role or a lead, answering only pings and sending only an empty view report with its `inUse`; its state never reaches
+  the row, so the page channel keeps the row's lifetime and
   notice, and it counts in the origin's `presenters`. Read back `followsCompanions` on the row.
 - `zmx.tree` advertises `presentation`, the protocol version. A viewer never launches the bridge against an
   origin that omits it and reports `unsupported`; nothing is retried and no warning is raised.
@@ -2427,6 +2634,31 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   LOCAL line's source, markdown flag and configured `hideAfter` in the `info` frame and the snapshot. The
   viewer parses the source again and arms no timer: expiry is the origin's, and its clear reaches the
   viewer as a nil frame. Stream end clears only the mirror.
+- The origin's manual name lands in `Session.mirroredName` (nil while no origin name is cached, `""` for none),
+  which `displayName` reads after a local `customName`, terminal rows only (`mirrorsOriginName`). Unlike context
+  it survives stream end and is saved for restore (`AttachedSessionSnapshot.originName`), since a row named
+  nothing in between would fall back to its title.
+  One negotiated kind, `PresentationHub.nameKind`, covers the `name` frame, `snapshot.name`, `rename` and
+  `rename.result`; the hub strips `snapshot.name` for a viewer without it. Once a name arrives, `dropCopiedName`
+  clears a `customName` equal to the attach label.
+- The host's terminal look travels as `PresentationAppearance` (`snapshot.appearance` and the `appearance` frame),
+  only to a phone listing `PresentationHub.appearanceKind`: a Mac viewer draws with its own config.
+  `GhosttyApp.presentationAppearance` builds it on the side the Mac shows; `ControlServer.phoneAppearance` publishes
+  it on attach and on each `.agtermAppearanceChanged` while `phonesUseTheme` is on, and `PresentationAppearance.empty`
+  otherwise, which withdraws a look already sent without a frame a 0.47.1 phone cannot read; the hub sends only a
+  change. agterm-server sends none. Without a look the phone draws iOS's own light or dark colors
+  (`PresentationAppearance.phone`). The phone applies a look as libghostty-vt defaults, so a program's OSC colors and
+  DECSCUSR still win, and sets the cursor defaults only when they change, since either setter undoes DEC mode 12.
+- A rename of an attached terminal row goes through `AppStore.renameSession(_:to:origin:)`: local for a page, an
+  observer, a pre-stream binding, or a connected origin without the kind; refused `notConnected` with no client or
+  with a stream that is connecting or failed, checked before the kind, and `notPresenter` unless this Mac presents
+  or leads the primary or split pane (`originLeads` has no scratch); else `RemotePresentationClient.rename` sends the sanitized, trimmed name, refusing one over
+  `PresentationRename.maxNameScalars` rather than cutting it, and waits `renameTimeout`. A confirmed result runs
+  `applyAcceptedRename` in the frame handler before the waiter resumes, so a `name` frame right behind it still
+  wins; only that acceptance clears a local alias. A timeout or a dropped link is `RenameError.unconfirmed`,
+  never a failure: the origin may have applied it. `session.rename` is in `waitsOnNetwork`; the sidebar shows a refusal in
+  `showActionRefusal`'s timed HUD while the session is still selected, else as `notifyCommandFailure`, and the
+  edited row reloads to the model's name.
 - A mirrored HUD carries the origin's REMAINING time, and the viewer counts that down on its own clock.
   The two expiries are not synchronized, so the panels can close a moment apart; the origin's withdrawal
   frame closes the viewer's early. A mirrored HUD yields to a HUD or program overlay this Mac's own caller
@@ -2457,6 +2689,23 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   work (Open work, below). `onOwnerLost` returns only that owner's work. A viewer leading any of the session's panes forwards
   clicks and status seen/keystroke frames like the holder (`sendToOrigin`, `client.claimsLead`), only to an
   origin taking `lead.report`. A viewer or origin without the kind keeps the holder-only rule.
+- A viewer whose hello lists `asks.only` (the iPhone app) takes no overlay or pick (`RemoteWork`); it takes asks and
+  the pages its page kinds show. A status sound may still route to it, and `send` drops it, its hello listing no
+  `sound`. Overlay and pick work passes it over: a Mac origin keeps that work,
+  its own pane being the one the viewer covered; a headless origin gives it to the next claimant able to take it, or
+  holds it while none can. `remoteRecipient` decides new work and `leadRecipient` open work.
+- The phone reaches a `.forwarded` page through a loopback port of its own joined to `direct-tcpip` channels on its
+  ssh connection (`PhoneForward`), never `ssh -L`. A forward the host refuses as administratively prohibited runs the
+  hidden `agtermctl phone upgrade --key`, which gives a managed `restrict,pty` line `AuthorizedPhones.options`; only
+  `changed` redials, while `current` or a failure pins the page's failure. An `--accept-files` page takes no files there.
+- A viewer's hello `device` names what it runs on; the origin publishes each pane leader's device in a
+  `lead.device` frame (`PresentationHub.publishLeadDevices`), which feeds the cover's "In use from iPhone"
+  title and the tree's `surfaces[].device`.
+- A catalog hello with `activity` asks for status changes as they happen. They come from a separate
+  `.activity` epoch hub (`OriginCatalog`), so they move no plain-catalog revision.
+  Each session there carries `statusSince`, stamped by `setAgentIndicator` only when the status value changes, idle
+  included, unlike `statusChangedAt`, which every write restamps. Both origins advertise it as `versions.statusSince`;
+  a nil field from such an origin means unchanged since it started.
 - A `session.status` sound follows the same routing on the status pane, scratch staying local: the origin sends
   a one-shot `sound` frame to that pane's recipient and does not play it. A nil name is the blocked-default marker,
   sent on a transition into `blocked` even when the origin's own blocked sound is off, and the presenter
@@ -2498,7 +2747,7 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   `overlay.result` reports how it ended. `overlay.resize` reaches only the stream the job was handed to and
   answers `the viewer showing this overlay is gone` without it. Both are best effort: what the viewer applied
   is not read back. `overlay.text` and `overlay.copy` refuse with `overlay is shown on another Mac`. Read the
-  reservation back as `remoteOverlays` (`pane`, `sizePercent`, `pageID` for a page) on the origin's session node.
+  reservation back as `remoteOverlays` (`pane`, `sizePercent`, `pageID` for a page, `device` for a phone) on the origin's session node.
 - A new PAGE follows the same placement rule and the same presenter, gated on the page kinds in its hello; an
   older presenter keeps the refusal `OverlayHtmlError.presenter`, and a loopback `--url` bound for a presenter not
   listing `PresentationHub.pageForwardKind` is refused (`remoteLoopback`), since it names a server on the origin, as is an open request over one presentation frame
@@ -2512,12 +2761,12 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   the connection as a `PageServeStream`. It serves only files inside the grant (the page file alone without
   `--cwd`), off the main actor in 64 KiB chunks, and dispatches each bridge request through `HtmlBridge`
   against the page's place at dispatch time. Resource and bridge requests have separate nonblocking limits
-  (`pageServeResourceLimit`, `pageServeBridgeLimit`); past one the request fails `too many requests in flight`,
+  (`PageServeStream.resourceLimit`, `PageServeStream.bridgeLimit`); past one the request fails `too many requests in flight`,
   or the page ends when the bounded writer queue cannot take that refusal. An admitted transfer ends in exactly
   one `end` or `failure` frame, a cancel included, and a bridge call in one `reply` or `failure`. The presenter's
-  `RemotePageChannel` holds the same limits and frees a slot only on its request's terminal frame, and holds a
-  chunk's inbound permit until WebKit takes it. Bridge replies reach the page as the raw JSON the origin sent.
-- An image, markdown or text page travels as a content page: a typed `PresentationPageSource` case, sent only to a
+  `PageServeClient` holds the same limits and frees a slot only on its request's terminal frame, and holds a
+  chunk's line against its transport's bound until WebKit takes it. Bridge replies reach the page as the raw JSON the origin sent.
+- An image, markdown, text or PDF page travels as a content page: a typed `PresentationPageSource` case, sent only to a
   presenter listing `PresentationHub.pageContentKind`, since an older one fails its whole stream on a case it
   cannot decode; without it the open keeps `OverlayHtmlError.presenter`. The origin still probes at open and sends
   an image's oriented pixel size (`ImagePixels`); an auto-sized image carries no origin-computed points, the
@@ -2525,7 +2774,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   its own file and a markdown page its own file plus pictures its folder contains after resolving symlinks there
   (with a link grant: markdown-spelled requests only through `linkedDocument`, the original included, and pictures
   anywhere in the grant's root), each read whole through `BoundedFile` under its kind's cap, a picture sent only when its bytes carry a picture
-  signature; the bridge is refused. The presenter holds it as `HtmlSource.replica(path:content:)`, an origin path
+  signature and a PDF only when they start with `%PDF-`, which the presenter checks again before staging; a PDF goes
+  only to a presenter listing `page.pdf`. The bridge is refused. The presenter holds it as `HtmlSource.replica(path:content:)`, an origin path
   no local read ever takes, judges the fetched bytes with the local probes, lists markdown pictures lexically
   (`MarkdownPage.remoteImageReferences`) and builds the page off the main actor. Limit: an inward symlink alias
   is a second file there, so aliases count separately toward the picture budgets and one can fall to alt text
@@ -2533,8 +2783,20 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   only those inside each document's own folder, so a picture symlinked out of its subfolder shows remotely and
   falls to alt text locally. The grant rides `PresentationPage.markdownLinks` only to a presenter listing
   `PresentationHub.pageLinksKind`; any other gets `HtmlOverlay.withoutLinks()` in the request and in the record the
-  claim serves from, since an older presenter would fetch the original spelling and `.md` pictures. A markdown or
-  text page companion of a remote parent stays refused.
+  claim serves from, since an older presenter would fetch the original spelling and `.md` pictures. A text page
+  companion of a remote parent stays refused.
+- An accepting page (`--accept-files`, `HtmlOverlay.acceptFiles`, read back as `htmlOverlays[].acceptFiles`) goes only
+  to a presenter listing `PresentationHub.pageAcceptKind` (`page.accept`). `presenterShows(_:log:accepts:owner:)`
+  is the Boolean gate for presentation offers and moves; the Mac and agterm-server open preflights
+  (`acceptFilesRefusal`, `ServerActions.openPage`) refuse an open with `OverlayHtmlError.acceptRemote`; a page row's SSH
+  attachment checks the viewer's `--accept-files` in `PageAttachmentBook.offer` before granting a claim token
+  (`PageAttachmentBook.acceptRefusal`). An older presenter never shows a plain page instead, which would hand an
+  image paste to WebKit.
+  Only the Mac presenter builds `RemotePresentationClient` with `acceptsFiles: true`, so no other client advertises it.
+  The drop and paste are gestures with no control twin: `session.paste` aims at a terminal, and a script already
+  hands a page data through `agterm.request`. The paths come from `ControlServer.pageFilePaths`, the pane paste's
+  copy, and reach the page as the answer to its pending `agtermFiles` wait (`HtmlOverlayFileDrop`), never as
+  evaluated script, which would lend the listener a user gesture.
 - A log page and the text actions go only to a presenter listing `PresentationHub.pageTextKind` (`page.text`): an older
   one ignores `textLog` and shows the log static, and a text action it cannot decode ends the whole stream.
   The open request carries `textLog`, the claim serves the log's end over the page channel, and the presenter's
@@ -2649,6 +2911,8 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   taken instead, so the server sends `""` for an unnamed session, never nil.
 - A loopback URL page on an origin, agterm-server or a Mac, opens through `PooledForward` on the row's ssh master, or
   a standalone `RemotePortForward`, only for a presenter listing `PresentationHub.pageForwardKind`.
+  A plain `.url` page naming `*.localhost` comes from an origin predating that name and is refused
+  (`showReplicaPage`), since it would load this Mac's own server.
 - The server keeps page rows: `session.page`, `session.companion.page` and `session.companion.page.attach` are
   served, the page rows take operation receipts, and a loopback URL is refused
   (`OverlayHtmlError.serverLoopbackRow`), since a page row has no forward path.
@@ -2656,6 +2920,9 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   A viewer's hello sets `CatalogHello.pageRows`; `CatalogHub` sends any other viewer the catalog without page rows,
   diffing the filtered catalogs and padding the revisions it skips with `catalog.skip` frames, an unknown kind an older
   viewer steps past. A companion of a filtered page row loses its `parent` there and shows top-level.
+  The iPhone app sets it too, and opens a page row as a `PageSession` through the same `page-attach`.
+  Backgrounding the phone ends its ssh link, so there a lost channel keeps the loaded page and the next claim replaces
+  only the channel (`PanePages.rejoin`); a URL page claims no channel, the catalog alone ending it.
 - A remote window builds a page row as `.page` content with no presentation stream (`catalogRowAdded`):
   `ControlServer+CatalogPage` claims a view through the server's `page-attach` and shows it with the shared replica
   builder. Waiting for the catalog connection, an unreachable server and a channel end retry, and each shows the
@@ -2678,9 +2945,18 @@ side, and reads `lastAppliedIsDark` when bare. Refuse it outside XCUITest; provi
   - Op scope: an `opID` request runs in the window `--window` names (`originOperation`), before the remote route;
     `OriginCatalogScope` refuses targets, anchors and undo ids outside it, rows attached from a third Mac, and a
     workspace delete while it holds them. Creation, conversion, undo and Recent Closed never select on the origin.
+  - All windows: a hello with `windows` (advertised as `macCatalog.windows`) gets one stream carrying every open local
+    window, the iPhone's list. The Mac answers a hello and a `catalog.windows` list, resent as windows open, close or
+    rename (`trackOriginWindows`); the viewer asks for each window with a `catalog.window`-wrapped hello, one at a time,
+    and every frame of that window's catalog travels wrapped, ping and ack included. A wrapped hello for a window
+    already served subscribes it afresh, which is how one window is refreshed. The stream pings itself so a viewer
+    with no window asked is still reaped, and any window it cannot send to closes the whole stream.
+    `CatalogProjection.fitting` measures a row holding a question in its wrapped addition; when that is too large, it
+    omits the question's context and, if needed, the question.
+    agterm-server refuses `windows`; receipts stay on the window-scoped `catalog.op`.
   - Lead (`site/docs.html#remote-sessions-lead`): claimed on a user's open (`WindowLibrary.takeOpenClaim`), for rows
     the viewer creates, reopens or undoes (`RemoteOperation.claimedRows`) and for the new pane of a split it adds
-    (`claimSplitWhenShown`), never on reconnect or relaunch; a pane reported before its claim is reattached with it
+    (`claimSplitWhenShown`) and for a pane it restarts (`leadRestartedPane`), never on reconnect or relaunch; a pane reported before its claim is reattached with it
     (`ZmxLeadBook.claimOnReport`).
 - Under musl every `ServerProcess` spawn re-execs the server as `CleanExec`, which closes inherited
   descriptors in the single-threaded child: musl has no closefrom file action, and Foundation opens files

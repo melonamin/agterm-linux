@@ -173,16 +173,16 @@ final class AppActions {
     /// NOT `uiActionsEnabled` gated: an external OS command, like a socket command, must land through a modal
     /// zoom/dashboard. Returns true once the folder is settled, created or refused by a remote window; false keeps
     /// it queued, so the delegate's drain retries until a store resolves.
-    func openSession(atDirectory directory: String) -> Bool {
+    func openSession(atDirectory directory: String, recordsHistory: Bool = true) -> Bool {
         if store?.remoteActions != nil {
             NotificationManager.shared.notifyCommandFailure(name: "Open Directory", detail: "a remote window shows only its server's sessions")
             return true
         }
         guard let store, let workspaceID = store.currentWorkspaceID,
-              let session = store.addSession(toWorkspace: workspaceID, cwd: directory)
+              let session = store.addSession(toWorkspace: workspaceID, cwd: directory, recordsHistory: recordsHistory)
         else { return false }
         store.noteUserActivity()
-        store.selectSession(session.id)
+        store.selectSession(session.id, recordsHistory: recordsHistory)
         focusActiveSession()
         return true
     }
@@ -859,7 +859,7 @@ final class AppActions {
     /// Toggle the frontmost window's dashboard, the ⌘⇧G / Navigate ▸ Dashboard MRU grid, equivalent to
     /// `agtermctl dashboard --mru --auto-size`. Inert while terminal zoom or a pending picker is up, but NOT
     /// while the dashboard itself is open, so the grid stays its own escape hatch. Open → close and refocus;
-    /// closed → open over the window's most-recently-used sessions, auto-sized; no-op with none.
+    /// closed → open over the window's most-recently-used sessions in scope, auto-sized; no-op with none.
     func toggleDashboard() {
         guard !terminalZoomActive, !pickActive(for: library.activeWindowID) else { return }
         guard let dashboard = frontmostDashboard else { return }

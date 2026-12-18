@@ -164,8 +164,10 @@ extension AppStore {
         session.splitCwd = primaryCwd
         session.initialSplitCwd = primaryCwd
         (session.oscTitle, session.splitTitle) = (session.splitTitle, session.oscTitle)
+        let sampled = session.sampledDirectories
         (session.foregroundCommand, session.splitForegroundCommand) =
             (session.splitForegroundCommand, session.foregroundCommand)
+        (session.sampledDirectories[.left], session.sampledDirectories[.right]) = (sampled[.right], sampled[.left])
         (session.restoreCommand, session.splitRestoreCommand) =
             (session.splitRestoreCommand, session.restoreCommand)
         (session.pendingRestoreCommand, session.pendingSplitRestoreCommand) =
@@ -220,21 +222,29 @@ extension AppStore {
         clearPaneStatus(.scratch, of: session)
         dropPaneBackground(.scratch, of: session)
         disposeMailbox(token: token)
+        clearProgress(token: token, reason: .closed)
         session.scratchCwd = nil
     }
 
     /// clearPaneOwnedState drops what the program in `pane` owned when its shell is replaced in place: its
-    /// status, and a HUD, ask or pane overlay anchored to it. The pane, its identity and its persisted pins stay.
+    /// status, a HUD, ask or pane overlay anchored to it, and its captured command, saved at once when there was one.
+    /// The pane, its identity and its persisted pins stay.
     public func clearPaneOwnedState(_ sessionID: UUID, pane: StatusPane) {
         guard let session = session(withID: sessionID), pane != .scratch else { return }
         let identity = pane == .left ? session.paneIdentity : session.splitPaneIdentity
         if let identity, session.hudPaneIdentity == identity { closeHud(sessionID) }
         if let identity, session.askPaneIdentity == identity { session.cancelPendingAsk() }
+        if let identity { heldQuestions?.handBack(pane: identity) }
         let slot: OverlayPane = pane == .left ? .left : .right
         closePaneOverlay(sessionID, pane: slot)
         // one handed to another Mac lives in the remote slot only, and the pane's kill does not end its job
         closeRemoteOverlay(sessionID, pane: slot)
         clearPaneStatus(pane, of: session)
+        if let token = session.progressToken(of: pane == .left ? .primary : .split) {
+            clearProgress(token: token, reason: .replaced)
+        }
+        // saved at once: an idle shell in the new program's place gives the next sample nothing to write
+        if session.recordForegroundSample(nil, pane: pane) { save() }
     }
 
     // drops a departing pane's override and its text file; call it before the identity naming the file goes.
@@ -253,6 +263,7 @@ extension AppStore {
            session.hudPaneIdentity == splitIdentity { closeHud(sessionID) }
         if let splitIdentity = session.splitPaneIdentity,
            session.askPaneIdentity == splitIdentity { session.cancelPendingAsk() }
+        if let splitIdentity = session.splitPaneIdentity { heldQuestions?.handBack(pane: splitIdentity) }
         // through the ownership projection, not the raw identity: a remote split's daemon is on another
         // machine and this finalizer only ever kills local ones
         let splitHeldElsewhere = session.splitPaneIdentity.map { heldElsewhere?().panes.contains($0) ?? false } ?? false
@@ -274,6 +285,7 @@ extension AppStore {
         session.hasSplit = false
         session.splitFocused = false
         session.splitAxis = .leftRight
+        if let token = session.progressToken(of: .split) { clearProgress(token: token, reason: .closed) }
         session.splitSurface?.teardown()
         session.splitSurface = nil
         session.splitCwd = nil
@@ -292,6 +304,7 @@ extension AppStore {
         session.splitRatio = nil // tearing down the split clears its geometry too, so a fresh split opens even
         // the right pane is gone, so its overlay has nothing left to cover and nobody left to read its status.
         if session.paneOverlay(.right) != nil { scheduleTreeChanged() }
+        clearProgress(of: session.rightOverlaySurface, reason: .closed)
         session.teardownPaneOverlay(.right)
         dropRemoteOverlay(.right, of: session)
         // a search bar pinned to the torn-down split surface would stay stuck (the weak `searchSurface`
@@ -337,7 +350,9 @@ extension AppStore {
         defer { savePaneLayout(session) }
         if session.hudPaneIdentity == session.paneIdentity { closeHud(session.id) }
         if session.askPaneIdentity == session.paneIdentity { session.cancelPendingAsk() }
+        heldQuestions?.handBack(pane: session.paneIdentity)
         let priorPrimary = session.surface // the exiting pane, torn down below; scopes the search reset
+        if let token = session.progressToken(of: .primary) { clearProgress(token: token, reason: .closed) }
         priorPrimary?.teardown()
         survivor?.promoteToPrimaryPane()
         session.surface = survivor
@@ -366,7 +381,9 @@ extension AppStore {
         // OUTRIGHT (nil clears it) so the dead primary's can't linger, likewise foregroundCommand.
         session.currentCwd = session.splitCwd ?? session.initialSplitCwd ?? session.currentCwd
         session.oscTitle = session.splitTitle
+        let sampledDirectory = session.sampledDirectories[.right]
         session.foregroundCommand = session.splitForegroundCommand
+        session.sampledDirectories[.left] = sampledDirectory
         // the restore-command override follows the survivor, BOTH halves: the persisted pin (so the next
         // launch restores the promoted pane's command, not the dead primary's) and the payload still armed
         // for this launch (so a surface built after promotion still runs it).
@@ -389,6 +406,7 @@ extension AppStore {
         // a torn-down left overlay and a right one changing role both move the tree's pane slots
         if holdsPaneOverlay(session) { scheduleTreeChanged() }
         if let page = session.paneOverlay(.left)?.html { dropPageCandidate(page.id.uuidString, in: session) }
+        clearProgress(of: session.leftOverlaySurface, reason: .closed)
         session.teardownPaneOverlay(.left)
         session.promotePaneOverlay()
         dropRemoteOverlay(.left, of: session)
@@ -439,6 +457,7 @@ extension AppStore {
     public func markSessionEnded(_ sessionID: UUID) {
         guard let session = session(withID: sessionID), !session.ended else { return }
         session.ended = true
+        clearPaneProgress(of: session, reason: .exited)
         disposeMailboxes([session.paneIdentity] + [session.splitPaneIdentity].compactMap { $0 })
         session.daemonBackedPanes.removeAll()
         scheduleTreeChanged()
@@ -587,6 +606,7 @@ extension AppStore {
         session.overlayActive = false
         session.overlayHidden = false
         session.forgetSessionCoverHolds()
+        clearProgress(of: session.overlaySurface, reason: .closed)
         session.overlaySurface?.teardown()
         session.overlaySurface = nil
         HtmlOverlayReleases.shared.release(session.htmlOverlay)
@@ -707,6 +727,7 @@ extension AppStore {
         if let page = overlay.html { dropPageCandidate(page.id.uuidString, in: session) }
         HtmlOverlayReleases.shared.release(overlay.html)
         session.setPaneOverlay(nil, pane: pane)
+        clearProgress(of: session.paneOverlaySurface(pane), reason: .closed)
         session.paneOverlaySurface(pane)?.teardown()
         session.setPaneOverlaySurface(nil, pane: pane)
         if let replica = overlay.replica { session.onReplicaOverlayClosed?(replica.job) }

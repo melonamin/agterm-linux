@@ -86,6 +86,10 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     var onExit: (() -> Void)?
     /// Called on the main actor when the command exits and `waitAfterCommand` holds the surface open.
     var onExitHeld: (() -> Void)?
+    /// Called on the main actor with each OSC 9;4 progress report the program sends.
+    var onProgress: ((ProgressReport) -> Void)?
+    /// `TerminalSurface.progressToken`: an overlay has no pane token, so it reports under one of its own.
+    private(set) lazy var progressToken: String = paneToken.isEmpty ? "overlay-\(UUID().uuidString)" : paneToken
 
     /// For a capturing overlay surface: the temp file the command wrapper writes its exit status to
     /// (`echo $? > file`), nil otherwise — libghostty's child-exited status reflects the login-shell wrapper
@@ -132,7 +136,7 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     /// `blocked`/`completed` as the Status reset setting says, `active` only on an interrupt — so foreground
     /// typing cannot wipe a background pane's block. Passing the pane rather than
     /// reading `view.session` lets the scratch, which has none, self-clear. Status is otherwise
-    /// control-driven; this is the one input-driven clear, for the decline case Claude Code fires no hook for.
+    /// control-driven; this is the one input-driven clear.
     var onUserInputClearsStatus: ((StatusKeystroke) -> Void)?
 
     /// onUserInput carries the key kind for Badge reset; every key counts as activity to hold off
@@ -327,6 +331,8 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     /// move, and the miniaturize/hide observers), several of which can fire for a single transition, so the
     /// latch is what keeps one flip to one `.layoutChanged`.
     var axPostedExposed = false
+    /// hostClaim identifies the latest `TerminalSurfaceHost` mount by its coordinator.
+    weak var hostClaim: AnyObject?
 
     /// True only for the duration of the `discardMarkedText()` call inside `commitOrDiscardComposition`,
     /// where `insertText` refuses re-entrant input. That helper commits our copy of the composition itself
@@ -897,6 +903,7 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
         // silently drop. a detached or retired surface's reports are dropped by the callbacks.
         onExit = nil
         onExitHeld = nil
+        onProgress = nil
         onExitCodeCaptured = nil
         onFocusChange = nil
         onClearUnseen = nil

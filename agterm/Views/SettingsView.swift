@@ -5,17 +5,18 @@ import SwiftUI
 
 private let logger = Logger(subsystem: "com.umputun.agterm", category: "SettingsView")
 
-/// The Settings window (Cmd+,): six tabs — General (mouse, sessions, ghostty config), Appearance
+/// The Settings window (Cmd+,): seven tabs — General (mouse, sessions, ghostty config), Appearance
 /// (font/theme/cursor + window translucency + mute), Interface (per-element title-bar and sidebar chrome
 /// visibility), Notifications (banner / badge / attention toggles), Agent Status (sidebar glyph colors and
-/// shapes + blocked sound + auto-follow), and Key Mapping (config directory + keymap diagnostics + Reload).
+/// shapes + blocked sound + auto-follow), Key Mapping (config directory + keymap diagnostics + Reload), and
+/// Phones (paired phones and the inactivity timer).
 /// Throughout, a control's binding maps its DEFAULT value back to nil so `settings.json` stays minimal.
 struct SettingsView: View {
     let model: SettingsModel
 
     /// Identifies each tab. The explicit selection binding keeps the window opening on General: without it
     /// SwiftUI's Settings scene persists the last tab to `selectedTabIndex` in defaults and restores it.
-    private enum Tab: Hashable { case general, appearance, interface, notifications, agentStatus, keyMapping }
+    private enum Tab: Hashable { case general, appearance, interface, notifications, agentStatus, keyMapping, phones }
     @State private var selection: Tab = .general
 
     var body: some View {
@@ -38,8 +39,11 @@ struct SettingsView: View {
             KeyMappingSettingsView(model: model)
                 .tabItem { Label("Key Mapping", systemImage: "keyboard") }
                 .tag(Tab.keyMapping)
+            PhonesSettingsView(model: model)
+                .tabItem { Label("Phones", systemImage: "iphone") }
+                .tag(Tab.phones)
         }
-        .frame(width: 540, height: 710)
+        .frame(width: 540, height: 750)
         // without this a process-launch reopen (see agtermApp's FB11763863 workaround) resurrects a stale
         // Settings window on its last tab, stealing key focus from the real launch window.
         .background(NonRestorableWindow())
@@ -73,8 +77,9 @@ struct SettingHint: View {
 }
 
 /// General tab: Mouse (scroll speed, right-click-pastes, link opening, workspace-row click) and Sessions
-/// (new-session directory, restore mode, the flagged view layout, here because the Interface tab is full,
-/// and the inherit-global-ghostty-config toggle, here because a section of its own made the tab scroll);
+/// (new-session directory, restore mode, the flagged view layout and quick terminal size, here because the
+/// Interface tab is full, and the inherit-global-ghostty-config toggle, here because a section of its own
+/// made the tab scroll);
 /// visual and notification settings have their own tabs.
 private struct GeneralSettingsView: View {
     let model: SettingsModel
@@ -83,32 +88,40 @@ private struct GeneralSettingsView: View {
         Form {
             Section("Mouse") {
                 HStack {
-                    Text("Scroll speed")
+                    Text("Scroll speed").help("How far a mouse wheel or trackpad scroll moves the terminal. 3x is the default")
                     Slider(value: mouseScrollMultiplier, in: 1 ... 10, step: 1)
                         .accessibilityIdentifier("settings-scroll-speed")
                     Text("\(Int(model.settings.mouseScrollMultiplier ?? 3))x")
                         .monospacedDigit()
                         .frame(width: 42, alignment: .trailing)
                 }
-                Toggle("Right-click pastes", isOn: rightClickPaste)
-                    .accessibilityIdentifier("settings-right-click-paste")
-                Picker("Open links in", selection: linkOpenMode) {
+                Toggle(isOn: rightClickPaste) {
+                    Text("Right-click pastes").help("A right-click pastes the clipboard. Off, a right-click in the terminal does nothing")
+                }
+                .accessibilityIdentifier("settings-right-click-paste")
+                Picker(selection: linkOpenMode) {
                     Text("Browser").tag(LinkOpenMode.browser)
                     Text("Session overlay").tag(LinkOpenMode.overlay)
                     Text("Session overlay at 95%").tag(LinkOpenMode.overlay95)
                     Text("Session overlay at 75%").tag(LinkOpenMode.overlay75)
                     Text("Session overlay at 50%").tag(LinkOpenMode.overlay50)
+                } label: {
+                    Text("Open links in").help("Where a ⌘-clicked web link opens: the browser, or an overlay over the session")
                 }
                 .accessibilityIdentifier("settings-link-open-mode")
-                Toggle("Click a workspace row to expand or collapse", isOn: workspaceRowClickExpands)
-                    .accessibilityIdentifier("settings-workspace-row-click-expands")
+                Toggle(isOn: workspaceRowClickExpands) {
+                    Text("Click a workspace row to expand or collapse").help("Off leaves folding to the triangle, the row's icon and its right-click menu")
+                }
+                .accessibilityIdentifier("settings-workspace-row-click-expands")
             }
 
             Section("Sessions") {
-                Picker("New sessions open in", selection: newSessionDirectory) {
+                Picker(selection: newSessionDirectory) {
                     Text("Home directory").tag(AppSettings.NewSessionDirectory.home)
                     Text("Current session's directory").tag(AppSettings.NewSessionDirectory.currentSession)
                     Text("Custom directory").tag(AppSettings.NewSessionDirectory.custom)
+                } label: {
+                    Text("New sessions open in").help("The directory a new session starts in: home, the current session's, or a folder you pick")
                 }
                 .accessibilityIdentifier("settings-new-session-directory")
                 if newSessionDirectory.wrappedValue == .custom {
@@ -125,15 +138,19 @@ private struct GeneralSettingsView: View {
                             .accessibilityIdentifier("settings-new-session-choose")
                     }
                 }
-                Picker("New sessions are added", selection: newSessionPlacement) {
+                Picker(selection: newSessionPlacement) {
                     Text("At the end of the workspace").tag(AppSettings.NewSessionPlacement.end)
                     Text("After the current session").tag(AppSettings.NewSessionPlacement.afterCurrent)
+                } label: {
+                    Text("New sessions are added").help("Where New Session places the session in its workspace")
                 }
                 .accessibilityIdentifier("settings-new-session-placement")
-                Picker("Restore sessions", selection: restoreMode) {
+                Picker(selection: restoreMode) {
                     ForEach(RestoreMode.allCases, id: \.self) { mode in
                         Text(mode.displayName).tag(mode)
                     }
+                } label: {
+                    Text("Restore sessions").help("What each pane comes back with at launch: a new shell, its last command started again, or the same program still running")
                 }
                 .accessibilityIdentifier("settings-restore-mode")
                 SettingHint("Changes apply after restarting agterm.")
@@ -142,20 +159,40 @@ private struct GeneralSettingsView: View {
                    let reason = GhosttyApp.shared.liveRestoreUnavailableReason {
                     SettingHint(reason)
                 }
-                Toggle("Confirm before closing a session", isOn: confirmCloseSession)
-                    .accessibilityIdentifier("settings-confirm-close-session")
-                Toggle("Confirm before quitting", isOn: confirmQuit)
-                    .accessibilityIdentifier("settings-confirm-quit")
-                Toggle("Allow undo after closing sessions and workspaces", isOn: closeGraceUndoEnabled)
-                    .accessibilityIdentifier("settings-close-grace-undo")
-                Picker("Flagged view layout", selection: flaggedViewLayout) {
+                Toggle(isOn: confirmCloseSession) {
+                    Text("Confirm before closing a session").help("Ask first when ⌘W, the menu or a sidebar row closes a session. agtermctl never asks")
+                }
+                .accessibilityIdentifier("settings-confirm-close-session")
+                Toggle(isOn: confirmQuit) {
+                    Text("Confirm before quitting").help("Ask before ⌘Q quits. Don't ask again in that dialog turns this off")
+                }
+                .accessibilityIdentifier("settings-confirm-quit")
+                Toggle(isOn: closeGraceUndoEnabled) {
+                    Text("Allow undo after closing sessions and workspaces")
+                        .help("Keep a closed session or workspace a few seconds so ⌘Z brings it back. Off closes at once, still listed in Open Recent")
+                }
+                .accessibilityIdentifier("settings-close-grace-undo")
+                Picker(selection: flaggedViewLayout) {
                     Text("Flat list").tag(FlaggedViewLayout.flat)
                     Text("Flat list, names only").tag(FlaggedViewLayout.plain)
                     Text("Workspace tree").tag(FlaggedViewLayout.tree)
+                } label: {
+                    Text("Flagged view layout").help("How the flagged view lists sessions in every window: with workspace names, names only, or as a workspace tree")
                 }
                 .accessibilityIdentifier("settings-flagged-view-layout")
-                Toggle("Use my global Ghostty config", isOn: inheritGlobalGhosttyConfig)
-                    .accessibilityIdentifier("settings-inherit-global-ghostty")
+                Picker(selection: quickTerminalSizePercent) {
+                    Text("Default").tag(Int?.none)
+                    ForEach(QuickTerminalMetrics.sizePercentChoices, id: \.self) { percent in
+                        Text("\(percent)% of screen").tag(Int?.some(percent))
+                    }
+                } label: {
+                    Text("Quick terminal size").help("The quick terminal's share of the screen. Default is 90% up to a comfortable maximum")
+                }
+                .accessibilityIdentifier("settings-quick-terminal-size")
+                Toggle(isOn: inheritGlobalGhosttyConfig) {
+                    Text("Use my global Ghostty config").help("Load your standalone Ghostty settings in agterm too")
+                }
+                .accessibilityIdentifier("settings-inherit-global-ghostty")
                 SettingHint("Also loads ~/.config/ghostty/config.")
             }
         }
@@ -198,6 +235,12 @@ private struct GeneralSettingsView: View {
     private var linkOpenMode: Binding<LinkOpenMode> {
         Binding(get: { model.settings.effectiveLinkOpenMode },
                 set: { model.setLinkOpenMode($0) })
+    }
+
+    /// The quick-terminal panel's share of the screen; nil is the built-in size, not a percentage.
+    private var quickTerminalSizePercent: Binding<Int?> {
+        Binding(get: { model.settings.effectiveQuickTerminalSizePercent },
+                set: { model.setQuickTerminalSizePercent($0) })
     }
 
     private var flaggedViewLayout: Binding<FlaggedViewLayout> {
@@ -250,8 +293,7 @@ private struct GeneralSettingsView: View {
 }
 
 /// Interface tab: per-element title-bar and sidebar chrome visibility, grouped by surface, two toggles per
-/// row so the tab keeps fitting the fixed 540×710 window as the element set grows, plus the quick terminal's
-/// panel size — that panel belongs to no window, so it is not a Window setting. A toggle off adds the
+/// row so the tab keeps fitting the fixed 540×750 window as the element set grows. A toggle off adds the
 /// element to `AppSettings.hiddenInterfaceElements`, a `hiddenByDefault` one toggled on to
 /// `shownInterfaceElements`, and both live-apply — title-bar and footer elements re-gate in open windows on
 /// `.agtermAppearanceChanged`, the add-session "+" on hover.
@@ -262,33 +304,19 @@ private struct InterfaceSettingsView: View {
         Form {
             twoColumnSection("Title Bar", elements: InterfaceElement.settingsOrder(in: .titleBar), fill: { Spacer() },
                              trailing: { EmptyView() })
-            // the multi-window toggle and the info-line picker share the Sidebar section's last row: the tab is
-            // full at 540x710, and a row or section header of their own would push the quick-terminal Size off.
-            twoColumnSection("Sidebar", elements: InterfaceElement.settingsOrder(in: .sidebar), fill: { EmptyView() },
-                             trailing: {
-                HStack(spacing: 16) {
-                    sessionInfoPicker.frame(maxWidth: .infinity)
-                    Divider()
-                    Toggle(isOn: autoHideSidebarInactiveWindows) {
-                        HStack(spacing: 6) {
-                            Color.clear.frame(width: 18).accessibilityHidden(true)
-                            Text("Active window only")
-                        }
-                    }
-                    .accessibilityLabel("Active window only")
-                    .accessibilityIdentifier("settings-auto-hide-inactive-sidebars")
-                    .frame(maxWidth: .infinity)
-                }
-            })
-            Section("Quick Terminal") {
-                Picker("Size", selection: quickTerminalSizePercent) {
-                    Text("Default").tag(Int?.none)
-                    ForEach(QuickTerminalMetrics.sizePercentChoices, id: \.self) { percent in
-                        Text("\(percent)% of screen").tag(Int?.some(percent))
+            // the multi-window toggle takes the half-cell the odd sidebar element count leaves, so no row is
+            // half empty; the tab is full at 540x750.
+            twoColumnSection("Sidebar", elements: InterfaceElement.settingsOrder(in: .sidebar),
+                             fill: {
+                Toggle(isOn: autoHideSidebarInactiveWindows) {
+                    HStack(spacing: 6) {
+                        Color.clear.frame(width: 18).accessibilityHidden(true)
+                        Text("Active window only").help("Show the sidebar only in the frontmost window, so it moves with focus")
                     }
                 }
-                .accessibilityIdentifier("settings-quick-terminal-size")
-            }
+                .accessibilityLabel("Active window only")
+                .accessibilityIdentifier("settings-auto-hide-inactive-sidebars")
+            }, trailing: { sessionInfoPicker })
         }
         .formStyle(.grouped)
         .padding()
@@ -298,12 +326,6 @@ private struct InterfaceSettingsView: View {
     private var autoHideSidebarInactiveWindows: Binding<Bool> {
         Binding(get: { model.settings.autoHideSidebarInactiveWindows ?? false },
                 set: { model.setAutoHideSidebarInactiveWindows($0 ? true : nil) })
-    }
-
-    /// The quick-terminal panel's share of the screen; nil is the built-in size, not a percentage.
-    private var quickTerminalSizePercent: Binding<Int?> {
-        Binding(get: { model.settings.effectiveQuickTerminalSizePercent },
-                set: { model.setQuickTerminalSizePercent($0) })
     }
 
     /// twoColumnSection lays toggles out TWO per row, each filling half the row around a centered `Divider` so
@@ -339,7 +361,7 @@ private struct InterfaceSettingsView: View {
                     }
                 }
                 .frame(width: 18).accessibilityHidden(true)
-                Text(element.displayName)
+                Text(element.displayName).help(element.help)
             }
         }
         .accessibilityLabel(element.displayName)
@@ -359,6 +381,7 @@ private struct InterfaceSettingsView: View {
             HStack(spacing: 6) {
                 Color.clear.frame(width: 18).accessibilityHidden(true)
                 Text("Session info").fixedSize()
+                    .help("Where a session's info line shows under its name: always, in the flagged view only, or never")
             }
         }
         .accessibilityIdentifier("settings-session-info-display")
@@ -373,36 +396,48 @@ private struct NotificationsSettingsView: View {
     var body: some View {
         Form {
             Section("Notifications") {
-                Toggle("Show notification banners", isOn: notificationsEnabled)
-                    .accessibilityIdentifier("settings-notifications")
+                Toggle(isOn: notificationsEnabled) {
+                    Text("Show notification banners").help("A macOS banner when a program in a session sends a notification")
+                }
+                .accessibilityIdentifier("settings-notifications")
 
-                Toggle("Show notification badges", isOn: notificationBadgeEnabled)
-                    .accessibilityIdentifier("settings-notification-badges")
+                Toggle(isOn: notificationBadgeEnabled) {
+                    Text("Show notification badges").help("The unseen-notification count on session and workspace rows")
+                }
+                .accessibilityIdentifier("settings-notification-badges")
 
-                Picker("Badge reset", selection: badgeReset) {
+                Picker(selection: badgeReset) {
                     Text("On first key").tag(StatusReset.firstKey)
                     Text("On Enter").tag(StatusReset.enter)
                     Text("Disabled").tag(StatusReset.never)
+                } label: {
+                    Text("Badge reset").help("Which keystroke in a session clears its badge: the first key, Enter, or none")
                 }
                 .accessibilityIdentifier("settings-badge-reset")
 
-                Picker("Bounce Dock icon", selection: dockBounce) {
+                Picker(selection: dockBounce) {
                     Text("None").tag(DockBounce.off)
                     Text("Once").tag(DockBounce.once)
                     Text("Until focused").tag(DockBounce.untilFocused)
+                } label: {
+                    Text("Bounce Dock icon").help("How the Dock icon bounces when a notification arrives while agterm is in the background")
                 }
                 .accessibilityIdentifier("settings-dock-bounce")
 
-                Picker("Notification sound", selection: notificationSound) {
+                Picker(selection: notificationSound) {
                     Text("None").tag("None")
                     ForEach(StatusSoundPlayer.standardNames, id: \.self) { name in
                         Text(name).tag(name)
                     }
+                } label: {
+                    Text("Notification sound").help("The sound a notification banner plays")
                 }
                 .accessibilityIdentifier("settings-notification-sound")
 
-                Toggle("Show attention indicator", isOn: attentionButtonEnabled)
-                    .accessibilityIdentifier("settings-attention-button")
+                Toggle(isOn: attentionButtonEnabled) {
+                    Text("Show attention indicator").help("A title-bar bell for every window: dimmed when nothing needs you, amber when a session is blocked")
+                }
+                .accessibilityIdentifier("settings-attention-button")
             }
         }
         .formStyle(.grouped)
@@ -474,41 +509,53 @@ private struct AgentStatusSettingsView: View {
             }
 
             Section("Sound") {
-                Picker("Blocked sound", selection: blockedStatusSound) {
+                Picker(selection: blockedStatusSound) {
                     Text("None").tag("None")
                     ForEach(StatusSoundPlayer.standardNames, id: \.self) { name in
                         Text(name).tag(name)
                     }
+                } label: {
+                    Text("Blocked sound").help("The sound played when a session becomes blocked, unless its status call names its own")
                 }
                 .accessibilityIdentifier("settings-status-blocked-sound")
             }
 
             Section("Typing") {
-                Picker("Status reset", selection: statusReset) {
+                Picker(selection: statusReset) {
                     Text("On first key").tag(StatusReset.firstKey)
                     Text("On Enter").tag(StatusReset.enter)
                     Text("Disabled").tag(StatusReset.never)
+                } label: {
+                    Text("Status reset").help("Which keystroke clears a blocked or completed glyph: the first key, Enter, or none")
                 }
                 .accessibilityIdentifier("settings-status-clear")
             }
 
             Section("Navigation") {
-                Toggle("Attention navigation includes active sessions", isOn: attentionIncludesActive)
-                    .accessibilityIdentifier("settings-attention-includes-active")
-                Toggle("Attention navigation crosses windows", isOn: attentionNavigationAcrossWindows)
-                    .accessibilityIdentifier("settings-attention-across-windows")
-                Picker("Auto-follow blocked sessions", selection: autoFollowAttention) {
+                Toggle(isOn: attentionIncludesActive) {
+                    Text("Attention navigation includes active sessions").help("⌃⌥↑ and ⌃⌥↓ also stop on sessions whose agent is still working")
+                }
+                .accessibilityIdentifier("settings-attention-includes-active")
+                Toggle(isOn: attentionNavigationAcrossWindows) {
+                    Text("Attention navigation crosses windows").help("⌃⌥↑ and ⌃⌥↓ walk every open window, raising the one they land in")
+                }
+                .accessibilityIdentifier("settings-attention-across-windows")
+                Picker(selection: autoFollowAttention) {
                     Text("Disabled").tag(AppSettings.AutoFollowAttention.off)
                     Text("5 sec idle").tag(AppSettings.AutoFollowAttention.s5)
                     Text("10 sec idle").tag(AppSettings.AutoFollowAttention.s10)
                     Text("30 sec idle").tag(AppSettings.AutoFollowAttention.s30)
                     Text("60 sec idle").tag(AppSettings.AutoFollowAttention.s60)
                     Text("5 min idle").tag(AppSettings.AutoFollowAttention.m5)
+                } label: {
+                    Text("Auto-follow blocked sessions").help("Select the oldest blocked session after you stop typing and clicking for this long")
                 }
                 .accessibilityIdentifier("settings-auto-follow")
-                Toggle("Auto-follow away from a running session", isOn: autoFollowAwayFromRunning)
-                    .accessibilityIdentifier("settings-auto-follow-stay-active")
-                    .disabled(autoFollowAttention.wrappedValue == .off)
+                Toggle(isOn: autoFollowAwayFromRunning) {
+                    Text("Auto-follow away from a running session").help("Off keeps the selection while the current session's agent is still working")
+                }
+                .accessibilityIdentifier("settings-auto-follow-stay-active")
+                .disabled(autoFollowAttention.wrappedValue == .off)
             }
 
             Section {
@@ -528,7 +575,7 @@ private struct AgentStatusSettingsView: View {
     private func glyphRow(_ status: AgentStatus) -> some View {
         let color = statusColor(for: status)
         let shape = statusShape(for: status)
-        return LabeledContent(status.rawValue.capitalized) {
+        return LabeledContent {
             HStack(spacing: Self.controlSpacing) {
                 ColorPicker("Color", selection: color, supportsOpacity: false)
                     .labelsHidden()
@@ -539,23 +586,24 @@ private struct AgentStatusSettingsView: View {
                     .accessibilityIdentifier("settings-status-shape-\(status.rawValue)")
                     .accessibilityValue(shape.wrappedValue.displayName)
             }
+        } label: {
+            Text(status.rawValue.capitalized).help(Self.glyphHelp(status))
+        }
+    }
+
+    private static func glyphHelp(_ status: AgentStatus) -> String {
+        switch status {
+        case .blocked: "Color and shape of the glyph on a session whose agent waits for you"
+        case .completed: "Color and shape of the glyph on a session whose agent finished"
+        default: "Color and shape of the glyph on a session whose agent is working"
         }
     }
 
     // binds to the resolved color (the user's hex or the system default); a pick stores the sRGB hex, and
     // "Reset to defaults" clears it back to nil, the system color.
     private func statusColor(for status: AgentStatus) -> Binding<Color> {
-        Binding(get: { Color(nsColor: NSColor(agtermHex: storedColorHex(for: status)) ?? Self.defaultColor(for: status)) },
+        Binding(get: { Color(nsColor: NSColor(agtermHex: model.settings.statusColorHex(for: status)) ?? Self.defaultColor(for: status)) },
                 set: { setColorHex(NSColor($0).agtermHexString, for: status) })
-    }
-
-    private func storedColorHex(for status: AgentStatus) -> String? {
-        switch status {
-        case .active: return model.settings.activeStatusColorHex
-        case .blocked: return model.settings.blockedStatusColorHex
-        case .completed: return model.settings.completedStatusColorHex
-        case .idle: return nil
-        }
     }
 
     private static func defaultColor(for status: AgentStatus) -> NSColor {
@@ -682,11 +730,13 @@ private struct KeyMappingSettingsView: View {
     var body: some View {
         Form {
             Section("Keyboard Layout") {
-                Picker("Lock in agterm", selection: terminalInputSource) {
+                Picker(selection: terminalInputSource) {
                     Text("Off").tag(String?.none)
                     ForEach(inputSources, id: \.id) { source in
                         Text(source.name).tag(String?.some(source.id))
                     }
+                } label: {
+                    Text("Layout in agterm").help("A keyboard layout selected whenever agterm has focus. Your earlier one returns in other apps")
                 }
                 .accessibilityIdentifier("settings-terminal-input-source")
                 .onAppear { enabledInputSources = TerminalInputSource.enabledSources() }
@@ -694,6 +744,15 @@ private struct KeyMappingSettingsView: View {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     enabledInputSources = TerminalInputSource.enabledSources()
                 }
+                Picker(selection: inputSourceMode) {
+                    ForEach(InputSourceMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                } label: {
+                    Text("Mode").help("Lock undoes a layout switch inside agterm at once. Switch on focus keeps it until you leave")
+                }
+                .disabled(model.settings.terminalInputSource == nil)
+                .accessibilityIdentifier("settings-input-source-mode")
             }
 
             Section("Config Directory") {
@@ -782,6 +841,11 @@ private struct KeyMappingSettingsView: View {
     private var terminalInputSource: Binding<String?> {
         Binding(get: { model.settings.terminalInputSource },
                 set: { model.setTerminalInputSource($0) })
+    }
+
+    private var inputSourceMode: Binding<InputSourceMode> {
+        Binding(get: { model.settings.effectiveInputSourceMode },
+                set: { model.setInputSourceMode($0) })
     }
 
     private var hooksDiagnosticsSummary: String {

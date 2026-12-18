@@ -13,6 +13,7 @@ paths:
   - "agterm-linux/Sources/AgtermLinux/AppController*.swift"
   - "agterm-linux/Sources/AgtermLinux/Dashboard*.swift"
   - "scripts/setup.sh"
+  - "project.yml"
 ---
 
 ## libghostty gotchas
@@ -146,7 +147,6 @@ paths:
   `GhosttyConfigText` owns ghostty's quote, empty-reset and last-valid-wins rules for those keys.
   Selected rows use selection background/foreground, black/white luminance text over a background with no
   foreground, and the theme foreground for both when neither is set.
-  Tint borderless New Session through `.tint`; its label ignores foreground style.
 - Pass `theme = light:X,dark:Y` raw. The pinned libghostty supports conditional themes, but
   `set_color_scheme` does not re-resolve the theme: it changes conditional state and emits an
   unhandled soft reload. agterm must set app and surface schemes, then call `update_config`.
@@ -180,7 +180,9 @@ paths:
   `didAddSubview`. Builder-time row lookup can be -1 during reload/animation, making inverted-selection
   themes render invisible text. Rename restoration also uses row-view selection.
 - `SidebarOutlineView.acceptsFirstResponder` is false so clicks select without terminal-to-outline focus
-  bounce and pill flicker. Reconcile `TreeShape` changes with full reload and `RowContent` changes per row.
+  bounce and pill flicker. Reconcile `TreeShape` changes with full reload and `RowContent` changes per row,
+  except rows only added or removed under unchanged containers, which go in place
+  (`WorkspaceSidebar+RowInsertion.swift` owns why).
   Inline rename uses theme foreground/background, then restores selection-aware colors. Visual tint cases
   are manual-only.
 
@@ -263,6 +265,9 @@ paths:
   character through the Command table, per [[keymap]]), so a non-Latin layout's V position reaches it. On a Latin
   alternative layout the V position types its own letter and falls to the bundled physical `super+key_v`, which
   is libghostty's paste and copies no files to a remote pane.
+- A page opened with `--accept-files` takes drops and pastes by the same pane rule but through
+  `HtmlOverlayFileDrop`, not this seam: it reads `GhosttyCallbacks.pasteOffer` and hands the page paths.
+  `control-api.md` owns that contract.
 - `readClipboard` never copies: it runs inside a libghostty tick, and a copy needs ssh and a panel. For a file
   offer outside the selection clipboard it answers one main turn later and hands a program on another host no
   text, since the paths name this Mac's files; a ghostty.conf paste binding therefore pastes text only there.
@@ -450,8 +455,7 @@ paths:
   runloop turn re-reading live hover state: a replacement lands after a synchronous `.set()` returns, and a
   deferred pass that captured hover instead strands the shape over live terminal.
 - Reproduce manually with stacked sessions and `printf '\033]22;crosshair\007'`. What libghostty asks for
-  is verified by eye. The divider writer is not: `SplitRatioAccessorTests` drives `mouseMoved` and asserts
-  `NSCursor.current`, so its gates are pinned and must stay that way.
+  and what the divider paints are both verified by eye.
 
 ## OSC 52 clipboard
 
@@ -479,3 +483,34 @@ paths:
   At `683d8db` a read skipped after a close still leaks its request state, as does a prompted Kitty write:
   `Surface.deinit` tracks none of them, and no C API frees one without the surface.
 - AppKit dialog behavior is manual-only; unit-test `ClipboardPromptPolicy`.
+
+## GhosttyKit
+
+- `scripts/setup.sh` builds upstream `ghostty-org/ghostty` at `GHOSTTY_REV` using
+  `zig build -Demit-xcframework=true -Dxcframework-target=native`, after applying
+  `scripts/ghostty-patches/*.patch`, then runs the patches' Zig tests before staging anything.
+  That directory documents each backport, its tests and its removal.
+- `GHOSTTY_REV` is `83fb956` (v1.4.0, 2026-10-27), a plain reproducibility pin carrying upstream's
+  hidden-surface GPU release.
+  It sat at `4dcb09ada` (2026-04-30) from June while later builds blanked scrollback on a font-size
+  increase; upstream fixed that and the case was re-verified by hand before the bump. Re-test the
+  font-increase case when moving it, and check `minimum_zig_version` in `build.zig.zon` against
+  `ZIG_FORMULA`, which zmx shares: the compiler is part of zmx's stamp and cache keys, so a jump
+  rebuilds zmx too.
+- `.ghostty-build-stamp` records the revision and patch digest the staged artifacts came from
+  and is what decides a rebuild.
+  Presence alone would serve an xcframework built from a different rev silently, so a `GHOSTTY_REV`
+  change costs everyone exactly one libghostty rebuild and nobody keeps a stale core by accident.
+- Setup stages the xcframework and `zig-out/share/{ghostty,terminfo}`. All are ignored build artifacts.
+- Link the xcframework with `embed: false`; embedding breaks non-Developer-ID signatures.
+
+## Callbacks
+
+- `GhosttyCallbacks` is `@unchecked Sendable`, not `@MainActor`. C closures capture nothing and reach
+  `GhosttyApp.shared`. Copy `char*` before hopping; every main-actor touch uses
+  `DispatchQueue.main.async`.
+- Wakeup coalesces through an `OSAllocatedUnfairLock` into one main-queue `ghostty_app_tick`. Painting is
+  libghostty's own render thread, not an app callback: the embedded apprt cannot emit
+  `GHOSTTY_ACTION_RENDER`, so agterm handles no draw action. Never restore the rejected continuous 120Hz
+  poll or use `assumeIsolated`.
+- `close_surface_cb` only recovers the view and dispatches; it never frees synchronously.

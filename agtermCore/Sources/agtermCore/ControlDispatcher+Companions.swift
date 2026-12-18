@@ -24,7 +24,8 @@ extension ControlDispatcher {
             case .success(let placement): return await actions.promoteCompanion(request.target, placement: placement, window: request.args?.window)
             }
         case .sessionCompanionPageAttach:
-            return actions.attachCompanionPage(request.target, window: request.args?.window)
+            return actions.attachCompanionPage(request.target, window: request.args?.window,
+                                               acceptsFiles: request.args?.acceptFiles == true)
         case .sessionCollapse:
             return actions.setSessionExpansion(request.target, window: request.args?.window, expanded: false)
         case .sessionExpand:
@@ -60,7 +61,7 @@ extension ControlDispatcher {
         let page: HtmlSource
         switch overlayContent(command: args?.command ?? "", args: args) {
         case .rejected(let response): return .rejected(response)
-        case .program, .page(.image), .page(.markdown), .page(.text): return .reject(needsPage)
+        case .program, .page(.image), .page(.text), .page(.pdf): return .reject(needsPage)
         case .page(let source): page = source
         }
         if args?.pane != nil || args?.sizePercent != nil || args?.width != nil || args?.height != nil {
@@ -72,7 +73,7 @@ extension ControlDispatcher {
         return .options(ControlSessionOverlayOpenOptions(
             command: "", cwd: nil, wait: false, sizePercent: nil, backgroundColor: args?.color,
             follow: args?.follow ?? false, pane: nil, page: page, navigation: args?.navigation ?? false,
-            javascript: args?.javascript ?? false, chromeless: args?.chromeless ?? false,
+            javascript: args?.javascript ?? false, acceptFiles: args?.acceptFiles ?? false, chromeless: args?.chromeless ?? false,
             persistent: args?.persistent ?? false, browse: args?.browse ?? false))
     }
 

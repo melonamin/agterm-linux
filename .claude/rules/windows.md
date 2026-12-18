@@ -13,6 +13,8 @@ paths:
   - "agtermUITests/MultiWindowUITests.swift"
   - "agtermUITests/QuickTerminalUITests.swift"
   - "agtermTests/DockMenuTests.swift"
+  - "agterm/Ghostty/LiveResetConsumer.swift"
+  - "agterm/Ghostty/ZmxClient.swift"
 ---
 
 ## Windows
@@ -172,7 +174,6 @@ session drag are out of scope.
   the flag alone does not exclude the header from the window server's title-bar drag region (#856).
   Double-click reads live `AppleActionOnDoubleClick`: Zoom/Fill zooms, Minimize miniaturizes,
   Do Nothing does nothing, and an absent key defaults to Zoom.
-  `AGTERM_UITEST_DOUBLECLICK_ACTION` overrides via environment because launch arguments hit FB11763863.
   Decorative titlebar regions disable hit testing; buttons remain above them.
 - `window.fullscreen` uses `toggleFullScreen`, a distinct native Space. GUI surfaces are the palette,
   `BuiltinAction.toggleFullscreen` with Ctrl-Command-F through the key monitor, AppKit's own injected
@@ -188,9 +189,8 @@ session drag are out of scope.
 - `toggle_fullscreen` therefore has no menu item to carry its equivalent, and is matched in
   `CustomCommandRunner`'s key monitor instead — the one built-in that does not ride a SwiftUI shortcut.
   A half-typed leader sequence still wins. The menu affordance and Globe+F are AppKit's item.
-- `testViewMenuHasSingleFullScreenItem` asserts the item COUNT and matches on TITLE. Matching by
-  identifier silently fails to find the injected item, which is why the assertion it replaced passed for
-  months while the duplicate was on screen. Never trust the AX tree alone here: it reflects the menu model,
+- A check for the duplicate counts items and matches on TITLE: matching by identifier silently fails to find
+  the injected item. Never trust the AX tree alone here: it reflects the menu model,
   which a removal can change without changing the pixels. Verify a menu fix by opening the menu and looking.
 - `window.minimize` accepts `on`, `off`, or `toggle` through `ControlToggleMode`, defaulting to toggle.
   Deterministic modes support park-all-but-one. GUI Command-M, yellow button, and titlebar preference use
@@ -203,7 +203,7 @@ session drag are out of scope.
   remains loaded, so `activeWindowID` cannot correct it. Background scripts receive no AppKit key-window
   handoff; if all windows are minimized, retain the pointer. Minimized state is live-only.
 - CLI window subcommands normally take ID first. A bare `window minimize on` would parse `on` as the ID;
-  recover mode words by targeting `active`, as pinned by `windowMinimizeBareModeTargetsActive`. Do not copy
+  recover mode words by targeting `active`. Do not copy
   the mode-first `surface zoom --target` convention.
 - `window.new --minimized` reuses the existing command argument and `window.list.minimized`. Wait one poll
   tick after registration before parking because `WindowAccessor` presents again on the next main turn.
@@ -272,6 +272,22 @@ session drag are out of scope.
   A deleted lock or log cannot be brought back, and a host started by an older build does none of this
   until it is replaced.
 
+- A confirmed Live sessions reset (Help item or `zmx.reset`) is the one path that ends CLAIMED daemons at a
+  Live launch: `LiveResetConsumer` consumes the marker before any kill and only narrows it, then the
+  ordinary reap runs. Nothing arms it but the dialog or an explicit `--force` request; `control-api.md`
+  owns the contract.
+- Live-session reap follows the requested restore mode. A requested-live launch preserves claimed daemons
+  when eligibility falls back to fresh shells; a deliberate Fresh shells or Re-run commands launch reaps
+  every detached app daemon in the state directory. A launch whose settings cannot be read or decoded, or
+  name an unknown mode, skips the reap (`RestoreLaunchDecision.modeKnown`).
+  Semantic deletion kills the named daemon, while app and reopenable-window close only end attach clients.
+  Keep reap, semantic kill, and leader refresh synchronous:
+  launch ordering, termination finalization, and same-call tree foreground depend on their completion.
+- Live fallback capture and replay are paired across two boundaries. Clean-exit capture reads each zmx-backed
+  pane from the kernel under the exit deadline, never from `zmx list`. A restored factory consumes the pending argv only
+  after `.wrapped` is established, then passes it to zmx as a create-only attach payload. A surviving daemon
+  ignores it; a missing daemon runs it. Never add an app-side daemon preflight or consume on fallback.
+
 ## Attachment and cache
 
 - `window.new` is not ready when its store becomes open. Its `NSWindow` registers only after store
@@ -293,7 +309,7 @@ session drag are out of scope.
 
 - Commands are `window.new`, `window.list`, `window.select`, `window.go`, `window.close`, `window.rename`,
   `window.delete`, `window.resize`, `window.move`, `window.zoom`, `window.fullscreen`, and
-  `window.minimize`. Keep their protocol cases, dispatch/actions, CLI mappings, and tests synchronized
+  `window.minimize`. Keep their protocol cases, dispatch/actions, and CLI mappings synchronized
   per the repository-wide control contract.
 - `window.list` returns ID/name/open/active plus open-store auto-follow/sidebar state and live
   geometry/fullscreen/zoom/minimize. Closed-window live fields are omitted. Geometry is top-left,

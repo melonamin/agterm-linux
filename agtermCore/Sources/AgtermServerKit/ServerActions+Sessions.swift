@@ -19,7 +19,7 @@ extension ServerActions {
         let cwd = options.cwd ?? panes.baseEnvironment["HOME"] ?? "/"
         guard let session = store.addSession(toWorkspace: destination.workspace, cwd: cwd, command: options.command,
                                              name: options.name, wait: options.wait == true, at: destination.index, select: false,
-                                             tint: tint) else {
+                                             tint: tint, recordsHistory: false) else {
             return ControlResponse(ok: false, error: "could not create session")
         }
         if let refusal = panes.start(.init(identity: session.paneIdentity, session: session, workspace: destination.workspace,
@@ -136,7 +136,7 @@ extension ServerActions {
             guard !parent.ended else { return ControlResponse(ok: false, error: "session has ended") }
             var options = options
             options.select = false
-            guard case .success(let companion) = store.addCompanion(to: parent.id, options: options) else {
+            guard case .success(let companion) = store.addCompanion(to: parent.id, options: options, recordsHistory: false) else {
                 return ControlResponse(ok: false, error: "could not create companion")
             }
             let workspace = store.sessionLocation(ofSession: companion.id)?.workspace
@@ -167,7 +167,11 @@ extension ServerActions {
 
     /// attachCompanionPage answers `session.companion.page.attach`: a token for one view of the page row.
     public func attachCompanionPage(_ target: String?, window: String?) -> ControlResponse {
-        withSession(target, window: window) { streams.pageAttachments.offer($0) }
+        attachCompanionPage(target, window: window, acceptsFiles: false)
+    }
+
+    public func attachCompanionPage(_ target: String?, window: String?, acceptsFiles: Bool) -> ControlResponse {
+        withSession(target, window: window) { streams.pageAttachments.offer($0, acceptsFiles: acceptsFiles) }
     }
 
     private func withPageRow(_ target: String?, window: String?, options: ControlSessionOverlayOpenOptions,
@@ -175,10 +179,15 @@ extension ServerActions {
         withSession(target, window: window) { session in
             guard let page = options.page else { return ControlResponse(ok: false, error: OverlayHtmlError.pageSessionNeedsPage) }
             // a page row has no forward path, so the server's loopback would load on the viewing Mac
-            if case .url(let url) = page, HtmlSource.isLoopback(url.absoluteString) {
+            if case .url(let url) = page, HtmlSource.namesLoopback(url.absoluteString) {
                 return ControlResponse(ok: false, error: OverlayHtmlError.serverLoopbackRow)
             }
-            let overlay = HtmlOverlay(pageRow: page, options: options)
+            let checked: ControlSessionOverlayOpenOptions
+            switch Self.checkedPage(page, options: options) {
+            case .failure(let failure): return ControlResponse(ok: false, error: "session.overlay.open: \(failure.message)")
+            case .success(let options): checked = options
+            }
+            let overlay = HtmlOverlay(pageRow: page, options: checked)
             guard case .success(let row) = create(session, overlay) else {
                 return ControlResponse(ok: false, error: "could not create page session")
             }
@@ -257,7 +266,7 @@ extension ServerActions {
             let paced = KeystrokeSegments.paced(options.text)
             let bytes = KeystrokeSegments.ptyBytes(paced.head)
             guard bytes.isEmpty || panes.runner.type(name, bytes: bytes) else {
-                return ControlResponse(ok: false, error: "the pane's zmx daemon did not accept the input")
+                return ControlResponse(ok: false, error: "could not confirm that the pane's zmx daemon queued the input; do not retry automatically")
             }
             if paced.pacedReturn {
                 Thread.sleep(forTimeInterval: KeystrokeSegments.submitGap)

@@ -56,6 +56,8 @@ public enum OverlayHtmlError {
     public static let invalidURL = "session.overlay.open: --url must be an absolute http or https URL"
     public static let navigationWithoutPage = "session.overlay.open: --navigation requires --html, --url or --markdown"
     public static let javascriptWithoutPage = "session.overlay.open: --js requires --html or --url"
+    public static let acceptFilesRequiresHtml = "session.overlay.open: --accept-files requires --html"
+    public static let acceptFilesRequiresJS = "session.overlay.open: --accept-files requires --js"
     public static let chromelessRequiresFile = "session.overlay.open: --chromeless requires --html or a loopback --url"
     /// chromelessRequiresLoopback: the strip is what names a URL page's origin, so only this Mac's may drop it.
     public static let chromelessRequiresLoopback =
@@ -65,30 +67,36 @@ public enum OverlayHtmlError {
     public static let persistentRequiresURL = "session.overlay.open: --persistent requires --url"
     public static let persistentUnavailable = "persistent browser storage is not available"
     public static let browseRequiresURL = "session.overlay.open: --browse requires --url"
-    public static let oneSource = "session.overlay.open takes one of a command, --html, --url, --image, --markdown or --text"
+    public static let oneSource = "session.overlay.open takes one of a command, --html, --url, --image, --markdown, --text or --pdf"
     /// imageOptions: a picture page runs no script, navigates nowhere and reads only its own file.
     public static let imageOptions =
-        "session.overlay.open: --image takes no --wait, --cwd, --navigation, --js, --chromeless, --persistent or --browse"
+        "session.overlay.open: --image takes no --wait, --cwd, --navigation, --js, --accept-files, --chromeless, --persistent or --browse"
     public static let imageNotAbsolute = "session.overlay.open: --image must be an absolute path"
     public static let imageType = "session.overlay.open: --image must be a png, jpg, jpeg, gif or webp file"
     public static let markdownOptions =
-        "session.overlay.open: --markdown takes no --wait, --cwd, --js, --chromeless, --persistent or --browse"
+        "session.overlay.open: --markdown takes no --wait, --cwd, --js, --accept-files, --chromeless, --persistent or --browse"
     public static let markdownNotAbsolute = "session.overlay.open: --markdown must be an absolute path"
     public static let markdownType = "session.overlay.open: --markdown must be a .md or .markdown file"
     public static let textOptions =
-        "session.overlay.open: --text takes no --wait, --cwd, --navigation, --js, --chromeless, --persistent or --browse"
+        "session.overlay.open: --text takes no --wait, --cwd, --navigation, --js, --accept-files, --chromeless, --persistent or --browse"
     public static let textNotAbsolute = "session.overlay.open: --text must be an absolute path"
     public static let textType = "session.overlay.open: --text must be a source, config, text or log file"
+    public static let pdfOptions =
+        "session.overlay.open: --pdf takes no --wait, --cwd, --navigation, --js, --accept-files, --chromeless, --persistent or --browse"
+    public static let pdfNotAbsolute = "session.overlay.open: --pdf must be an absolute path"
+    public static let pdfType = "session.overlay.open: --pdf must be a .pdf file"
     public static let lineWithoutText = "session.overlay.open: --line requires --text"
     public static let lineNotPositive = "session.overlay.open: --line must be 1 or more"
     public static let tailWithoutText = "session.overlay.open: --tail and --follow-file require --text"
     public static let tailWithLine = "session.overlay.open: --tail and --follow-file cannot be combined with --line"
     public static let logRemote = "session.overlay.open: the Mac presenting this session cannot show a log page"
+    public static let acceptRemote =
+        "session.overlay.open: the Mac showing this session cannot take dropped files on a page (update agterm there)"
     public static let tailRange = "session.overlay.open: --tail must be 1...\(TextPage.maxTail)"
     public static let searchRequest = "session.overlay.search needs text, --next, --prev or --close"
     public static let searchTextWithStep = "session.overlay.search: text cannot be combined with --next, --prev or --close"
-    public static let companionNeedsPage = "a page companion needs --html or --url"
-    public static let pageSessionNeedsPage = "a page session needs --html or --url"
+    public static let companionNeedsPage = "a page companion needs --html, --url or --markdown"
+    public static let pageSessionNeedsPage = "a page session needs --html, --url or --markdown"
     public static let serverLoopbackRow = "a page on agterm-server's loopback cannot be a page session: no Mac would reach it"
     /// presenter: a page is shown on this Mac, so it is refused while another Mac presents the session.
     public static let presenter = "a viewer presents this session: an html overlay would open where nobody sees it"
@@ -102,6 +110,8 @@ public enum OverlayHtmlError {
     public static let textInOverlay = "a text page opens only in its overlay"
     /// documentInOverlay: a clicked HTML file came from terminal output, and a browser would run its scripts.
     public static let documentInOverlay = "a clicked html page opens only in its overlay"
+    /// pdfInOverlay: a browser's PDF viewer can run the file's scripts.
+    public static let pdfInOverlay = "a pdf page opens only in its overlay"
     /// unreadablePage: a saved page this build could not read has no file or address to hand anywhere.
     public static let unreadablePage = "the saved page could not be read"
     /// remoteFile: a file page shown for another Mac has no file here to reveal or open.
@@ -170,4 +180,13 @@ public enum ControlNotify {
 /// Stable failure text for clearing persisted recently closed entries.
 public enum RecentClearError {
     public static let persistenceFailed = "could not clear recent items"
+}
+
+/// RenameError is why a rename of an attached session was refused, by the viewer or by its origin.
+public enum RenameError {
+    public static let notPresenter = "another Mac presents this session"
+    public static let notConnected = "the origin of this session is not connected"
+    public static let unconfirmed = "the origin did not confirm the rename"
+    public static let closing = "the session is closing on its origin"
+    public static let tooLong = "a session name sent to its origin is limited to \(PresentationRename.maxNameScalars) Unicode code points"
 }

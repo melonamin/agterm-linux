@@ -186,9 +186,8 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     public var context: String?
     /// The sidebar row's tint (`session.tint`); nil = none.
     public var tint: SidebarTint?
-    /// The main pane's foreground command (full argv) as of the last clean quit or the last
-    /// `restore.capture`, re-run on restore in `rerun` launch mode. nil at a shell prompt, or in another
-    /// mode, which gates every capture site.
+    /// The main pane's last captured foreground command (full argv), which the next launch runs again in `rerun`
+    /// mode, or in `live` when the pane's daemon is gone.
     public var foregroundCommand: [String]?
     /// The split (right) pane's foreground command (full argv), the split analogue of `foregroundCommand`.
     public var splitForegroundCommand: [String]?
@@ -275,6 +274,11 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         self.tint = tint
     }
 
+    mutating func dropCapturedCommands() {
+        foregroundCommand = nil
+        splitForegroundCommand = nil
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, paneIdentity, splitPaneIdentity, customName, cwd, isSplit, hasSplit, splitAxis
         case fontSize, splitCwd, splitRatio, flagged
@@ -339,12 +343,13 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// PageSnapshot is a page row's saved page: the file or URL it shows and the options it was opened with, the
-/// only two sources a page row holds, or the unreadable marker of a saved one this build could not use.
+/// PageSnapshot is a page row's saved page: the file, URL or markdown file it shows and the options it was opened
+/// with, or the unreadable marker of a saved one this build could not use.
 public struct PageSnapshot: Codable, Equatable, Sendable {
     public enum Source: Equatable, Sendable {
         case file(path: String, grantRoot: String?)
         case url(URL)
+        case markdown(path: String)
         case unreadable(String)
     }
 
@@ -353,6 +358,7 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
 
     public var source: Source
     public var javascript: Bool
+    public var acceptFiles: Bool
     public var navigation: Bool
     public var chromeless: Bool
     public var persistent: Bool
@@ -360,10 +366,11 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
     /// backgroundColor is the `#rrggbb` painted behind the page; nil is the theme's.
     public var backgroundColor: String?
 
-    public init(source: Source, javascript: Bool = false, navigation: Bool = false, chromeless: Bool = false,
-                persistent: Bool = false, browse: Bool = false, backgroundColor: String? = nil) {
+    public init(source: Source, javascript: Bool = false, acceptFiles: Bool = false, navigation: Bool = false,
+                chromeless: Bool = false, persistent: Bool = false, browse: Bool = false, backgroundColor: String? = nil) {
         self.source = source
         self.javascript = javascript
+        self.acceptFiles = acceptFiles
         self.navigation = navigation
         self.chromeless = chromeless
         self.persistent = persistent
@@ -376,10 +383,12 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
         switch overlay.source {
         case .file(let path, let grantRoot): source = .file(path: path, grantRoot: grantRoot)
         case .url(let url): source = .url(url)
+        case .markdown(let path): source = .markdown(path: path)
         case .unreadable(let reason): source = .unreadable(reason)
-        case .replica, .image, .markdown, .text, .document: return nil
+        case .replica, .image, .text, .document, .pdf: return nil
         }
         javascript = overlay.javascript
+        acceptFiles = overlay.acceptFiles
         navigation = overlay.navigation
         chromeless = overlay.chromeless
         persistent = overlay.persistent
@@ -390,13 +399,18 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
     /// makeOverlay builds the page under a fresh page id; an unreadable one starts failed with its reason.
     public func makeOverlay() -> HtmlOverlay {
         let html: HtmlSource
+        var links: MarkdownLinkGrant?
         switch source {
         case .file(let path, let grantRoot): html = .file(path: path, grantRoot: grantRoot)
         case .url(let url): html = .url(url)
+        case .markdown(let path):
+            html = .markdown(path: path)
+            // reopening a saved path follows its current symlink target
+            links = navigation ? MarkdownPage.linkGrant(for: path) : nil
         case .unreadable(let reason): html = .unreadable(reason: reason)
         }
-        var overlay = HtmlOverlay(source: html, navigation: navigation, javascript: javascript, chromeless: chromeless,
-                                  persistent: persistent, browse: browse)
+        var overlay = HtmlOverlay(source: html, navigation: navigation, javascript: javascript, acceptFiles: acceptFiles,
+                                  chromeless: chromeless, persistent: persistent, browse: browse, markdownLinks: links)
         if case .unreadable(let reason) = source {
             overlay.loadState = .failed
             overlay.loadError = reason
@@ -405,7 +419,7 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case file, grantRoot, url, unreadable, javascript, navigation, chromeless, persistent, browse, backgroundColor
+        case file, grantRoot, url, markdown, unreadable, javascript, acceptFiles, navigation, chromeless, persistent, browse, backgroundColor
     }
 
     // the source is strict and throws on a descriptor naming neither a file nor a web URL, which
@@ -416,6 +430,8 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
             source = .unreadable(reason)
         } else if let path = try c.decodeIfPresent(String.self, forKey: .file) {
             source = .file(path: path, grantRoot: (try? c.decodeIfPresent(String.self, forKey: .grantRoot)) ?? nil)
+        } else if let path = try c.decodeIfPresent(String.self, forKey: .markdown) {
+            source = .markdown(path: path)
         } else if let url = HtmlSource.webURL(try c.decode(String.self, forKey: .url)) {
             source = .url(url)
         } else {
@@ -423,6 +439,7 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
         }
         let flag = { (key: CodingKeys) in ((try? c.decodeIfPresent(Bool.self, forKey: key)) ?? nil) ?? false }
         javascript = flag(.javascript)
+        acceptFiles = flag(.acceptFiles)
         navigation = flag(.navigation)
         chromeless = flag(.chromeless)
         persistent = flag(.persistent)
@@ -438,11 +455,13 @@ public struct PageSnapshot: Codable, Equatable, Sendable {
             try c.encodeIfPresent(grantRoot, forKey: .grantRoot)
         case .url(let url):
             try c.encode(url.absoluteString, forKey: .url)
+        case .markdown(let path):
+            try c.encode(path, forKey: .markdown)
         case .unreadable(let reason):
             try c.encode(reason, forKey: .unreadable)
         }
-        let flags: [(CodingKeys, Bool)] = [(.javascript, javascript), (.navigation, navigation), (.chromeless, chromeless),
-                                           (.persistent, persistent), (.browse, browse)]
+        let flags: [(CodingKeys, Bool)] = [(.javascript, javascript), (.acceptFiles, acceptFiles), (.navigation, navigation),
+                                           (.chromeless, chromeless), (.persistent, persistent), (.browse, browse)]
         for (key, value) in flags where value { try c.encode(true, forKey: key) }
         try c.encodeIfPresent(backgroundColor, forKey: .backgroundColor)
     }

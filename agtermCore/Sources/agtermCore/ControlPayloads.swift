@@ -52,6 +52,22 @@ public enum ControlActionsUnsupported {
     }
 }
 
+public struct CheckedSessionClose: Sendable {
+    public enum Refusal: Error {
+        case missingSession, ambiguousSession
+        case windowNotFound(UUID), windowNotOpen
+        case remoteSession, companionsChanged, parkedCompanions, unsupported
+    }
+
+    public let closed: [UUID]
+    public let recent: UUID?
+
+    public init(closed: [UUID], recent: UUID?) {
+        self.closed = closed
+        self.recent = recent
+    }
+}
+
 /// One row of `zmx list`: a daemon, a pane that claims one, or both.
 ///
 /// State and observation travel as raw strings for the same reason the restore modes do — a strict enum
@@ -328,5 +344,32 @@ public struct ControlCursor: Codable, Sendable, Equatable {
 
     public init(column: Int) {
         self.column = column
+    }
+}
+
+/// ControlRemoteList is `remote.list`'s answer: the `remotes.conf` entries in file order.
+public struct ControlRemoteList: Codable, Sendable, Equatable {
+    public let entries: [ControlRemoteEntry]
+
+    public init(entries: [ControlRemoteEntry]) {
+        self.entries = entries
+    }
+}
+
+/// ControlRemoteEntry is one `remotes.conf` entry; `isSelf` is encoded as `self`, present only when true.
+public struct ControlRemoteEntry: Codable, Sendable, Equatable {
+    public let destination: String
+    public let label: String
+    public let isSelf: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case destination, label
+        case isSelf = "self"
+    }
+
+    public init(destination: String, label: String, isSelf: Bool) {
+        self.destination = destination
+        self.label = label
+        self.isSelf = isSelf ? true : nil
     }
 }

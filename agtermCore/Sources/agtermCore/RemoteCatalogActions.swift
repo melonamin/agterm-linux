@@ -71,10 +71,12 @@ public struct RemotePageOptions: Equatable, Sendable {
         let page: [String] = switch source {
         case .file(let path, let grant): ["--html=" + path] + (grant.map { ["--cwd=" + $0] } ?? [])
         case .url(let url): ["--url=" + url.absoluteString]
+        case .markdown(let path): ["--markdown=" + path]
         default: []
         }
-        let flags = [(options.navigation, "--navigation"), (options.javascript, "--js"), (options.chromeless, "--chromeless"),
-                     (options.persistent, "--persistent"), (options.browse, "--browse")].filter(\.0).map(\.1)
+        let flags = [(options.navigation, "--navigation"), (options.javascript, "--js"), (options.acceptFiles, "--accept-files"),
+                     (options.chromeless, "--chromeless"), (options.persistent, "--persistent"),
+                     (options.browse, "--browse")].filter(\.0).map(\.1)
         return page + flags + (options.backgroundColor.map { ["--background-color=" + $0] } ?? [])
     }
 }
@@ -482,10 +484,10 @@ public final class RemoteCatalogActions {
     /// included. It is refused, sending nothing, while the window is not connected or the same action on the same row
     /// is still pending. `selectingCreated` selects the row it created once the window shows it, unless the selection
     /// moved after the operation was asked for.
-    public func send(_ prepared: PreparedRemoteOperation, selectingCreated: Bool = false) async -> ControlResponse {
+    public func send(_ prepared: PreparedRemoteOperation, selectingCreated: Bool = false, recordsHistory: Bool = true) async -> ControlResponse {
         var pending: ([String], [String], @MainActor (Outcome) -> Void)?
         var response: ControlResponse?
-        sendUsing(prepared, selectingCreated: selectingCreated,
+        sendUsing(prepared, selectingCreated: selectingCreated, recordsHistory: recordsHistory,
                   launch: { words, operands, done in pending = (words, operands, done) },
                   completion: { response = $0 })
         while let (words, operands, done) = pending {
@@ -497,10 +499,10 @@ public final class RemoteCatalogActions {
 
     /// Callback transport entry point for hosts whose main loop does not drain Swift's main-actor executor.
     /// Preparation, receipt reconciliation and unknown-outcome handling are shared with the async entry point.
-    public func send(_ prepared: PreparedRemoteOperation, selectingCreated: Bool = false,
+    public func send(_ prepared: PreparedRemoteOperation, selectingCreated: Bool = false, recordsHistory: Bool = true,
                      launch: @escaping @MainActor ([String], @escaping @MainActor (RemoteCommandResult) -> Void) -> Void,
                      completion: @escaping @MainActor (ControlResponse) -> Void) {
-        sendUsing(prepared, selectingCreated: selectingCreated, launch: { [self] words, operands, done in
+        sendUsing(prepared, selectingCreated: selectingCreated, recordsHistory: recordsHistory, launch: { [self] words, operands, done in
             let words = words + (mirror.originWindow.map { ["--window", $0.uuidString] } ?? [])
             guard let argv = try? RemoteSession.controlCommand(host: host, arguments: words, operands: operands) else {
                 return done(.notSent)
@@ -509,7 +511,7 @@ public final class RemoteCatalogActions {
         }, completion: completion)
     }
 
-    private func sendUsing(_ prepared: PreparedRemoteOperation, selectingCreated: Bool,
+    private func sendUsing(_ prepared: PreparedRemoteOperation, selectingCreated: Bool, recordsHistory: Bool,
                            launch: @escaping @MainActor ([String], [String], @escaping @MainActor (Outcome) -> Void) -> Void,
                            completion: @escaping @MainActor (ControlResponse) -> Void) {
         let operation = prepared.operation
@@ -537,7 +539,7 @@ public final class RemoteCatalogActions {
             }
         }
         launchWithFallback { [self] outcome in
-            if let (command, what) = operation.ownCommand, Self.tooOld(outcome, for: command) {
+            if let what = Self.tooOld(outcome, for: operation) {
                 entries[opID] = nil
                 let app = mirror.originIsMac ? "agterm" : "agterm-server"
                 return completion(ControlResponse(ok: false, error: "the \(app) on \(host) is too old for \(what)"))
@@ -550,7 +552,7 @@ public final class RemoteCatalogActions {
                 settle(opID, reply.result?.receipt)
                 if reply.ok { claimLead(operation.claimedRows(reply.result) + undone, newSplit: newSplit) }
                 if selectingCreated, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)) {
-                    mirror.selectWhenShown(id, from: prepared.selection)
+                    mirror.selectWhenShown(id, from: prepared.selection, recordsHistory: recordsHistory)
                 }
                 if case .newWorkspace(_, true, _) = operation, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)) {
                     mirror.collapseWhenShown(id)
@@ -733,8 +735,19 @@ public final class RemoteCatalogActions {
         settle(opID, receipt)
     }
 
-    // an older CLI refuses `--parent`, a newer CLI's request is refused by an older running server: either way
-    // nothing ran there, unlike any other lost reply
+    // what an origin too old for `operation` lacks: its own command, or a page row flag its CLI refused;
+    // an older running server can silently ignore --accept-files, so only a CLI refusal settles that case
+    private static func tooOld(_ outcome: Outcome, for operation: RemoteOperation) -> String? {
+        if let (command, what) = operation.ownCommand, tooOld(outcome, for: command) { return what }
+        if case .refusedArguments = outcome, case .newPage(_, let companion, let page) = operation {
+            if page.options.acceptFiles { return "--accept-files" }
+            if case .markdown = page.source { return companion ? "--markdown with --companion" : "--markdown with --page" }
+        }
+        return nil
+    }
+
+    // an older CLI refuses `--parent` or `--top-level`, a newer CLI's request is refused by an older running server:
+    // either way nothing ran there, unlike any other lost reply
     private static func tooOld(_ outcome: Outcome, for command: Command) -> Bool {
         switch outcome {
         case .refusedArguments: true

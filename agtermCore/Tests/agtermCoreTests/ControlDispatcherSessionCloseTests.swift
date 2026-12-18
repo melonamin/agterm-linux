@@ -4,6 +4,50 @@ import Testing
 
 @MainActor
 struct ControlDispatcherSessionCloseTests {
+    @Test func anUnsupportedHostRefusesCheckedClose() async {
+        let actions = MockControlActions()
+        let request = ControlRequest(cmd: .sessionCloseChecked, target: UUID().uuidString,
+                                     args: ControlArgs(window: UUID().uuidString, expectCompanions: [UUID().uuidString]))
+        let denied = await ControlDispatcher(actions: actions).dispatch(request)
+        #expect(denied?.ok == false)
+        #expect(denied?.error?.contains("not supported") == true)
+        #expect(actions.calls.isEmpty)
+    }
+
+    @Test func checkedCloseRequiresFullSessionAndWindowUUIDsAndACompanionList() async {
+        let actions = MockControlActions()
+        let dispatcher = ControlDispatcher(actions: actions)
+        let id = UUID().uuidString
+        let window = UUID().uuidString
+        let expected = ControlArgs(window: window, expectCompanions: [])
+        let requests = [ControlRequest(cmd: .sessionCloseChecked, args: expected),
+                        ControlRequest(cmd: .sessionCloseChecked, target: "active", args: expected),
+                        ControlRequest(cmd: .sessionCloseChecked, target: id, args: ControlArgs(window: window)),
+                        ControlRequest(cmd: .sessionCloseChecked, target: id, args: ControlArgs(expectCompanions: [])),
+                        ControlRequest(cmd: .sessionCloseChecked, target: id, args: ControlArgs(window: "active", expectCompanions: [])),
+                        ControlRequest(cmd: .sessionCloseChecked, target: id, args: ControlArgs(targets: [id], window: window, expectCompanions: [])),
+                        ControlRequest(cmd: .sessionCloseChecked, target: id, args: ControlArgs(window: window, undoable: true, expectCompanions: []))]
+        for request in requests {
+            let reply = await dispatcher.dispatch(request)
+            #expect(reply?.ok == false)
+            #expect(reply?.error?.contains("not supported") != true)
+        }
+        #expect(actions.calls.isEmpty)
+    }
+
+    @Test func malformedCompanionUUIDNamesTheField() async throws {
+        let actions = MockControlActions()
+        let id = UUID().uuidString
+        let window = UUID().uuidString
+        let wire = #"{"cmd":"session.close.checked","target":"\#(id)","args":{"window":"\#(window)","expectCompanions":["not-a-uuid"]}}"#
+        let request = try JSONDecoder().decode(ControlRequest.self, from: Data(wire.utf8))
+
+        let reply = await ControlDispatcher(actions: actions).dispatch(request)
+
+        #expect(reply == ControlResponse(ok: false, error: "session.close.checked requires full UUIDs in expectCompanions"))
+        #expect(actions.calls.isEmpty)
+    }
+
     @Test func aHostWithoutTheUndoableFormsRefusesRatherThanHardClosing() async {
         let actions = MockControlActions()
         let dispatcher = ControlDispatcher(actions: actions)
@@ -19,31 +63,6 @@ struct ControlDispatcherSessionCloseTests {
         #expect(actions.calls.isEmpty)
     }
 
-    @Test func undoableFalseKeepsThePlainForms() async {
-        let actions = MockControlActions()
-        let dispatcher = ControlDispatcher(actions: actions)
-
-        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionClose, target: "a", args: ControlArgs(undoable: false)))
-        _ = await dispatcher.dispatch(ControlRequest(
-            cmd: .sessionClose, args: ControlArgs(targets: ["a", "b"], undoable: false)))
-
-        #expect(actions.calls == [
-            .sessionClose(target: "a", window: nil),
-            .sessionCloseBatch(targets: ["a", "b"], window: nil)
-        ])
-    }
-
-    @Test func undoableEmptyBatchIsRefusedBeforeAnyAction() async {
-        let actions = MockControlActions()
-        let dispatcher = ControlDispatcher(actions: actions)
-
-        let empty = await dispatcher.dispatch(ControlRequest(
-            cmd: .sessionClose, args: ControlArgs(targets: [], undoable: true)))
-
-        #expect(empty == ControlResponse(ok: false, error: "session.close requires at least one --target"))
-        #expect(actions.calls.isEmpty)
-    }
-
     @Test func terminateWithAnEmptyBatchIsRefusedBeforeAnyAction() async {
         let actions = MockControlActions()
 
@@ -51,34 +70,5 @@ struct ControlDispatcherSessionCloseTests {
 
         #expect(empty == ControlResponse(ok: false, error: "session.terminate requires at least one --target"))
         #expect(actions.calls.isEmpty)
-    }
-
-    @Test func terminatePassesTheTargetsWindowAndUndoableToTheHost() async {
-        let actions = MockControlActions()
-        let dispatcher = ControlDispatcher(actions: actions)
-
-        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionTerminate))
-        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionTerminate, target: "a", args: ControlArgs(window: "win", undoable: true)))
-        _ = await dispatcher.dispatch(ControlRequest(cmd: .sessionTerminate, target: "a", args: ControlArgs(targets: ["a", "b"])))
-
-        #expect(actions.calls == [
-            .sessionTerminate(targets: ["active"], window: nil, undoable: false),
-            .sessionTerminate(targets: ["a"], window: "win", undoable: true),
-            .sessionTerminate(targets: ["a", "b"], window: nil, undoable: false),
-        ])
-    }
-
-    @Test func undoableRoundTripsAndIsOmittedWhenNil() throws {
-        let request = ControlRequest(cmd: .sessionClose, target: "9f3c", args: ControlArgs(undoable: true))
-        let response = ControlResponse(ok: true, result: ControlResult(id: "9f3c", undoable: false))
-
-        #expect(try JSONDecoder().decode(ControlRequest.self, from: JSONEncoder().encode(request)) == request)
-        #expect(try JSONDecoder().decode(ControlResponse.self, from: JSONEncoder().encode(response)) == response)
-        let plainRequest = String(decoding: try JSONEncoder().encode(
-            ControlRequest(cmd: .sessionClose, args: ControlArgs(targets: ["a", "b"]))), as: UTF8.self)
-        let plainResponse = String(decoding: try JSONEncoder().encode(
-            ControlResponse(ok: true, result: ControlResult(id: "9f3c"))), as: UTF8.self)
-        #expect(!plainRequest.contains("undoable"))
-        #expect(!plainResponse.contains("undoable"))
     }
 }

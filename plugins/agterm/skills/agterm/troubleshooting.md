@@ -152,12 +152,13 @@ Check these in order:
   can be pruned until that is resolved.
 - **A missing daemon is recreated, running the captured command.** A reboot or a stale daemon leaves nothing
   to attach, so agterm creates one under the saved name and replays the command that pane was running at the
-  last clean quit. A fresh shell instead means no capture applied: the window was closed before the quit, the
-  machine lost power or was force-quit, the process exited before quitting, SIGTERM was used on macOS, or the
-  command is refused by `restore-denylist.conf`. `agtermctl zmx kill` is not one of these — it closes a shown
-  split or promotes a primary rather than leaving a daemon to recreate. To check what was captured, read
+  last capture, taken every 5 minutes and at a clean quit. A fresh shell instead means no capture applied: the window
+  was closed before the quit, the process had exited, it started after the last capture, it ran outside its pane's
+  directory when that capture was taken, its directory no longer exists, or the command is refused by `restore-denylist.conf`.
+  `agtermctl zmx kill` is not one of these — it closes a shown split
+  or promotes a primary rather than leaving a daemon to recreate. To check what was captured, read
   `foregroundCommand` in `windows/<id>.json` while agterm is STOPPED: the next launch moves it into memory
-  and rewrites the file with nil, so a running app always shows null there.
+  and rewrites the file with nil, so a running app shows null there until its first 5-minute capture.
 - **A tool asks for the microphone again after every update.** The pane was created before the session
   host and reads `orphaned` in `agtermctl tree --json`, so macOS charges each tool version separately. Agterm ▸
   Reset Live Sessions… (or `agtermctl zmx reset --force`) ends those sessions' processes at the next launch
@@ -252,7 +253,7 @@ Check **Settings ▸ Notifications ▸ Show notification banners** first. With i
 the unseen badge still rises, but nothing is handed to macOS — the command answers `ok` with
 `result.text` = `badge updated, but "Show notification banners" is off, so no banner was posted`
 (a delivered notification carries no `result.text`). macOS must also have granted permission (System
-Settings ▸ Notifications ▸ agterm), and Do Not Disturb / a Focus mode suppresses banners system-wide.
+Settings ▸ Notifications ▸ Agterm), and Do Not Disturb / a Focus mode suppresses banners system-wide.
 
 To separate "never posted" from "posted but not shown": `tree --json` shows a rising `unseen` on the
 target session whenever the command reached the notification path, and the log above records both the
@@ -331,7 +332,8 @@ The v2 CLI plugin follows the selected session and its descendants, excluding ba
 For agy (Antigravity CLI), restart it to load the `agterm-status` hook in `~/.gemini/config/hooks.json`; it installs only
 after agy has created `~/.gemini/config`. A session held active by agy's background work releases when that work ends,
 but not when agy exits first: press Esc or Ctrl-C in that pane, or clear the status. Export
-`AGTERM_AGY_IGNORE_BACKGROUND=1` before starting agy to complete each turn regardless.
+`AGTERM_AGY_IGNORE_BACKGROUND=1` before starting agy to complete each turn regardless. A subagent's finish reports completed,
+even over a pending question, so the session can show completed while the main agent or another subagent still works.
 For GitHub Copilot CLI, restart it to load `~/.copilot/hooks/agterm-status.json` (under `COPILOT_HOME` when set); it
 installs only after Copilot has created that directory. A cookbook `copilot-status-hooks.json` beside it reports every
 status twice; the installer moves an unchanged one aside.

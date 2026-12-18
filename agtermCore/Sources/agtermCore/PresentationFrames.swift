@@ -46,11 +46,14 @@ public struct PresentationHello: Codable, Equatable, Sendable {
     public var version: Int
     public var kinds: [String]
     public var mode: PresentationMode
+    /// device is the viewer's own `PresentationDevice`, set on its opening hello; a Mac sends none.
+    public var device: String?
 
-    public init(version: Int, kinds: [String], mode: PresentationMode) {
+    public init(version: Int, kinds: [String], mode: PresentationMode, device: String? = nil) {
         self.version = version
         self.kinds = kinds
         self.mode = mode
+        self.device = device
     }
 }
 
@@ -194,6 +197,8 @@ public struct PresentationAsk: Codable, Equatable, Sendable {
     public var cancelID: String?
     /// offer numbers this hand-over under `offer.id`; every reply about it echoes it.
     public var offer: Int?
+    /// remaining is the seconds the ask has left at the hand-over, nil for one that waits for an answer.
+    public var remaining: Double?
 
     public init(_ ask: PendingAsk, pane: PresentationPane?, owner: Int, offer: Int? = nil) {
         id = ask.id
@@ -209,6 +214,7 @@ public struct PresentationAsk: Codable, Equatable, Sendable {
         self.owner = owner
         self.offer = offer
         cancelID = ask.cancelID
+        remaining = ask.deadline.map { max($0.timeIntervalSinceNow, 0) }
         switch ask.form {
         case .input(let form): input = form
         case .choices(let form): choices = form
@@ -234,7 +240,8 @@ public struct PresentationAsk: Codable, Equatable, Sendable {
     /// already carried, but a checkbox list's free-form text rides beside every id.
     public func fitsFrames() -> Bool {
         guard Self.fits(.askRequest(self)) else { return false }
-        let text = String(repeating: "\"", count: AskInputForm.maxTextBytes)
+        // String(repeating:) of this size takes 0.6 s in the static Linux build
+        let text = String(decoding: [UInt8](repeating: UInt8(ascii: "\""), count: AskInputForm.maxTextBytes), as: UTF8.self)
         if input != nil {
             return buttons.allSatisfy { Self.fits(.askResolve(PresentationAskAnswer(id: id, owner: owner, button: $0.id, text: text))) }
         }
@@ -347,285 +354,6 @@ public struct PresentationOverlayChange: Codable, Equatable, Sendable {
     }
 }
 
-/// PresentationPageSource is a handed-over page's full source on the origin: a file the viewer fetches over the
-/// page channel, with the grant that bounds which files it may ask for, or a complete URL it loads itself.
-/// The image, markdown and text cases are pages the viewer builds itself from bytes it fetches over the channel;
-/// they go only to a presenter listing `PresentationHub.pageContentKind`, since an older one fails the whole
-/// stream on a case it cannot decode.
-public enum PresentationPageSource: Codable, Equatable, Sendable {
-    case file(path: String, grantRoot: String?)
-    case url(String)
-    /// image carries the picture's oriented pixel size, which the viewer turns into points for its own screen.
-    case image(path: String, width: Int, height: Int)
-    case markdown(path: String)
-    case text(path: String, line: Int?)
-    /// document goes only to a presenter also listing `PresentationHub.pageDocumentKind`, for the same reason.
-    case document(path: String)
-    /// forwarded is a URL on a headless origin's own loopback, which the presenter reaches through an ssh forward
-    /// it opens; only a presenter listing `page.forward` is sent one.
-    case forwarded(String)
-
-    /// usesChannel says the viewer fetches this page over a page channel, which a single-use claim opens.
-    public var usesChannel: Bool {
-        switch self {
-        case .url, .forwarded: return false
-        case .file, .image, .markdown, .text, .document: return true
-        }
-    }
-
-    /// isContent says this is a page the viewer builds from fetched bytes rather than loads as HTML.
-    public var isContent: Bool {
-        switch self {
-        case .file, .url, .forwarded: return false
-        case .image, .markdown, .text, .document: return true
-        }
-    }
-}
-
-/// PresentationPage asks the presenter to show a page the origin opened. `page` is the origin's page id, which
-/// the presenter never reuses as its own; `token` claims the page channel and is single-use.
-public struct PresentationPage: Codable, Equatable, Sendable {
-    public var page: String
-    public var token: String
-    public var source: PresentationPageSource
-    /// identity is the display text the identity strip shows, never used to load anything.
-    public var identity: String
-    public var chromeless: Bool
-    public var javascript: Bool
-    public var navigation: Bool
-    public var browse: Bool
-    public var persistent: Bool
-    public var backgroundColor: String?
-    /// pane is the origin's pane the page covers, nil for the session-wide slot.
-    public var pane: PresentationPane?
-    public var sizePercent: Int?
-    public var width: Int?
-    public var height: Int?
-    public var follow: Bool
-    /// markdownLinks is the link grant the origin froze at open; nil, and left out of the frame, for any other page.
-    public var markdownLinks: MarkdownLinkGrant?
-    /// textLog makes a text page a log page; sent only to a presenter listing `page.text`, which an older one ignores.
-    public var textLog: TextLog?
-    /// textSeed is the text state a re-offered page resumes with, applied before its first render and report.
-    public var textSeed: PresentationTextState?
-    /// offer numbers this hand-over under `offer.id`; every reply about it echoes it.
-    public var offer: Int?
-
-    public init(page: String, token: String, source: PresentationPageSource, identity: String, chromeless: Bool,
-                javascript: Bool, navigation: Bool, browse: Bool, persistent: Bool, backgroundColor: String?,
-                pane: PresentationPane?, sizePercent: Int?, points: OverlayPointSize = OverlayPointSize(),
-                follow: Bool, markdownLinks: MarkdownLinkGrant? = nil, textLog: TextLog? = nil,
-                textSeed: PresentationTextState? = nil) {
-        self.markdownLinks = markdownLinks
-        self.textLog = textLog
-        self.textSeed = textSeed
-        self.page = page
-        self.token = token
-        self.source = source
-        self.identity = identity
-        self.chromeless = chromeless
-        self.javascript = javascript
-        self.navigation = navigation
-        self.browse = browse
-        self.persistent = persistent
-        self.backgroundColor = backgroundColor
-        self.pane = pane
-        self.sizePercent = sizePercent
-        width = points.width
-        height = points.height
-        self.follow = follow
-    }
-
-    public var points: OverlayPointSize {
-        get { OverlayPointSize(width: width, height: height) }
-        set {
-            width = newValue.width
-            height = newValue.height
-        }
-    }
-}
-
-/// PresentationPageChange names one handed-over page by the origin's id, with a reason when the presenter
-/// refuses it or took it down because its channel ended.
-public struct PresentationPageChange: Codable, Equatable, Sendable {
-    /// channelLost is the reason of a page a presenter took down because its channel ended, not because anyone closed it.
-    public static let channelLost = "channel-lost"
-
-    public var page: String
-    public var reason: String?
-    public var offer: Int?
-
-    public init(page: String, reason: String? = nil, offer: Int? = nil) {
-        self.page = page
-        self.reason = reason
-        self.offer = offer
-    }
-}
-
-/// PresentationPageAction is what the origin asks of a handed-over page. The text actions go only to a presenter
-/// listing `page.text`, and `files` only to one listing `page.files`: an older one cannot decode them and would end
-/// the stream.
-public enum PresentationPageAction: String, Codable, Sendable {
-    case hide, show, reloadOriginal, reloadCurrent, back, forward, browser, resize
-    case follow, search, wrap, expand, changes, files
-
-    /// answersWithResult says the presenter answers this action with a `pageResult` rather than only `appliedSeq`.
-    public var answersWithResult: Bool {
-        switch self {
-        case .follow, .search, .wrap, .expand, .changes, .files: return true
-        case .hide, .show, .reloadOriginal, .reloadCurrent, .back, .forward, .browser, .resize: return false
-        }
-    }
-}
-
-/// PresentationTextStep is a one-shot move on a text page: a search step or close, or a diff change step.
-public enum PresentationTextStep: String, Codable, Sendable {
-    case next, prev, close
-}
-
-/// PresentationPageCommand is one origin request for a handed-over page. `seq` grows per page, and the
-/// presenter echoes the last one it applied in `PresentationPageState.appliedSeq`.
-public struct PresentationPageCommand: Codable, Equatable, Sendable {
-    public var page: String
-    public var seq: Int
-    public var action: PresentationPageAction
-    public var sizePercent: Int?
-    public var width: Int?
-    public var height: Int?
-    /// merge asks a resize to keep the axes it does not name, for a picture the presenter sized itself; nil, and
-    /// left out of the frame, for every other command, which replaces the size whole.
-    public var merge: Bool?
-    /// toggle is a follow or wrap request's mode.
-    public var toggle: ControlToggleMode?
-    /// query is a search request's new query; a search carries either it or a step.
-    public var query: String?
-    public var step: PresentationTextStep?
-    /// file is a diff page file jump's target, a number from 1 or a path as the page shows it.
-    public var file: String?
-
-    public init(page: String, seq: Int, action: PresentationPageAction, sizePercent: Int? = nil,
-                points: OverlayPointSize = OverlayPointSize(), merge: Bool? = nil, toggle: ControlToggleMode? = nil,
-                query: String? = nil, step: PresentationTextStep? = nil, file: String? = nil) {
-        self.file = file
-        self.page = page
-        self.seq = seq
-        self.action = action
-        self.sizePercent = sizePercent
-        width = points.width
-        height = points.height
-        self.merge = merge
-        self.toggle = toggle
-        self.query = query
-        self.step = step
-    }
-
-    public var points: OverlayPointSize {
-        get { OverlayPointSize(width: width, height: height) }
-        set {
-            width = newValue.width
-            height = newValue.height
-        }
-    }
-}
-
-/// PresentationPageState is what a handed-over page shows on the presenter. `address` is the origin's logical
-/// address, never the presenter's own scheme URL. Strings are bounded before sending, since the page writes
-/// its title and a long one must not cost a frame.
-public struct PresentationPageState: Codable, Equatable, Sendable {
-    public static let maxTitle = 1024
-    public static let maxAddress = 8192
-    public static let maxError = 1024
-
-    public var page: String
-    public var title: String?
-    public var address: String?
-    public var load: HtmlLoadState
-    public var error: String?
-    public var canGoBack: Bool
-    public var canGoForward: Bool
-    public var hidden: Bool
-    public var appliedSeq: Int
-    /// text is a text page's live state; an origin predating `page.text` ignores the key.
-    public var text: PresentationTextState?
-    public var offer: Int?
-
-    public init(page: String, title: String?, address: String?, load: HtmlLoadState, error: String?,
-                canGoBack: Bool, canGoForward: Bool, hidden: Bool, appliedSeq: Int, text: PresentationTextState? = nil,
-                offer: Int? = nil) {
-        self.page = page
-        self.title = title.map { String($0.prefix(Self.maxTitle)) }
-        self.address = address.map { String($0.prefix(Self.maxAddress)) }
-        self.load = load
-        self.error = error.map { String($0.prefix(Self.maxError)) }
-        self.canGoBack = canGoBack
-        self.canGoForward = canGoForward
-        self.hidden = hidden
-        self.appliedSeq = appliedSeq
-        self.text = text
-        self.offer = offer
-    }
-}
-
-/// PresentationTextState is a text page's live state on the presenter: a log page's following and last read, the
-/// search query under the presenter's revision with its counts, wrap, expand, and a diff page's changes.
-public struct PresentationTextState: Codable, Equatable, Sendable {
-    public var following: Bool?
-    public var log: TextLogReport?
-    public var query: String?
-    public var revision: Int
-    public var matches: Int?
-    public var current: Int?
-    public var wrap: Bool
-    /// expand is true while a JSON Lines page is laid out; nil means off, and is all a presenter predating
-    /// `page.expand` ever sends.
-    public var expand: Bool?
-    public var changes: TextChanges?
-    /// files is a diff page's file in view; an origin predating `page.files` ignores the key.
-    public var files: TextFiles?
-
-    public init(following: Bool? = nil, log: TextLogReport? = nil, query: String? = nil, revision: Int = 0,
-                matches: Int? = nil, current: Int? = nil, wrap: Bool = false, changes: TextChanges? = nil,
-                files: TextFiles? = nil, expand: Bool? = nil) {
-        self.files = files.map { TextFiles(count: $0.count, current: $0.current, path: String($0.path.prefix(TextFiles.maxPath))) }
-        self.following = following
-        self.log = log
-        self.query = query.map { String($0.prefix(TextSearch.maxQuery)) }
-        self.revision = revision
-        self.matches = matches
-        self.current = current
-        self.wrap = wrap
-        self.expand = expand
-        self.changes = changes
-    }
-}
-
-/// PresentationPageResult answers one text action by its `seq`, with the page's text state after it, so the origin
-/// replies with state its tree already shows.
-public struct PresentationPageResult: Codable, Equatable, Sendable {
-    public static let maxText = 1024
-    /// deadline is how long the origin waits for a result before answering the caller without one.
-    public static let deadline = Duration.seconds(5)
-
-    public var page: String
-    public var seq: Int
-    public var ok: Bool
-    public var text: String?
-    public var error: String?
-    public var state: PresentationTextState?
-    public var offer: Int?
-
-    public init(page: String, seq: Int, ok: Bool, text: String? = nil, error: String? = nil,
-                state: PresentationTextState? = nil, offer: Int? = nil) {
-        self.page = page
-        self.seq = seq
-        self.ok = ok
-        self.text = text.map { String($0.prefix(Self.maxText)) }
-        self.error = error.map { String($0.prefix(Self.maxText)) }
-        self.state = state
-        self.offer = offer
-    }
-}
-
 /// PresentationRespawns is how often the origin respawned each of a session's panes, by daemon name, in one
 /// origin app lifetime: `epoch` changes on every launch, so a counter that restarted is never read as older.
 public struct PresentationRespawns: Codable, Equatable, Sendable {
@@ -647,6 +375,38 @@ public struct PresentationLeadReport: Codable, Equatable, Sendable {
     }
 }
 
+/// PresentationViewReport is the full set of the session's origin panes a viewer shows on a Mac in use; each report
+/// replaces the last, and the origin forgets one older than `PresentationHub.viewLife`.
+public struct PresentationViewReport: Codable, Equatable, Sendable {
+    public var panes: [UUID]
+    /// inUse is whether the viewer's Mac is in use at all, whatever it shows; nil from a viewer that does not say.
+    public var inUse: Bool?
+
+    public init(panes: [UUID], inUse: Bool? = nil) {
+        self.panes = panes
+        self.inUse = inUse
+    }
+}
+
+/// PresentationHeldPanes is the full set of the session's origin panes whose agent question waits on the phone list;
+/// each one replaces the last, and an empty set means none.
+public struct PresentationHeldPanes: Codable, Equatable, Sendable {
+    public var panes: [UUID]
+
+    public init(_ panes: Set<UUID>) {
+        self.panes = panes.sorted { $0.uuidString < $1.uuidString }
+    }
+}
+
+/// PresentationHandBack asks the origin to return the question held for `pane` to its agent.
+public struct PresentationHandBack: Codable, Equatable, Sendable {
+    public var pane: UUID
+
+    public init(pane: UUID) {
+        self.pane = pane
+    }
+}
+
 /// PresentationInfo is a session's local info line as the origin mirrors it. The viewer parses the source itself and
 /// runs no timer: `hideAfter` is the configured value for read-back, and the origin's expiry arrives as a clear.
 public struct PresentationInfo: Codable, Equatable, Sendable {
@@ -658,6 +418,40 @@ public struct PresentationInfo: Codable, Equatable, Sendable {
         self.source = source
         self.markdown = markdown
         self.hideAfter = hideAfter
+    }
+}
+
+/// PresentationJobProgress is a `session.progress` write to an overlay slot whose job a presenter shows, with the
+/// same fields as `PresentationProgress` but addressed by job.
+public struct PresentationJobProgress: Codable, Equatable, Sendable {
+    public var job: String
+    public var state: String?
+    public var percent: Int?
+    public var remaining: Double
+
+    public init(job: String, state: String?, percent: Int?, remaining: Double) {
+        self.job = job
+        self.state = state
+        self.percent = percent
+        self.remaining = remaining
+    }
+}
+
+/// PresentationProgress is one origin pane's progress as a `session.progress` write left it, or as a snapshot holds it.
+/// `state` stays raw so a value this build does not know drops one report rather than the stream; nil is a clear.
+public struct PresentationProgress: Codable, Equatable, Sendable {
+    /// pane is the origin's pane identity, its scratch daemon's for a scratch.
+    public var pane: UUID
+    public var state: String?
+    public var percent: Int?
+    /// remaining is the report's lifetime left when the origin sent it, in seconds; 0 for a clear.
+    public var remaining: Double
+
+    public init(pane: UUID, state: String?, percent: Int?, remaining: Double) {
+        self.pane = pane
+        self.state = state
+        self.percent = percent
+        self.remaining = remaining
     }
 }
 
@@ -677,10 +471,22 @@ public struct PresentationSnapshot: Codable, Equatable, Sendable {
     /// a parent in its undo grace. An empty list means no companions the origin owns, though it may still show a
     /// companion from another host.
     public var companions: PresentationCompanions?
+    /// progress is nil from an origin that predates mirrored progress; it lists every pane holding a report.
+    public var progress: [PresentationProgress]?
+    /// leadDevices is nil when no pane is led from a device, and for a viewer not listing the kind.
+    public var leadDevices: PresentationLeadDevices?
+    /// heldPanes is nil when no question is held in the session, and for a viewer not listing the kind.
+    public var heldPanes: PresentationHeldPanes?
+    /// name is the session's manual name, `""` when it has none; nil from an origin that predates mirrored names.
+    public var name: String?
+    /// appearance is the origin's terminal look; nil from an origin that sends none and for a viewer not listing the kind.
+    public var appearance: PresentationAppearance?
 
     public init(status: PresentationStatus?, hud: PresentationHud?, context: String? = nil, layout: PresentationLayout? = nil,
                 respawns: PresentationRespawns? = nil, info: PresentationInfo? = nil, mail: PresentationMail? = nil,
-                companions: PresentationCompanions? = nil) {
+                companions: PresentationCompanions? = nil, progress: [PresentationProgress]? = nil,
+                leadDevices: PresentationLeadDevices? = nil, heldPanes: PresentationHeldPanes? = nil, name: String? = nil,
+                appearance: PresentationAppearance? = nil) {
         self.status = status
         self.hud = hud
         self.context = context
@@ -689,6 +495,75 @@ public struct PresentationSnapshot: Codable, Equatable, Sendable {
         self.info = info
         self.mail = mail
         self.companions = companions
+        self.progress = progress
+        self.leadDevices = leadDevices
+        self.heldPanes = heldPanes
+        self.name = name
+        self.appearance = appearance
+    }
+}
+
+/// PresentationAppearance is the origin's terminal look as its own Ghostty resolved it. Every value stays raw, so one
+/// this build cannot read falls back to the viewer's own default instead of failing the stream.
+public struct PresentationAppearance: Codable, Equatable, Sendable {
+    /// colors are `#rrggbb`, except `cursor`: a raw ghostty color value, nil when unset or drawn in the cell's colors.
+    public var foreground: String?
+    public var background: String?
+    public var cursor: String?
+    /// palette holds the first 16 palette colors.
+    public var palette: [String]
+    /// cursorStyle is a ghostty `cursor-style` name.
+    public var cursorStyle: String?
+    /// cursorBlink nil is ghostty's default: blinking, and a program's DEC mode 12 may change it.
+    public var cursorBlink: Bool?
+
+    /// empty is what an origin sends while it does not share its look: every field unset, so the viewer draws its
+    /// own. A change to it withdraws a look sent earlier without a frame an older viewer cannot read.
+    public static let empty = PresentationAppearance(foreground: nil, background: nil, cursor: nil, palette: [],
+                                                     cursorStyle: nil, cursorBlink: nil)
+
+    public init(foreground: String?, background: String?, cursor: String?, palette: [String], cursorStyle: String?,
+                cursorBlink: Bool?) {
+        self.foreground = foreground
+        self.background = background
+        self.cursor = cursor
+        self.palette = palette
+        self.cursorStyle = cursorStyle
+        self.cursorBlink = cursorBlink
+    }
+}
+
+/// PresentationRename is a viewer asking the origin to set the session's manual name; `""` clears it.
+public struct PresentationRename: Codable, Equatable, Sendable {
+    /// id is the viewer's own request number, echoed in the result.
+    public var id: Int
+    public var name: String
+
+    public init(id: Int, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    /// wireName is `name` as a frame carries it, `""` for none: cut to `maxNameScalars`, since the control socket takes a
+    /// name far past the frame cap and a frame that cannot be encoded drops the viewer.
+    static func wireName(_ name: String?) -> String {
+        String(String.UnicodeScalarView((name ?? "").unicodeScalars.prefix(maxNameScalars)))
+    }
+
+    static let maxNameScalars = 1024
+}
+
+/// PresentationRenameResult answers one rename to the viewer that sent it: the session's manual name after it, `""`
+/// for none, or why the origin did not apply it.
+public struct PresentationRenameResult: Codable, Equatable, Sendable {
+    public var id: Int
+    public var name: String?
+    public var error: String?
+
+    public init(id: Int, name: String? = nil, error: String? = nil) {
+        self.id = id
+        self.name = name
+        self.error = error
     }
 }
 
@@ -768,6 +643,12 @@ public struct PresentationFrame: Equatable, Sendable {
         case mail(PresentationMail)
         /// companions replaces the session's companion membership; sent only to a viewer listing the kind, when it changed.
         case companions(PresentationCompanions)
+        /// progress mirrors one `session.progress` write to a pane; sent only to a viewer listing the kind.
+        case progress(PresentationProgress)
+        /// jobProgress goes to the job's presenter alone, which lists the kind.
+        case jobProgress(PresentationJobProgress)
+        /// leadDevices replaces the devices leading the session's panes; sent only to a viewer listing the kind.
+        case leadDevices(PresentationLeadDevices)
         case sound(PresentationSound)
         /// A viewer asking to be the session's sole presenter. Sent only after the origin's hello offered it.
         case presenterAcquire
@@ -780,6 +661,12 @@ public struct PresentationFrame: Equatable, Sendable {
         case ended
         /// leadReport: a viewer telling the origin which of the session's panes it leads, so new work for them goes there.
         case leadReport(PresentationLeadReport)
+        /// viewReport: a viewer telling the origin which of the session's panes it shows on a Mac in use.
+        case viewReport(PresentationViewReport)
+        /// heldPanes replaces the panes whose question waits on the phone list; sent only to a viewer listing the kind.
+        case heldPanes(PresentationHeldPanes)
+        /// handBack: a viewer's first key in a held pane, which returns the question to the agent.
+        case handBack(PresentationHandBack)
         case askRequest(PresentationAsk)
         case askResolve(PresentationAskAnswer)
         /// The presenter cannot show the ask, so the origin takes it back.
@@ -824,6 +711,12 @@ public struct PresentationFrame: Equatable, Sendable {
         case pendingChunk(PresentationPendingChunk)
         /// pendingCommit applies every chunk since the presenter was granted, in order.
         case pendingCommit
+        /// name replaces the session's manual name, `""` for none; sent only to a viewer listing the kind.
+        case name(String)
+        /// appearance replaces the origin's terminal look; sent only to a viewer listing the kind.
+        case appearance(PresentationAppearance)
+        case rename(PresentationRename)
+        case renameResult(PresentationRenameResult)
         /// A kind this build does not speak. Kept, with its ordering, so a newer peer does not break the stream.
         case unknown(String)
 
@@ -842,6 +735,9 @@ public struct PresentationFrame: Equatable, Sendable {
             case .message: return "message"
             case .mail: return "mail"
             case .companions: return "companions"
+            case .progress: return "progress"
+            case .jobProgress: return "job.progress"
+            case .leadDevices: return "lead.device"
             case .sound: return "sound"
             case .presenterAcquire: return "presenter.acquire"
             case .presenterGranted: return "presenter.granted"
@@ -849,6 +745,9 @@ public struct PresentationFrame: Equatable, Sendable {
             case .presenterVacant: return "presenter.vacant"
             case .ended: return "ended"
             case .leadReport: return "lead.report"
+            case .viewReport: return "view.report"
+            case .heldPanes: return "question.held"
+            case .handBack: return "question.handback"
             case .askRequest: return "ask.request"
             case .askResolve: return "ask.resolve"
             case .askRejected: return "ask.rejected"
@@ -877,6 +776,10 @@ public struct PresentationFrame: Equatable, Sendable {
             case .linkSnapshot: return "link.snapshot"
             case .pendingChunk: return "pending.chunk"
             case .pendingCommit: return "pending.commit"
+            case .name: return "name"
+            case .appearance: return "appearance"
+            case .rename: return "rename"
+            case .renameResult: return "rename.result"
             case .unknown(let kind): return kind
             }
         }

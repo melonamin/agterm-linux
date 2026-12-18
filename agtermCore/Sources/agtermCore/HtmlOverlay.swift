@@ -24,6 +24,9 @@ public enum HtmlSource: Equatable, Sendable {
     /// document is an HTML file a terminal click named, so untrusted: the app reads its text and loads it with no
     /// file grant or bridge, themed like a file page.
     case document(path: String)
+    /// pdf is a PDF file shown by WebKit's PDF view, its checked bytes served to that page alone: no file grant,
+    /// theme or bridge.
+    case pdf(path: String)
     /// unreadable is a saved page row whose descriptor this build cannot use: it loads nothing and shows `reason`
     /// as its failed state, so the row stays a page instead of restoring as a terminal.
     case unreadable(reason: String)
@@ -37,6 +40,7 @@ public enum HtmlSource: Equatable, Sendable {
         case .markdown: return .markdown
         case .text: return .text
         case .document: return .document
+        case .pdf: return .pdf
         case .unreadable: return .unreadable
         case .replica(_, let content):
             switch content {
@@ -45,6 +49,7 @@ public enum HtmlSource: Equatable, Sendable {
             case .markdown: return .markdown
             case .text: return .text
             case .document: return .document
+            case .pdf: return .pdf
             }
         }
     }
@@ -58,6 +63,12 @@ public enum HtmlSource: Equatable, Sendable {
     /// markdownPath is the file a `.markdown` page renders, nil for every other source.
     public var markdownPath: String? {
         if case .markdown(let path) = self { return path }
+        return nil
+    }
+
+    /// pdfPath is the file a `.pdf` page shows, nil for every other source.
+    public var pdfPath: String? {
+        if case .pdf(let path) = self { return path }
         return nil
     }
 
@@ -82,24 +93,35 @@ public enum HtmlSource: Equatable, Sendable {
         guard let url = webURL(text), let host = HtmlOrigin(url)?.host else { return false }
         return ["127.0.0.1", "::1", "localhost"].contains(host)
     }
+
+    /// isLocalhostName says whether `text` is a web URL whose host is a name under `localhost`, such as `app.localhost`.
+    public static func isLocalhostName(_ text: String) -> Bool {
+        guard let url = webURL(text), let host = HtmlOrigin(url)?.host else { return false }
+        return host.hasSuffix(".localhost")
+    }
+
+    /// namesLoopback says whether `text` names the loopback of the host it is opened on. `isLoopback` stays narrower
+    /// for `--chromeless`.
+    public static func namesLoopback(_ text: String) -> Bool { isLoopback(text) || isLocalhostName(text) }
 }
 
 /// ReplicaContent is the kind of page a replica's origin opened: an HTML file it loads as is, or a picture,
-/// markdown, text or clicked HTML file this Mac builds a page from. An image carries its oriented pixel size for sizing.
+/// markdown, text, clicked HTML or PDF file this Mac builds a page from. An image carries its oriented pixel size for sizing.
 public enum ReplicaContent: Equatable, Sendable {
     case html
     case image(width: Int, height: Int)
     case markdown
     case text(line: Int?)
     case document
+    case pdf
 }
 
 /// HtmlPageKind is what a page shows, independent of which Mac read its file.
 public enum HtmlPageKind: Equatable, Sendable {
-    case file, url, image, markdown, text, document, unreadable
+    case file, url, image, markdown, text, document, pdf, unreadable
 
     /// isViewer says whether the page is a file agterm draws itself, the kind Esc closes; a web page owns Esc.
-    public var isViewer: Bool { [.text, .markdown, .image].contains(self) }
+    public var isViewer: Bool { [.text, .markdown, .image, .pdf].contains(self) }
 }
 
 /// HtmlOrigin is a web page's origin: lowercase scheme and host plus the effective port, so an omitted
@@ -243,6 +265,8 @@ public struct HtmlOverlay: Equatable, Sendable {
     public internal(set) var navigation: Bool
     /// javascript lets the page run its own scripts; agterm's theme script runs either way.
     public let javascript: Bool
+    /// acceptFiles takes a `--js` file page's file drops and pastes from WebKit and hands the page their paths.
+    public let acceptFiles: Bool
     /// chromeless drops the identity strip: a file page, or a URL page on a loopback host whose frames stay on
     /// its origin, since nothing else names whose content it shows.
     public let chromeless: Bool
@@ -293,13 +317,14 @@ public struct HtmlOverlay: Equatable, Sendable {
     public var reloadTarget = HtmlReloadTarget.original
 
     public init(pageRow source: HtmlSource, options: ControlSessionOverlayOpenOptions) {
-        self.init(source: source, navigation: options.navigation, javascript: options.javascript, chromeless: options.chromeless,
-                  persistent: options.persistent, browse: options.browse)
+        self.init(source: source, navigation: options.navigation, javascript: options.javascript, acceptFiles: options.acceptFiles,
+                  chromeless: options.chromeless, persistent: options.persistent, browse: options.browse,
+                  markdownLinks: options.markdownLinks)
     }
 
     /// init drops navigation from a markdown page without `markdownLinks`, so its strip never offers Back and
     /// Forward its links cannot use.
-    public init(source: HtmlSource, navigation: Bool = false, javascript: Bool = false, chromeless: Bool = false,
+    public init(source: HtmlSource, navigation: Bool = false, javascript: Bool = false, acceptFiles: Bool = false, chromeless: Bool = false,
                 persistent: Bool = false, browse: Bool = false, clicked: Bool = false, id: UUID = UUID(),
                 replicaOf: UUID? = nil, textLog: TextLog? = nil, markdownLinks: MarkdownLinkGrant? = nil,
                 imagePixels: ImagePixels? = nil) {
@@ -314,6 +339,7 @@ public struct HtmlOverlay: Equatable, Sendable {
         self.markdownLinks = links
         self.navigation = navigation && (source.kind != .markdown || links != nil)
         self.javascript = javascript
+        self.acceptFiles = acceptFiles
         self.chromeless = chromeless
         self.persistent = persistent
         self.browse = browse
@@ -385,7 +411,7 @@ extension HtmlOverlay {
         case .replica(let path, .html), .replica(let path, .markdown): return URL(fileURLWithPath: current?.page ?? path).lastPathComponent
         case .replica(let path, _): return URL(fileURLWithPath: path).lastPathComponent
         case .markdown(let path): return URL(fileURLWithPath: current?.page ?? path).lastPathComponent
-        case .image(let path), .text(let path, _), .document(let path):
+        case .image(let path), .text(let path, _), .document(let path), .pdf(let path):
             return URL(fileURLWithPath: path).lastPathComponent
         case .unreadable: return "unreadable page"
         case .url(let url):
@@ -506,7 +532,8 @@ public enum HtmlNavigationPolicy {
         let scheme = action.url.scheme?.lowercased()
         let web = scheme == "http" || scheme == "https"
         if action.target == .newWindow { return web && action.userActivated ? .openExternal : .cancel }
-        if scheme == "about" { return .allow }
+        // the PDF view loads only its own address, so an about: link would only blank the page under the file's name
+        if scheme == "about", overlay.source.kind != .pdf { return .allow }
         switch overlay.source {
         case .file(_, let grantRoot):
             if web { return action.userActivated ? .openExternal : .cancel }
@@ -523,6 +550,13 @@ public enum HtmlNavigationPolicy {
             return followsLink(action, overlay: overlay) ? .allow : .cancel
         case .document, .replica(_, .document):
             return web && action.userActivated ? .openExternal : .cancel
+        case .pdf, .replica(_, .pdf):
+            if web { return action.userActivated ? .openExternal : .cancel }
+            // only the app's own load: a relative link in the file resolves under /pdf/ too, and this check cannot
+            // see which load the staged bytes answer
+            let own = action.url.host?.lowercased() == overlay.id.uuidString.lowercased()
+            let load = scheme == HtmlSource.replicaScheme && own && action.url.path.hasPrefix("/pdf/")
+            return load && action.target == .mainFrame && !action.userActivated ? .allow : .cancel
         case .replica(_, .text), .text, .unreadable:
             return .cancel
         case .url(let original):

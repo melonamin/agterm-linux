@@ -9,17 +9,25 @@ paths:
   After building the bundled zmx and shell resources, they run `ServerLifecycleTests` with
   `AGTERM_REQUIRE_ZMX=1`, `AGTERM_REQUIRE_FISH=1`, and explicit bundled runtime paths.
   Missing prerequisites must fail this gate instead of silently skipping real process coverage.
-- `ci.yml` runs for pushes and PRs to `master`; concurrency cancels the older run for the same ref. All
-  macOS jobs use `macos-26`. Releases are local; see `.claude/rules/release.md`.
+- `ci.yml` runs for pushes and PRs to `master`; concurrency cancels the older run for the same PR, while each
+  master push keys its group on the sha and completes. All macOS jobs use `macos-26`. Releases are local;
+  see `.claude/rules/release.md`.
+- On a same-repo PR by the repository owner, `changes` sets `full` false and `test`, `coverage`, `hosted`
+  and `build` skip: those PRs arrive after the local gates, and the jobs run on the master push.
+  That master run is the change's only macOS CI, so the session that merged it watches it to green, and a red
+  job there is still part of the task. The teardown
+  and entitlement checks in `build` have no local equivalent, so a break there first shows on master;
+  `release.md` owns the release precondition on `build`. `linux` still runs under the Swift filter and `cookbook`
+  under its own, and a PR touching `ci.yml` runs everything.
 - `docs/ci-flakes.md` records every investigated intermittent failure by test name and log text; read it
   before investigating a red run, and add an entry after one.
 - Every job carries its own `timeout-minutes`, with generous headroom over observed runtime. A job without
   one inherits GitHub's 360-minute default, so a wedge can hold its check pending for six hours. Give a new
   job a cap in the commit that adds it.
-- The `dorny/paths-filter` Swift set includes `**/*.swift`, `agtermCore/**`, `agterm/**`, `plugins/**`,
+- The `dorny/paths-filter` Swift set includes `**/*.swift`, `agtermCore/**`, `agterm/**`, `ios/**`, `plugins/**`,
   `.claude-plugin/**`, `.agents/**`, `project.yml`, `scripts/**`, both SwiftLint configs, and `ci.yml`.
-  Keep all three plugin paths: `SkillInstallTests` checks the bundled `SKILL.md` command count, every
-  manifest path, and agreement among the three versions. A skill/manifest-only release preflight commit
+  Keep all three plugin paths: `SkillInstallTests` checks the marketplace paths and agreement among
+  the three versions. A skill/manifest-only release preflight commit
   must run the Swift jobs, which it does on a master push or a full PR run.
 - `test`, `build` and `hosted` run in parallel and are each mostly compilation; merging any two puts
   both compiles on the critical path.
@@ -42,6 +50,7 @@ paths:
   slow runner does not count against the 600s; `swift test` with the same flag reuses that build. The
   35-minute job cap leaves room for a slow build plus the watchdog's 600s and 120s.
   `coverage` downloads it for best-effort Coveralls.
+  It also compiles `agtermCore` for the iOS Simulator, where the iPhone app uses it, under the `ios` filter.
 - `linux` builds and tests `agtermCore` in the `swift:6.3.2-noble` container on ubuntu-24.04, the
   toolchain agterm-server ships on, under the Swift filter. It installs jq, which the Codex, Claude and Copilot status
   hooks read JSON with on Linux, and runs as an unprivileged user because root passes the
@@ -62,9 +71,14 @@ paths:
   build stamp, and install xcodegen. A zmx pin change does not rebuild libghostty. A libghostty cache miss
   also runs the teardown patch's Zig tests inside `setup.sh`, and a zmx miss runs zmx's own `zig build test`;
   bump the `ghosttykit-vN` or `zmx-vN` key when its gate changes, since a hit skips it. `build` runs Release
-  `scripts/build.sh`, the surface teardown script and the entitlement assertions. On full runs, build runs
-  SwiftLint (`swiftlint lint --strict`, every warning fails) before compiling. A standalone lint job would
-  exceed the five concurrent macOS jobs on a free account. The teardown script fails
+  `scripts/build.sh`, the surface teardown script and the entitlement assertions.
+  It also runs `scripts/test-ios.sh`, the only CI coverage of `ios/`, with ghostty-vt cached on `GHOSTTY_REV`,
+  the ghostty patches and `setup-ios.sh`, only when the `ios` filter matches: `ios/**`, `agtermCore/**`,
+  `agterm/AppIcon.icon/**` (the iPhone app's icon), `scripts/setup.sh` (the ghostty pin), the ghostty patches,
+  `setup-ios.sh`, `test-ios.sh` and `ci.yml`.
+  It rides `build`, which already has zig and xcodegen.
+  On full runs, build runs
+  SwiftLint (`swiftlint lint --strict`, every warning fails) before compiling. The teardown script fails
   only on a control call unanswered for 60 s, and has no eight-producer case, removed after sustained runner
   contention. `build.sh` and `release.sh` both pass `ARCHS=arm64`, so CI compiles the same slices the shipped
   app does. Both app builds run under `scripts/with-helper-prebuild.sh`, which starts the helper products before
@@ -77,27 +91,22 @@ paths:
   bundled helpers itself. Staging and `xcodebuild build-for-testing` run in steps of their own, since one
   cache-hit run spent 1412s building and testing, and only `xcodebuild test-without-building` runs under the
   watchdog, at 600s, with `WATCHDOG_RUNNER` naming the DerivedData test host, which xcodebuild launches
-  outside the command's process tree. Each shard's `hosted-test-hang-<shard>` artifact adds the xcresult under
-  `build/DerivedData/Logs/Test`. The 35-minute job cap mirrors `test`'s. Keep both app builds: Release exercises the whole-module optimizer and its SIL-deserializer
+  outside the command's process tree. The
+  `hosted-test-hang` artifact adds the xcresult under `build/DerivedData/Logs/Test`. The 35-minute job cap mirrors `test`'s. Keep both app builds: Release exercises the whole-module optimizer and its SIL-deserializer
   failure. Debug provides `ENABLE_TESTABILITY` for `DockMenuTests`'s `@testable import agterm`. Do not
   enable testability in the notarized Release app.
-- `hosted` runs as three shards, `App-hosted tests (1)` to `(3)`. Shards 1 and 2 run the classes listed in
-  `HOSTED_SHARD1` and `HOSTED_SHARD2` with `-only-testing`; shard 3 skips both lists, so a new class runs there and
-  none is dropped. Rebalance by moving a class between the lists. Each shard builds for itself.
 - `hosted` sets the runner account's login shell to zsh, installs fish, and passes
-  `TEST_RUNNER_AGTERM_REQUIRE_FISH=1` to `xcodebuild test-without-building`. Its last step, on shard 2, which holds
-  `SessionHostFishSeamTests`, switches the login shell to fish with `dscl` and runs only
+  `TEST_RUNNER_AGTERM_REQUIRE_FISH=1` to `xcodebuild test-without-building`.
+  Its last step switches the login shell to fish with `dscl` and runs only
   `SessionHostFishSeamTests/testPlainLoginShellStartsIntegratedFish`, without rebuilding, with
-  `TEST_RUNNER_AGTERM_REQUIRE_FISH_LOGIN_SHELL=1`. Keep that order: switching before the hosted tests
-  silently skips the zsh plain-login seam (#574), and the fish seam fails its login-shell check before the
-  switch.
+  `TEST_RUNNER_AGTERM_REQUIRE_FISH_LOGIN_SHELL=1`; the seam fails its login-shell check before the switch.
 - The compilation, SwiftPM, helper and package-checkout caches save only on a master push; one full run saves
   about 1.3 GB against the repository's 10 GB quota. All but the package checkouts end their key in the commit SHA
   and restore by prefix. A PR restores matching entries and writes none, falling back to master's.
   The Xcode compilation cache (`build/cas`, per configuration) needs reuse, so CI keeps the DerivedData path. The
   SwiftPM `.build` caches in `test` and `linux` and the helper build pass `-enable-incremental-file-hashing`,
   since a fresh checkout gives every source a new mtime. `build` alone saves the package checkouts, keyed on
-  `project.yml` and the package manifest and lockfile, and `hosted` saves from shard 1 only.
+  `project.yml` and the package manifest and lockfile.
 - Three entitlement assertions run, all because a wrong entitlement set stays green. The first two read
   the built Release app. The first guards issue #396: `--deep` with `--entitlements` stamps the app's TCC
   entitlements onto bundled helpers. `scripts/release.sh` repeats it after its
@@ -127,8 +136,12 @@ paths:
   configuration. Restoring a literal path there would re-sign Debug from the shipping file, stripping the
   three exceptions and breaking the ad-hoc `.xctest` load in `make test-app`.
 - A separate `cookbook: ["cookbook/**"]` filter gates the Linux `cookbook` job. Recipe-only changes run
-  no macOS jobs. Keep `.github/workflows/ci.yml` in both filters: the inline cookbook checks must run when
-  changed; its Swift membership also runs macOS jobs.
+  no macOS jobs. Keep `.github/workflows/ci.yml` in every filter: the inline checks must run when it
+  changes; its Swift membership also runs macOS jobs.
+- A `relay` filter (`push-relay/**`, `ci.yml`) gates the Linux `relay` job, which runs the push relay's
+  `node --test` suite on Node 26. It installs with `npm ci --ignore-scripts`: the tests import only
+  `@peculiar/x509` and `reflect-metadata`, and workerd's install script fetches a runtime they never start.
+  It deploys nothing.
 - The cookbook job builds nothing. It compares the `cookbook/README.md` table and recipe directories in
   both directions; requires kebab-case directories, a `README.md` with all six exact
   (`grep -qxF`) headings and an `Author: [@login](https://github.com/login)` line, and shebangs for `.sh`/`.zsh`/`.fish`/`.py`; runs `shellcheck` on `.sh`; parses
@@ -157,4 +170,5 @@ paths:
   changing this path. Core and hosted tests still gate their own jobs.
 - CI runs `agtermTests` against the real `TEST_HOST`, with launch-time state/config/socket isolation and
   `AGTERM_HOSTED_TESTS=1` to suppress shells and the control server. It does not run `agtermUITests`.
-  The badge reports only `agtermCore` coverage.
+  The badge is the `agtermCore` lines run by the core or the app-hosted tests: Coveralls merges the two uploads
+  (`parallel`, then `parallel-finished`), and the app target's own code is left out.

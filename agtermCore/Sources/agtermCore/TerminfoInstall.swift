@@ -123,6 +123,7 @@ public enum TerminfoInstall {
         return argv
     }
 
+    #if !os(iOS)
     /// Dump locally, then install remotely. The dump completes before ssh starts, so a missing or broken
     /// local entry never opens a connection. ssh inherits stdout and stderr, which is where its prompts
     /// and the remote diagnostics go. `ssh` and `infocmp` are injectable so tests can stand in fakes.
@@ -167,4 +168,5 @@ public enum TerminfoInstall {
             throw Failure.spawnFailed(operation: failure.operation, errno: failure.errno)
         }
     }
+    #endif
 }

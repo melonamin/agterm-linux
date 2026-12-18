@@ -83,6 +83,8 @@ final class FakeZmxRunner: ZmxRunner, @unchecked Sendable {
     private var storedCursorColumns: [String: Int] = [:]
     private var storedRecords: [ZmxSessionRecord]? = []
     private var storedKillFails = false
+    private var storedKillCleansStaleSocket = false
+    private var storedTypeFails = false
     private var storedListFails = false
     private var storedConfirmedKills: [(name: String, force: Bool)] = []
     private var storedKillOutcome = ZmxKillOutcome.killed
@@ -111,6 +113,15 @@ final class FakeZmxRunner: ZmxRunner, @unchecked Sendable {
     var killFails: Bool {
         get { lock.withLock { storedKillFails } }
         set { lock.withLock { storedKillFails = newValue } }
+    }
+    var killCleansStaleSocket: Bool {
+        get { lock.withLock { storedKillCleansStaleSocket } }
+        set { lock.withLock { storedKillCleansStaleSocket = newValue } }
+    }
+
+    var typeFails: Bool {
+        get { lock.withLock { storedTypeFails } }
+        set { lock.withLock { storedTypeFails = newValue } }
     }
     var records: [ZmxSessionRecord]? {
         get { lock.withLock { storedRecords } }
@@ -151,13 +162,14 @@ final class FakeZmxRunner: ZmxRunner, @unchecked Sendable {
         return outcome
     }
 
-    func kill(_ name: String) -> Bool {
+    func kill(_ name: String) -> ZmxKillOutcome {
         // as slow as a zmx kill, so a caller that does not wait for it reads no kill yet
         Thread.sleep(forTimeInterval: 0.05)
         return lock.withLock {
             storedKills.append(name)
-            if !storedKillFails { storedRecords = storedRecords?.filter { $0.name != name } }
-            return !storedKillFails
+            if storedKillFails { return .failed("kill failed") }
+            storedRecords = storedRecords?.filter { $0.name != name }
+            return storedKillCleansStaleSocket ? .staleSocket : .killed
         }
     }
 
@@ -173,8 +185,10 @@ final class FakeZmxRunner: ZmxRunner, @unchecked Sendable {
     }
 
     func type(_ name: String, bytes: [UInt8]) -> Bool {
-        lock.withLock { storedTyped.append((name, bytes)) }
-        return true
+        lock.withLock {
+            storedTyped.append((name, bytes))
+            return !storedTypeFails
+        }
     }
 }
 
@@ -229,7 +243,7 @@ final class ServerHarness {
     let processes = FakeProcessTable()
     let observer: PaneObserver
 
-    init(shell: String = "/bin/zsh", history: Bool = false) throws {
+    init(shell: String = "/bin/zsh", history: Bool = false, phonePush: PhonePush? = nil) throws {
         scratch = try ServerScratch()
         var configuration = try scratch.configuration()
         configuration.loginShell = shell
@@ -248,11 +262,12 @@ final class ServerHarness {
         let jobClock = Date()
         self.jobClock = jobClock
         actions = ServerActions(store: store, catalog: catalog, identity: AppIdentity(version: "1.2.3"), panes: panes,
-                                events: events, overlayJobs: OverlayJobs(now: { jobClock }))
+                                events: events, overlayJobs: OverlayJobs(now: { jobClock }), phonePush: phonePush)
         actions.streams.now = { jobClock }
         actions.streams.presentationHelloDeadline = 60
         actions.recentClosed = recentClosed
         actions.processes = processes
+        actions.phonePaired = { false }
         // ceilings, not latencies: the start-of-run burst on CI holds the main actor about a minute
         actions.restartWaits = (program: .milliseconds(200), shell: .seconds(120), follow: .seconds(180), poll: .milliseconds(10))
         let runner = runner

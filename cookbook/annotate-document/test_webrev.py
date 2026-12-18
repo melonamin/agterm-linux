@@ -3,8 +3,10 @@
 
 import argparse
 import importlib.util
+import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -15,7 +17,12 @@ from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("webrev", Path(__file__).parent / "scripts" / "webrev.py")
 webrev = importlib.util.module_from_spec(SPEC)
+# dataclasses resolves deferred annotations through sys.modules on 3.9
+sys.modules["webrev"] = webrev
 SPEC.loader.exec_module(webrev)
+Anchor = webrev.Anchor
+CSP_META = webrev.CSP_META
+HtmlAnchors = webrev.HtmlAnchors
 PageData = webrev.PageData
 ReviewOptions = webrev.ReviewOptions
 
@@ -53,6 +60,27 @@ class TestPage(unittest.TestCase):
         self.assertNotIn("__WEBREV_", page)
         self.assertIn("markdown-it 14.1.0", page)
         self.assertIn("Highlight.js v11.11.1", page)
+
+    def test_build_page_inlines_styles_and_shared_script(self) -> None:
+        page = webrev.build_page(PageData("a.md", "markdown", "x", "n1"))
+        self.assertEqual(page.count(webrev.STYLESHEET.read_text(encoding="utf-8")), 1)
+        self.assertEqual(page.count(webrev.SHARED.read_text(encoding="utf-8")), 1)
+
+    def test_build_page_refuses_assets_that_close_their_element(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            for name, attr, texts in (("shared.js", "SHARED", ("a </script> b", "a </SCRIPT> b", "a </Script\n> b")),
+                                      ("webrev.css", "STYLESHEET", ("a </style> b", "a </STYLE> b"))):
+                bad = Path(d) / name
+                for text in texts:
+                    bad.write_text(text, encoding="utf-8")
+                    with mock.patch.object(webrev, attr, bad), self.assertRaisesRegex(ValueError, f"{name} contains </"):
+                        webrev.build_page(PageData("a.md", "markdown", "x", "n1"))
+
+    def test_build_page_keeps_asset_markers_in_title_and_document(self) -> None:
+        text = "/*__WEBREV_CSS__*/ /*__WEBREV_SHARED__*/ /*__WEBREV_HIGHLIGHT__*/ /*__WEBREV_MARKDOWN_IT__*/"
+        page = webrev.build_page(PageData("a.md", "markdown", text, "n1", title=text))
+        self.assertIn(f"<title>{text}</title>", page)
+        self.assertEqual(doc_data(page)["source"], text)
 
     def test_build_page_sets_style(self) -> None:
         page = webrev.build_page(PageData("a.md", "markdown", "x", "n1", style="terminal"))
@@ -119,6 +147,61 @@ class TestOutcome(unittest.TestCase):
             calls = [c.args for c in m.call_args_list]
             self.assertEqual(calls[0], ("session", "status", "blocked", "--blink", "--target", "S", *want))
             self.assertEqual(calls[-1], ("session", "status", "idle", "--target", "S", *want))
+
+    def marks(self, rows: list, pane: str, token: str) -> list:
+        """Wait 60 polls while tree returns rows in turn, the last one repeating; return every agtermctl call."""
+        clock = {"now": 100.0}
+        trees = iter(rows)
+        last = {"node": rows[0]}
+        results = iter(range(61))
+
+        def ctl(*args: str) -> subprocess.CompletedProcess[str]:
+            if args[0] == "tree":
+                last["node"] = next(trees, last["node"])
+                return done(0, "nope" if last["node"] is None else json.dumps({"windows": [{"sessions": [last["node"]]}]}))
+            if args[1] == "overlay":
+                if next(results) == 60:
+                    return done(0, '{"outcome":"submitted","value":""}')
+                return done(1, '{"outcome":"pending"}')
+            return done()
+
+        env = {"AGTERM_WINDOW_ID": "W1", **({"AGTERM_PANE_ID": token} if token else {})}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(webrev, "agtermctl", side_effect=ctl) as m, \
+                mock.patch.object(webrev.time, "monotonic", side_effect=lambda: clock["now"]), \
+                mock.patch.object(webrev.time, "sleep", side_effect=lambda n: clock.update(now=clock["now"] + n)):
+            self.assertEqual(webrev.wait_outcome("id", "S", pane), ("submitted", ""))
+        return [c.args for c in m.call_args_list]
+
+    def test_wait_outcome_keeps_its_mark(self) -> None:
+        row = {"id": "S", "status": "active", "statusChangedAt": 1.0, "statusPane": "left"}
+        right = {**row, "statusPane": "right"}
+        unnamed = {k: v for k, v in row.items() if k != "statusPane"}
+        # P1 was spawned on the left and now sits on the right
+        surfaces = [{"paneID": "P2", "kind": "left"}, {"paneID": "P1", "kind": "right"}]
+        cases = (
+            ("active and still", "left", "", [row], True),
+            ("another pane's active", "left", "", [right], False),
+            ("the requested pane's active", "right", "", [right], True),
+            ("no pane in the row means left", "", "", [unnamed], True),
+            ("already blocked", "left", "", [{**row, "status": "blocked"}], False),
+            ("cleared by a visit", "left", "", [{**row, "status": "idle"}], False),
+            ("refreshed by a working turn", "left", "", [{**row, "statusChangedAt": float(i)} for i in range(50)], False),
+            ("no change time", "left", "", [{**row, "statusChangedAt": None}], False),
+            ("unreadable tree", "left", "", [None], False),
+            ("no such row", "left", "", [{**row, "id": "other"}], False),
+            ("a row that is not an object", "left", "", ["row"], False),
+            ("swapped: its own mark is on the right now", "left", "P1", [{**right, "surfaces": surfaces}], True),
+            ("swapped: the other pane's active is on the left now", "left", "P1", [{**row, "surfaces": surfaces}], False),
+            ("a token of a pane that is gone", "left", "P9", [{**row, "surfaces": surfaces}], False),
+        )
+        for name, pane, token, rows, remarked in cases:
+            with self.subTest(name):
+                calls = self.marks(rows, pane, token)
+                blocked = [c for c in calls if c[:3] == ("session", "status", "blocked")]
+                self.assertEqual(len(blocked) > 1, remarked)
+                self.assertEqual(set(blocked), {blocked[0]})
+                self.assertIn(("tree", "--json", "--window", "W1"), calls)
 
     def test_wait_outcome_restores_on_interrupt(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True), \
@@ -213,8 +296,9 @@ class TestReview(unittest.TestCase):
                 self.assertNotIn(lacks, args)
 
     def test_review_open_args_fit(self) -> None:
-        cases = (("draft.txt", "fix(x): subject\n\nbody line\n", ["--width", "842", "--height", "170"]),
-                 ("comment.md", "short note\n", ["--width", "674", "--height", "132"]))
+        cases = (("draft.txt", "fix(x): subject\n\nbody line\n", ["--width", "674", "--height", "189"]),
+                 ("draft.txt", "fix(x): subject\n\n" + "x" * 91 + "\n", ["--width", "935", "--height", "189"]),
+                 ("comment.md", "short note\n", ["--width", "674", "--height", "151"]))
         with tempfile.TemporaryDirectory() as d:
             for name, body, want in cases:
                 doc = Path(d) / name
@@ -230,34 +314,106 @@ class TestReview(unittest.TestCase):
     def test_fit_rows(self) -> None:
         cases = [("", 80, 1), ("a", 80, 1), ("a\n", 80, 1), ("a\n\n", 80, 2), ("a\n\nb\n", 80, 3),
                  ("x" * 80 + "\n", 80, 1), ("x" * 81 + "\n", 80, 2), ("x" * 161, 80, 3), ("a\r\nb\r\n", 80, 2),
-                 ("x" * 150, 100, 2), ("x" * 150, 60, 3)]
+                 ("x" * 150, 100, 2), ("x" * 150, 60, 3), ("\t" + "x" * 55, 60, 2)]
         for src, cols, want in cases:
             self.assertEqual(webrev.fit_rows(src, cols), want, repr((src, cols)))
 
     def test_fit_columns(self) -> None:
-        cases = [("text", "x" * 200, 80), ("text", "short\n", 80), ("markdown", "short\n", 60),
-                 ("markdown", "x" * 72 + "\nshort\n", 72), ("markdown", "x" * 400 + "\n", 100), ("markdown", "", 60)]
-        for kind, src, want in cases:
-            self.assertEqual(webrev.fit_columns(src, kind), want, repr((kind, src[:10])))
+        cases = [("short\n", 60), ("x" * 72 + "\nshort\n", 72), ("subject\n\n" + "x" * 91 + "\n", 91),
+                 ("x" * 400 + "\n", 100), ("", 60), ("\t\t" + "x" * 58 + "\n", 74)]
+        for src, want in cases:
+            self.assertEqual(webrev.fit_columns(src), want, repr(src[:10]))
 
     def test_fit_size(self) -> None:
-        self.assertEqual(webrev.fit_size("a\n", "text"), (842, 132))
-        self.assertEqual(webrev.fit_size("a\n\nb\n", "text"), (842, 170))
-        self.assertEqual(webrev.fit_size("short\n", "markdown"), (674, 132))
-        self.assertEqual(webrev.fit_size("x" * 250 + "\n\nend\n", "markdown"), (1010, 208))
+        self.assertEqual(webrev.fit_size("a\n"), (674, 151))
+        self.assertEqual(webrev.fit_size("a\n\nb\n"), (674, 189))
+        self.assertEqual(webrev.fit_size("x" * 91 + "\n"), (935, 151))
+        self.assertEqual(webrev.fit_size("x" * 250 + "\n\nend\n"), (1010, 227))
+        self.assertEqual(webrev.fit_size("a\n", []), (674, 151))
+        self.assertEqual(webrev.fit_size("a\n", [{"kind": "remark", "text": "ok"}]), (674, 211))
+
+    def test_fit_cards_cover_measured_heights(self) -> None:
+        measured = [
+            ({"kind": "remark", "text": "what a save publishes: the commit and a push"}, 51),
+            ({"kind": "question", "text": "Post this review as", "options": [{"label": "Approve"}, {"label": "Comment"}]}, 107),
+            ({"kind": "question", "text": "Post this review as", "options": [
+                {"label": "Approve"}, {"label": "Comment"}, {"label": "Request changes"},
+                {"label": "Keep as a draft, do not post"}]}, 158),
+            ({"kind": "question", "text": "Push branch x (3 commits) and open the PR?", "multi": True, "options": [
+                {"label": "Push and open the PR", "description": "publishes the branch"},
+                {"label": "Merge once CI is green", "description": "squash"}]}, 162),
+            ({"kind": "question", "text": "Merge after approving: this is a much longer card text that should wrap "
+              "onto more than one row at the fit width of sixty columns or so", "options": [
+                  {"label": "Squash and merge", "description": "3 commits, squash recommended because review fixes "
+                   "are in the branch history"}, {"label": "Don't merge"}]}, 165),
+        ]
+        for card, height in measured:
+            got = webrev.fit_cards([card], 60)
+            self.assertGreaterEqual(got, height, card["text"][:30])
+            self.assertLessEqual(got, height + 40, card["text"][:30])
+        self.assertEqual(webrev.fit_cards([], 60), 0)
+        one = webrev.fit_cards([{"kind": "remark", "text": "a"}], 60)
+        self.assertEqual(webrev.fit_cards([{"kind": "remark", "text": "a\nb\nc\nd\ne\nf\ng\nh"}], 60),
+                         one + 7 * webrev.FIT_CARD_ROW_HEIGHT)
+
+    def test_review_fit_counts_cards(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            md, notes = Path(d) / "comment.md", Path(d) / "n.json"
+            md.write_text("short note\n", encoding="utf-8")
+            notes.write_text(json.dumps([{"kind": "question", "lines": "1", "text": "post it?",
+                                          "options": [{"label": "Post"}, {"label": "Hold"}]}]), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
+                    mock.patch.object(webrev, "agtermctl", return_value=done(1, "", "boom")) as m:
+                self.assertEqual(webrev.review(md, ReviewOptions(fit=True, notes=notes)), 1)
+            args = list(m.call_args.args)
+            i = args.index("--size-percent")
+            self.assertEqual(args[i:i + 6], ["--size-percent", "95", "--width", "674", "--height", "267"])
 
     def test_review_fit_rescales_after_open(self) -> None:
         opened = done(0, json.dumps({"result": {"pageID": "P"}}))
         with tempfile.TemporaryDirectory() as d:
             doc = Path(d) / "draft.txt"
             doc.write_text("fix(x): subject\n\nbody line\n", encoding="utf-8")
-            for fit, calls in ((True, [mock.call("P", "S", 842, 170)]), (False, [])):
+            for fit, calls in ((True, [mock.call("P", "S", 674, 189)]), (False, [])):
                 with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
                         mock.patch.object(webrev, "agtermctl", return_value=opened), \
                         mock.patch.object(webrev, "wait_outcome", return_value=("dismissed", "")), \
                         mock.patch.object(webrev, "zoom_fit") as z:
                     self.assertEqual(webrev.review(doc, ReviewOptions(fit=fit)), 2)
                 self.assertEqual(z.call_args_list, calls)
+
+    def test_review_fit_falls_back_to_percent_when_points_are_refused(self) -> None:
+        opened = done(0, json.dumps({"result": {"pageID": "P"}}))
+        refusals = ('{"error":"--width\\/--height are not supported for an overlay shown on another Mac","ok":false}',
+                    ('{"error":"--width\\/--height are not supported for an overlay this Mac shows for another Mac; '
+                     'resize it on that Mac","ok":false}'))
+        with tempfile.TemporaryDirectory() as d:
+            doc = Path(d) / "draft.txt"
+            doc.write_text("fix(x): subject\n\nbody line\n", encoding="utf-8")
+            for reply in refusals:
+                with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
+                        mock.patch.object(webrev, "agtermctl", side_effect=[done(1, reply), opened]) as m, \
+                        mock.patch.object(webrev, "wait_outcome", return_value=("dismissed", "")), \
+                        mock.patch.object(webrev, "zoom_fit") as z:
+                    self.assertEqual(webrev.review(doc, ReviewOptions(fit=True)), 2, reply)
+                retry = list(m.call_args_list[1].args)
+                i = retry.index("--size-percent")
+                self.assertEqual(retry[i:i + 2], ["--size-percent", "95"])
+                self.assertNotIn("--width", retry)
+                self.assertNotIn("--height", retry)
+                self.assertEqual(z.call_args_list, [])
+
+    def test_review_fit_keeps_other_open_failures(self) -> None:
+        fails = ('{"error":"no such session","ok":false}',
+                 '{"error":"session.overlay.open: --width\\/--height need --size-percent","ok":false}')
+        with tempfile.TemporaryDirectory() as d:
+            doc = Path(d) / "draft.txt"
+            doc.write_text("fix(x): subject\n", encoding="utf-8")
+            for reply in fails:
+                with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
+                        mock.patch.object(webrev, "agtermctl", return_value=done(1, reply)) as m:
+                    self.assertEqual(webrev.review(doc, ReviewOptions(fit=True)), 1, reply)
+                self.assertEqual(m.call_count, 1, reply)
 
     def test_review_writes_backup(self) -> None:
         opened = done(0, json.dumps({"result": {"pageID": "P"}}))
@@ -303,6 +459,442 @@ class TestReview(unittest.TestCase):
                     mock.patch.object(webrev, "review", return_value=0) as m:
                 self.assertEqual(webrev.main(), 0)
             self.assertEqual(m.call_args.args[1], want)
+
+
+class TestNotes(unittest.TestCase):
+    def test_load_notes(self) -> None:
+        items = [
+            {"kind": "question", "text": "cache where?", "lines": "2-3",
+             "options": [{"label": "sqlite", "description": "survives restarts", "recommended": True},
+                         {"label": "memory", "recommended": False}]},
+            {"kind": "question", "text": "which?", "lines": "1", "options": [{"label": "a", "checked": True}, {"label": "b", "checked": False}],
+             "multi": True},
+            {"kind": "remark", "text": "not sure about 5s", "lines": "4"},
+            {"kind": "change", "text": "dropped task 4", "lines": None},
+            {"kind": "question", "text": "split it?", "lines": "1-4"},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "notes.json"
+            f.write_text(json.dumps(items), encoding="utf-8")
+            got = webrev.load_notes(f, "a\nb\nc\nd\n")
+            self.assertEqual([n.id for n in got], ["A1", "A2", "A3", "A4", "A5"])
+            self.assertEqual(got[0], webrev.AgentNote("A1", "question", "cache where?", [2, 3], [
+                {"label": "sqlite", "description": "survives restarts", "recommended": True}, {"label": "memory", "description": ""}]))
+            self.assertEqual((got[1].lines, got[1].multi), ([1, 1], True))
+            self.assertEqual(got[1].options, [{"label": "a", "description": "", "checked": True}, {"label": "b", "description": ""}])
+            self.assertEqual((got[2].kind, got[2].lines, got[2].options, got[2].multi), ("remark", [4, 4], [], False))
+            self.assertEqual((got[3].kind, got[3].lines), ("change", []))
+            for src in ("a\nb\nc\nd\n", "a\nb\nc\nd"):
+                f.write_text(json.dumps([{"kind": "remark", "text": "last", "lines": "4"}]), encoding="utf-8")
+                self.assertEqual(webrev.load_notes(f, src)[0].lines, [4, 4], repr(src))
+            f.write_text(json.dumps([{"kind": "remark", "text": "t", "lines": "2"}]), encoding="utf-8")
+            self.assertEqual(webrev.load_notes(f, "a\u2028x\nb\n")[0].lines, [2, 2])
+            f.write_text(json.dumps([{"kind": "remark", "text": "t", "lines": "3"}]), encoding="utf-8")
+            self.assertRaises(ValueError, webrev.load_notes, f, "a\u2028x\nb\n")
+            f.write_text(json.dumps([{"kind": "remark", "text": "t", "lines": "1"}]), encoding="utf-8")
+            self.assertRaises(ValueError, webrev.load_notes, f, "")
+
+    def test_load_notes_rejects_bad_files(self) -> None:
+        ok = {"kind": "remark", "text": "t", "lines": "1"}
+        q = {"kind": "question", "text": "t", "lines": "1"}
+        cases = [
+            ("not json", "notes"), (json.dumps({"kind": "remark"}), "non-empty JSON array"), ("[]", "non-empty JSON array"),
+            (json.dumps([ok, "x"]), "A2: must be an object"),
+            (json.dumps([{**ok, "line": "1"}]), "A1: unknown key line"),
+            (json.dumps([{**q, "options": [{"label": "a", "desc": "x"}]}]), "A1: unknown option key desc"),
+            (json.dumps([{"text": "t", "lines": "1"}]), "A1: missing kind"),
+            (json.dumps([{"kind": "remark", "lines": "1"}]), "A1: missing text"),
+            (json.dumps([{"kind": "remark", "text": "t"}]), "A1: missing lines"),
+            (json.dumps([{**ok, "kind": "note"}]), "A1: kind must be question, remark or change"),
+            (json.dumps([{**ok, "text": "  \n"}]), "A1: text must be a non-blank string"),
+            (json.dumps([{**ok, "text": 5}]), "A1: text must be a non-blank string"),
+            (json.dumps([{**ok, "lines": 3}]), "A1: lines must be"),
+            (json.dumps([{**ok, "lines": "0"}]), "A1: lines 0 is outside 1..3"),
+            (json.dumps([{**ok, "lines": "3-2"}]), "A1: lines 3-2 is outside 1..3"),
+            (json.dumps([{**ok, "lines": "2-4"}]), "A1: lines 2-4 is outside 1..3"),
+            (json.dumps([{**ok, "lines": "1,2"}]), "A1: lines must be"),
+            (json.dumps([{**ok, "options": [{"label": "a"}]}]), "A1: options need kind question"),
+            (json.dumps([{**ok, "kind": "change", "options": [{"label": "a"}]}]), "A1: options need kind question"),
+            (json.dumps([{**q, "options": []}]), "A1: options must be a non-empty array"),
+            (json.dumps([{**q, "options": ["a"]}]), "A1: each option must be an object"),
+            (json.dumps([{**q, "options": [{"label": " "}]}]), "A1: option label must be a non-blank string"),
+            (json.dumps([{**q, "options": [{"label": 1}]}]), "A1: option label must be a non-blank string"),
+            (json.dumps([{**q, "options": [{"label": "a", "description": 2}]}]), "A1: option description must be a string"),
+            (json.dumps([{**q, "options": [{"label": "a"}, {"label": "a"}]}]), "A1: duplicate option label a"),
+            (json.dumps([{**q, "multi": True}]), "A1: multi needs options"),
+            (json.dumps([{**q, "options": [{"label": "a"}], "multi": "yes"}]), "A1: multi must be true or false"),
+            (json.dumps([{**q, "options": [{"label": "a", "recommended": "yes"}]}]), "A1: option recommended must be true or false"),
+            (json.dumps([{**q, "options": [{"label": "a", "recommended": True}, {"label": "b", "recommended": True}]}]),
+             "A1: only one option can be recommended"),
+            (json.dumps([{**q, "options": [{"label": "a", "checked": 1}], "multi": True}]), "A1: option checked must be true or false"),
+            (json.dumps([{**q, "options": [{"label": "a", "checked": True}]}]), "A1: checked needs multi"),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            doc = Path(d) / "a.md"
+            doc.write_text("x\ny\nz\n", encoding="utf-8")
+            notes = Path(d) / "notes.json"
+            for body, want in cases:
+                notes.write_text(body, encoding="utf-8")
+                with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
+                        mock.patch.object(webrev, "agtermctl") as m, self.assertRaisesRegex(ValueError, re.escape(want)):
+                    webrev.review(doc, ReviewOptions(notes=notes))
+                m.assert_not_called()
+            with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), mock.patch.object(webrev, "agtermctl") as m, \
+                    self.assertRaises(FileNotFoundError):
+                webrev.review(doc, ReviewOptions(notes=Path(d) / "missing.json"))
+            m.assert_not_called()
+
+    def test_build_page_with_notes(self) -> None:
+        n = webrev.AgentNote("A1", "question", "use </script> here?", [1, 1], [{"label": "<b>yes</b>", "description": ""}])
+        page = webrev.build_page(PageData("a.md", "markdown", "x\n", "n1", agent_notes=[n]))
+        data = page.split('id="doc-data">', 1)[1].split("</script>", 1)[0]
+        self.assertNotIn("<", data)
+        self.assertEqual(json.loads(data)["agent_notes"], [
+            {"id": "A1", "kind": "question", "text": "use </script> here?", "lines": [1, 1],
+             "options": [{"label": "<b>yes</b>", "description": ""}], "multi": False}])
+        self.assertEqual(doc_data(webrev.build_page(PageData("a.md", "markdown", "x\n", "n1")))["agent_notes"], [])
+
+    def test_render_with_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.md").write_text("x\ny\n", encoding="utf-8")
+            (Path(d) / "n.json").write_text(json.dumps([{"kind": "remark", "text": "hm", "lines": "2"}]), encoding="utf-8")
+            out = Path(d) / "page.html"
+            webrev.render(Path(d) / "a.md", out, notes=Path(d) / "n.json")
+            got = doc_data(out.read_text(encoding="utf-8"))["agent_notes"]
+            self.assertEqual([(n["id"], n["lines"]) for n in got], [("A1", [2, 2])])
+
+    def test_main_notes_args(self) -> None:
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.md", "--notes", "n.json"]), \
+                mock.patch.object(webrev, "review", return_value=0) as m:
+            self.assertEqual(webrev.main(), 0)
+        self.assertEqual(m.call_args.args[1], ReviewOptions(notes=Path("n.json")))
+        with mock.patch.object(sys, "argv", ["webrev.py", "render", "a.md", "out.html", "--notes", "n.json"]), \
+                mock.patch.object(webrev, "render") as m:
+            self.assertEqual(webrev.main(), 0)
+        self.assertEqual(m.call_args.args, (Path("a.md"), Path("out.html"), "", Path("n.json")))
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.md", "--notes", "n.json", "--fit"]), \
+                mock.patch.object(webrev, "review", return_value=0) as m:
+            self.assertEqual(webrev.main(), 0)
+        self.assertEqual(m.call_args.args[1], ReviewOptions(fit=True, notes=Path("n.json")))
+
+    def test_review_with_notes_passes_json_result(self) -> None:
+        result = '{"path": "a.md", "notes": [], "replies": [{"id": "A1", "lines": "1", "picks": [], "text": "ok"}]}'
+        opened = done(0, json.dumps({"result": {"pageID": "P"}}))
+        with tempfile.TemporaryDirectory() as d:
+            doc = Path(d) / "a.md"
+            doc.write_text("x\n", encoding="utf-8")
+            notes = Path(d) / "n.json"
+            notes.write_text(json.dumps([{"kind": "question", "text": "q", "lines": "1"}]), encoding="utf-8")
+            backup = Path(d) / "result"
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
+                    mock.patch.object(webrev, "agtermctl", return_value=opened), \
+                    mock.patch.object(webrev, "wait_outcome", return_value=("submitted", result)), \
+                    mock.patch("sys.stdout", out), mock.patch("sys.stderr"):
+                self.assertEqual(webrev.review(doc, ReviewOptions(output=backup, notes=notes)), 0)
+            self.assertEqual(out.getvalue(), result)
+            self.assertEqual(backup.read_text(encoding="utf-8"), result)
+
+    def test_result_passes_json_result(self) -> None:
+        value = '{"path": "a.md", "notes": [], "replies": []}'
+        out = io.StringIO()
+        reply = done(0, json.dumps({"outcome": "submitted", "value": value}))
+        with mock.patch.object(webrev, "agtermctl", return_value=reply), mock.patch("sys.stdout", out):
+            self.assertEqual(webrev.result("P"), 0)
+        self.assertEqual(out.getvalue(), value)
+
+
+class TestHtmlAnchors(unittest.TestCase):
+    def test_stamp_first_attribute(self) -> None:
+        out, anchors = HtmlAnchors('<p class="x" data-webrev-a="9">a\nb</p>', "N").stamp()
+        self.assertEqual(out, CSP_META + '<p data-webrev-a="0" class="x" data-webrev-a="9">a\nb</p><!--webrev-N-e0-->')
+        self.assertEqual(anchors, [Anchor(1, 1, 2, 1)])
+
+    def test_ranges(self) -> None:
+        cases = [
+            ("<div>\n<p>a</p>\n</div>", [Anchor(1, 1, 3, 2), Anchor(2, 2, 2, 2)]),
+            ('<div\n class="x">\n</div>', [Anchor(1, 2, 3, 1)]),
+            ("<div>\n<br>\n<div/>\n</div>", [Anchor(1, 1, 4, 3), Anchor(2, 2), Anchor(3, 3)]),
+            ("<ul>\n<li>a\n<li>b\n</ul>", [Anchor(1, 1, 4, 3), Anchor(2, 2), Anchor(3, 3)]),
+            ("<div>\n<table><tr><td>\n</div>\nx</td></tr></table>\n</div>",
+             [Anchor(1, 1, 3, 4), Anchor(2, 2), Anchor(2, 2), Anchor(2, 2)]),
+            ("</p>\n<p>x</p>", [Anchor(2, 2, 2, 1)]),
+            ("<p>a</p\n>\n<p>b</p>", [Anchor(1, 1, 2, 1), Anchor(3, 3, 3, 2)]),
+            ("<div>\n<p>a&#8212and</p>\n<p>b &# c</p>\n</div>",
+             [Anchor(1, 1, 4, 3), Anchor(2, 2, 2, 2), Anchor(3, 3, 3, 3)]),
+            ("<div>\n<p>a <![ b</p>\n<p><![alt](x)</p>\n</div>", [Anchor(1, 1, 4, 3), Anchor(2, 2), Anchor(3, 3)]),
+        ]
+        for src, want in cases:
+            self.assertEqual(HtmlAnchors(src, "N").stamp()[1], want, src)
+
+    def test_leave_template_unstamped(self) -> None:
+        div, after = Anchor(1, 1, 5, 2), Anchor(4, 4, 4, 2)
+        for inner in ("<p>x</p>", "<li>x", "</div></p>", "<template><p>x</template></div><p>y</p>"):
+            src = f"<div>\n<template>{inner}</template>\n\n<p>a</p>\n</div>"
+            out, anchors = HtmlAnchors(src, "N").stamp()
+            self.assertEqual(anchors, [div, after], src)
+            self.assertIn(f"<template>{inner}</template>", out)
+
+    def test_marker_follows_end_tag(self) -> None:
+        for src, want in (("<p>a</p>b", '<p data-webrev-a="0">a</p><!--webrev-N-e0-->b'),
+                          ("<p>a</p >b", '<p data-webrev-a="0">a</p ><!--webrev-N-e0-->b'),
+                          ("<p>a<div/></div>", '<p data-webrev-a="0">a<div data-webrev-a="1"/></div>')):
+            self.assertEqual(HtmlAnchors(src, "N").stamp()[0], CSP_META + want, src)
+
+    def test_leave_raw_text_unstamped(self) -> None:
+        src = ("<script>if (a<b) x='<p>'</script><style>p>a{}</style><xmp><b>x</b></xmp>"
+               "<textarea><i>t</i></textarea><title><u>u</u></title><iframe><b>f</b></iframe>"
+               "<noembed><b>e</b></noembed><noframes><b>n</b></noframes>")
+        out, anchors = HtmlAnchors(src, "N").stamp()
+        self.assertEqual(len(anchors), 8)
+        for inner in ("x='<p>'", "<b>x</b>", "<i>t</i>", "<u>u</u>", "<b>f</b>", "<b>e</b>", "<b>n</b>"):
+            self.assertIn(inner, out)
+
+    def test_neutralize(self) -> None:
+        cases = [
+            ('<link rel="preconnect" rel="stylesheet" href="x">', True),
+            ('<link rel="Preload stylesheet" href="x">', True),
+            ("<link rel=dns-prefetch href=x>", True),
+            ('<link rel="stylesheet" href="x">', False),
+            ('<meta http-equiv="Refresh" content="0;url=x">', True),
+            ('<meta http-equiv="content-type" content="text/html">', False),
+            ('<base href="x">', True),
+            ('<model src="x">', True),
+            ('<MODEL environmentmap="x">', True),
+        ]
+        for tag, removed in cases:
+            out, anchors = HtmlAnchors(tag + "\n<p>x</p>", "N").stamp()
+            self.assertEqual(f"<{tag[1:].split()[0]}" not in out.removeprefix(CSP_META), removed, tag)
+            self.assertEqual(len(anchors), 1 if removed else 2, tag)
+        out, anchors = HtmlAnchors("<link\nrel=preload href=x>\n<p>x</p>", "N").stamp()
+        self.assertEqual(out, CSP_META + '\n\n<p data-webrev-a="0">x</p><!--webrev-N-e0-->')
+        self.assertEqual(anchors, [Anchor(3, 3, 3, 1)])
+
+    def test_neutralize_where_htmlparser_reads_text(self) -> None:
+        # a browser reads these as live tags while HTMLParser reads them as text, a comment or raw text
+        cases = [
+            "<p>a</p><![CDATA[ > <link rel=preconnect href=https://x/> ]]>",
+            "<svg><style><p><link rel=preconnect href=https://x/></style></svg>",
+            '<svg><title><link rel="preconnect" href="https://x/"></title></svg>',
+            "<script><!-- <script> </script> <!-- </script>\n<LINK REL=preconnect href=https://x/>\n<!-- -->",
+            '<svg><style><p><meta http-equiv=refresh content="0; url=https://x/"></style></svg>',
+            "<textarea><base href=https://x/></textarea>",
+            '<p title="<link rel=preconnect href=https://x/>">a</p>',
+            "<li<base>nk rel=preconnect href=https://x/>",
+            "<link <base>rel=preconnect href=https://x/>",
+            "<li<ba<base>se>nk rel=preconnect href=https://x/>",
+            '<me<base>ta http-equiv=refresh content="0;url=https://x/">',
+            "<ba<base>se href=https://x/>",
+            "<li<link rel=dns-prefetch href=y>nk rel=preconnect href=https://x/>",
+        ]
+        for src in cases:
+            out = HtmlAnchors(src, "N").stamp()[0]
+            self.assertNotIn("https://x/", out, src)
+            self.assertEqual(out.count("\n"), src.count("\n") + CSP_META.count("\n"), src)
+
+    def test_refuse_deep_splices(self) -> None:
+        # each pass exposes one new base, so an unbounded rescan is quadratic in the nesting depth
+        self.assertEqual(HtmlAnchors("<ba" * 3 + "<base>" + "se>" * 3, "N").stamp()[0], CSP_META)
+        for depth in (4, 100000):
+            with self.assertRaisesRegex(ValueError, "too deep"):
+                HtmlAnchors("<ba" * depth + "<base>" + "se>" * depth, "N")
+
+    def test_scan_budget(self) -> None:
+        # each unclosed opening scans to the end of the page, so many of them made one pass quadratic
+        with self.assertRaisesRegex(ValueError, "too many unclosed tag openings"):
+            HtmlAnchors("<link " * 50000, "N")
+        _, anchors = HtmlAnchors('<link rel="stylesheet" href="x">\n' * 20000 + "<p>x</p>", "N").stamp()
+        self.assertEqual(len(anchors), 20001)
+
+    def test_refuse_hint_exposed_by_stamping(self) -> None:
+        # an anchor's quote closes the title where HTMLParser saw a <b> inside it, so rel=preconnect goes live
+        src = '<svg><style><p><link title="</style><b rel=preconnect href=https://x/>" rel=stylesheet>'
+        with self.assertRaisesRegex(ValueError, "would load past"):
+            HtmlAnchors(src, "N").stamp()
+
+    def test_tag_attrs(self) -> None:
+        cases = [
+            (' rel=preconnect href=x>', 23, [("rel", "preconnect"), ("href", "x")]),
+            (' REL="a>b" href=\'c d\'>', 22, [("rel", "a>b"), ("href", "c d")]),
+            (' rel = "dns-prefetch" / >', 25, [("rel", "dns-prefetch")]),
+            (' rel="x"href=y>', 15, [("rel", "x"), ("href", "y")]),
+            (' a"b=c rel=&#112;reconnect>', 27, [('a"b', "c"), ("rel", "preconnect")]),
+            (' =x rel>', 8, [("=x", ""), ("rel", "")]),
+            (' rel=>', 6, [("rel", "")]),
+            (' rel="x', None, []),
+            (' rel=x', None, [("rel", "x")]),
+        ]
+        for src, end, attrs in cases:
+            self.assertEqual(HtmlAnchors.tag_attrs(src, 0), (end, attrs), src)
+
+    def test_csp_position(self) -> None:
+        cases = [
+            ("<!doctype html><p>", "<!doctype html>" + CSP_META + '<p data-webrev-a="0">'),
+            ("<!-- c -->\n<!DOCTYPE html>\n<p>", "<!-- c -->\n<!DOCTYPE html>" + CSP_META + '\n<p data-webrev-a="0">'),
+            ("<p>", CSP_META + '<p data-webrev-a="0">'),
+            ("\ufeff<p>", CSP_META + '<p data-webrev-a="0">'),
+            ("<p><!doctype html>", CSP_META + '<p data-webrev-a="0"><!doctype html>'),
+            ("intro\n<!doctype html>\n<p>", CSP_META + 'intro\n<!doctype html>\n<p data-webrev-a="0">'),
+            ('<base href="http://x/">\n<!doctype html>\n<p>', '\n<!doctype html>' + CSP_META + '\n<p data-webrev-a="0">'),
+            ("\ufeff \n<!-- a --><!-- b -->\n<!doctype html><p>",
+             " \n<!-- a --><!-- b -->\n<!doctype html>" + CSP_META + '<p data-webrev-a="0">'),
+            ("<!-- first -->intro<!-- second --><!doctype html><p>",
+             CSP_META + '<!-- first -->intro<!-- second --><!doctype html><p data-webrev-a="0">'),
+            ("<!-- a --!>x<!-- b --><!doctype html><p>", CSP_META + '<!-- a --!>x<!-- b --><!doctype html><p data-webrev-a="0">'),
+            ("<!--><!---><!-- c --!><!doctype html><p>", '<!--><!---><!-- c --!><!doctype html>' + CSP_META + '<p data-webrev-a="0">'),
+        ]
+        for src, want in cases:
+            self.assertEqual(HtmlAnchors(src, "N").stamp()[0], want, src)
+
+    def test_empties_frames_holding_a_document(self) -> None:
+        # regression: a preconnect hint escaped in srcdoc opened a connection from the preview
+        stamped = '<iframe data-webrev-a="0"'
+        cases = [
+            ('<iframe srcdoc="&lt;link rel=preconnect href=https://x/&gt;"></iframe>', f"{stamped}></iframe>"),
+            ("<IFRAME src=https://x/ SRCDOC='&lt;p&gt;a&lt;/p&gt;'></iframe>", f"{stamped}></iframe>"),
+            ("<iframe\n srcdoc='a\nb'\n>\n</iframe>", f"{stamped}\n\n\n>\n</iframe>"),
+            ('<iframe srcdoc="a"><b>fallback</b></iframe>', f"{stamped}><b>fallback</b></iframe>"),
+            ('<iframe src="https://x/"></iframe>', f'{stamped} src="https://x/"></iframe>'),
+        ]
+        for src, want in cases:
+            out, anchors = HtmlAnchors(src + "\n<p>x</p>", "N").stamp()
+            self.assertEqual(out, CSP_META + want + '<!--webrev-N-e0-->\n<p data-webrev-a="1">x</p><!--webrev-N-e1-->', src)
+            self.assertEqual(anchors[1].ls, src.count("\n") + 2, src)
+        out = HtmlAnchors("<ifr<base>ame srcdoc=https://x/></iframe>", "N").stamp()[0]
+        self.assertNotIn("https://x/", out)
+
+    def test_refuse_removal_that_drops_other_tags(self) -> None:
+        # regression: removing such a tag took the closer after it, and the rest of the page with that
+        cases = [
+            """<script>var h = '<iframe srcdoc="' + esc(d) + '"'; h += '></iframe>';</script>""",
+            """<script>var h = '<link rel="preload" href="' + u + '"'; h += '>';</script>""",
+            """<script>var h = '<model src="' + u + '"'; h += '></model>';</script>""",
+            "<script>if (a<model && b) f();</script>",
+            "<script>if (a<base && b) f();</script>",
+            "<script>const example = '<base href=x';</script>",
+            "<!-- <base -->",
+            "<!-- see <base href=x -->",
+            "<!-- <base --!><p>after</p>",
+            "<style>/* a <model b */ p { color: red }</style>",
+            """<textarea><base href="x</textarea><p title=">">after</p>""",
+            """<title><base href="x</title><p title=">">after</p>""",
+            "<svg><![CDATA[ <base ]]></svg><p>after</p>",
+            "<svg><script><![CDATA[ if (a<base && b) f(); ]]></script></svg>",
+            "<svg><style><![CDATA[ /* a <model b */ ]]></style></svg>",
+            """<script><!-- var s="<script>"; if (a<base && b) f(); --></script>""",
+            "<svg><style><!-- a <base --!></style></svg>",
+            "<script>const e = '</scr<base>ipt><p>example</p><xmp>'; if (a<base && b) f();</script><p>actual</p></xmp>",
+        ]
+        for src in cases:
+            with self.assertRaisesRegex(ValueError, "review it without --render", msg=src):
+                HtmlAnchors("<p>a</p>\n" + src + "\n<p>b</p>\n<p>c</p>", "N").stamp()
+
+        for src in ("<!doctype html><body>before<!-- <base -->after", "a<!-- <base -->b<!-- c -->d"):
+            with self.assertRaisesRegex(ValueError, "review it without --render", msg=src):
+                HtmlAnchors(src, "N").stamp()
+
+    def test_page_tags_comment_ends(self) -> None:
+        for src, want in (("<!-- a -->", {(7, "-->")}), ("<!-- a --", set()), ("<!-- a --!", set()), ("<!-- a", set()),
+                          ("<!-- a --><!-- b", {(7, "-->")}), ("<!doctype html>", set())):
+            self.assertEqual(webrev.PageTags(src).tags, want, src)
+
+    def test_removal_that_keeps_other_tags(self) -> None:
+        cases = [
+            """<script>var h = '<base href="' + u; h += '">';</script>""",
+            "<script>if (a<base && b) f(x => x);</script>",
+            "<script>if (a<base && c<d) [x].map(x => x);</script>",
+            """<script>var h = '<iframe srcdoc="x"></iframe>';</script>""",
+            '<link rel="preload" href="x" />',
+            '<iframe srcdoc="<p>a</p><script>b()</script>"></iframe>',
+            '<base href="x"><base href="y"><link rel="preload" href="z"><b>k</b>',
+            '<!-- <link rel="preload" href="x"> -->',
+            '<!-- a --><base href="x"><!-- b --><!-- <base href="y"> -->',
+            '<textarea><base href="x"></textarea>',
+        ]
+        for src in cases:
+            page = f"<p>a</p>\n{src}\n<p>b</p>\n<p>c</p>"
+            stamper = HtmlAnchors(page, "N")
+            self.assertNotEqual(stamper.source, page, src)
+            self.assertEqual([a.ls for a in stamper.stamp()[1][-2:]], [3, 4], src)
+
+
+class TestRender(unittest.TestCase):
+    def test_render_html_writes_stamped_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.HTML").write_text("<p>x</p>\n<p>y</p>\n", encoding="utf-8")
+            (Path(d) / "n.json").write_text(json.dumps([{"kind": "remark", "text": "hm", "lines": "2"}]), encoding="utf-8")
+            out = Path(d) / "page.html"
+            webrev.render_html(Path(d) / "a.HTML", out, "", Path(d) / "n.json")
+            page = out.read_text(encoding="utf-8")
+            data = doc_data(page)
+        self.assertIn("<title>a.HTML</title>", page)
+        self.assertNotIn("source", data)
+        self.assertTrue(data["stamped"].startswith(CSP_META + '<p data-webrev-a="0">x</p><!--webrev-' + data["nonce"] + "-e0-->"))
+        self.assertEqual(data["anchors"], [{"ls": 1, "te": 1, "ce": 1, "hi": 1}, {"ls": 2, "te": 2, "ce": 2, "hi": 2}])
+        self.assertEqual([(n["id"], n["lines"]) for n in data["agent_notes"]], [("A1", [2, 2])])
+
+    def test_render_html_refuses_other_files(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.md").write_text("x\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "an .html or .htm file, not a.md"):
+                webrev.render_html(Path(d) / "a.md", Path(d) / "out.html")
+            for argv in (["review", str(Path(d) / "a.md"), "--render"],
+                         ["render", str(Path(d) / "a.md"), str(Path(d) / "out.html"), "--render"]):
+                err = io.StringIO()
+                with mock.patch.object(sys, "argv", ["webrev.py", *argv]), mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
+                        mock.patch.object(webrev, "agtermctl") as m, mock.patch("sys.stderr", err):
+                    self.assertEqual(webrev.main(), 1, argv)
+                self.assertIn("an .html or .htm file", err.getvalue())
+                m.assert_not_called()
+            self.assertFalse((Path(d) / "out.html").exists())
+
+    def test_main_render_args(self) -> None:
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.html", "--render"]), \
+                mock.patch.object(webrev, "review", return_value=0) as m:
+            self.assertEqual(webrev.main(), 0)
+        self.assertEqual(m.call_args.args, (Path("a.html"), ReviewOptions(render=True)))
+        with mock.patch.object(sys, "argv", ["webrev.py", "render", "a.html", "out.html", "--render"]), \
+                mock.patch.object(webrev, "render_html") as m, mock.patch.object(webrev, "render") as legacy:
+            self.assertEqual(webrev.main(), 0)
+        self.assertEqual(m.call_args.args, (Path("a.html"), Path("out.html"), "", None))
+        legacy.assert_not_called()
+        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.html", "--render", "--fit"]), \
+                mock.patch("sys.stderr"), mock.patch.object(webrev, "review") as m:
+            self.assertEqual(webrev.main(), 1)
+        m.assert_not_called()
+
+    def test_review_renders_and_passes_json_result(self) -> None:
+        result = '{"path": "a.html", "notes": [], "replies": [{"id": "A1", "lines": "1", "picks": [], "text": "ok"}]}'
+        with tempfile.TemporaryDirectory() as d:
+            doc = Path(d) / "a.html"
+            doc.write_text("<p>x</p>\n", encoding="utf-8")
+            notes = Path(d) / "n.json"
+            notes.write_text(json.dumps([{"kind": "question", "text": "q", "lines": "1"}]), encoding="utf-8")
+            out, pages = io.StringIO(), []
+
+            def open_page(*args: str) -> subprocess.CompletedProcess[str]:
+                pages.append(Path(args[args.index("--html") + 1]).read_text(encoding="utf-8"))
+                return done(0, json.dumps({"result": {"pageID": "P"}}))
+
+            with mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S"}), \
+                    mock.patch.object(webrev, "agtermctl", side_effect=open_page), \
+                    mock.patch.object(webrev, "wait_outcome", return_value=("submitted", result)), \
+                    mock.patch("sys.stdout", out), mock.patch("sys.stderr"):
+                self.assertEqual(webrev.review(doc, ReviewOptions(title="T", notes=notes, render=True)), 0)
+        self.assertEqual(out.getvalue(), result)
+        self.assertEqual([(doc_data(page)["title"], [n["id"] for n in doc_data(page)["agent_notes"]]) for page in pages],
+                         [("T", ["A1"])])
+        self.assertEqual([sorted(set(doc_data(page)) & {"stamped", "source"}) for page in pages], [["stamped"]])
+
+    def test_render_html_inlines_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.html").write_text("<p>__WEBREV_TITLE__ /*__WEBREV_SHARED__*/</p>\n", encoding="utf-8")
+            webrev.render_html(Path(d) / "a.html", Path(d) / "out.html", "a <b>")
+            page = (Path(d) / "out.html").read_text(encoding="utf-8")
+        self.assertEqual(page.count(webrev.STYLESHEET.read_text(encoding="utf-8")), 1)
+        self.assertEqual(page.count(webrev.SHARED.read_text(encoding="utf-8")), 1)
+        self.assertIn("<title>a &lt;b&gt;</title>", page)
+        self.assertIn("__WEBREV_TITLE__ /*__WEBREV_SHARED__*/", doc_data(page)["stamped"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,67 @@
+import Foundation
+import Testing
+@testable import agtermCore
+
+@MainActor
+struct HeldQuestionsTests {
+    final class Clock {
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
+    }
+
+    let clock = Clock()
+    let session = UUID()
+    let pane = UUID()
+    let window: WindowInfo.ID = UUID()
+
+    private func book() -> HeldQuestions {
+        HeldQuestions { [clock] in clock.now }
+    }
+
+    private func question(_ id: String = UUID().uuidString, deadline: TimeInterval? = 3500) -> PendingAsk {
+        let form = AskChoiceForm(choices: [ControlAskChoice(id: "0", label: "Small"), ControlAskChoice(id: "1", label: "Large")],
+                                 other: "Other")
+        var ask = PendingAsk(id: id, title: "Pick a size", message: "Claude Code",
+                             buttons: [ControlAskButton(id: "decline", label: "In Claude"), ControlAskButton(id: "send", label: "Send")],
+                             defaultID: "send", form: .choices(form), cancelID: "decline")
+        ask.deadline = deadline.map { clock.now.addingTimeInterval($0) }
+        return ask
+    }
+
+    @Test func aPollKeepsTheHoldPendingAndAnAnswerResolvesIt() throws {
+        let held = book()
+        let ask = question("q1")
+        held.hold(ask, session: session, pane: pane, window: window)
+        #expect(held.result("q1")?.result.result == .pending)
+
+        #expect(held.answer("q1", button: "send", text: nil, selected: ["1"]) == .accepted)
+        let result = try #require(held.result("q1"))
+        #expect(result.result.result == .answered)
+        #expect(result.result.selected == ["1"])
+        #expect(result.window == window)
+        #expect(held.question("q1") == nil)
+        #expect(held.answer("q1", button: "send", text: nil, selected: ["0"]) == .ended)
+    }
+
+    @Test func openingThePaneHandsItsHoldBack() {
+        let held = book()
+        held.hold(question("q1"), session: session, pane: pane, window: window)
+        held.hold(question("q2"), session: session, pane: UUID(), window: window)
+        held.open(viewer: "v1", pane: pane)
+        #expect(held.result("q1")?.result.result == .cancelled)
+        #expect(held.question("q2") != nil)
+    }
+
+    @Test func sweepEndsAHoldWhoseHookStoppedPolling() {
+        let held = book()
+        held.hold(question("q1"), session: session, pane: pane, window: window)
+        clock.advance(HeldQuestions.pollGrace - 1)
+        _ = held.result("q1")
+        clock.advance(HeldQuestions.pollGrace - 1)
+        held.sweep()
+        #expect(held.question("q1") != nil)
+        clock.advance(2)
+        held.sweep()
+        #expect(held.result("q1")?.result.result == .cancelled)
+    }
+}

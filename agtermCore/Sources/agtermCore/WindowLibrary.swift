@@ -396,7 +396,9 @@ public final class WindowLibrary {
         store.ensureRoot()
         let atRoot = source.map { !$0.isRemoteWindow && $0.selectedSessionID.flatMap($0.workspace(forSession:))?.isRoot == true } ?? false
         let destination = (atRoot ? store.rootWorkspace : nil) ?? store.addWorkspace(name: "workspace 1")
+        #if !os(iOS)
         store.addSession(toWorkspace: destination.id, cwd: defaultSessionCwd)
+        #endif
         windows.append(info)
         stores[info.id] = store
         openSetVersion += 1
@@ -468,8 +470,7 @@ public final class WindowLibrary {
         var stripped = snapshot
         for workspaceIndex in stripped.workspaces.indices {
             for sessionIndex in stripped.workspaces[workspaceIndex].sessions.indices {
-                stripped.workspaces[workspaceIndex].sessions[sessionIndex].foregroundCommand = nil
-                stripped.workspaces[workspaceIndex].sessions[sessionIndex].splitForegroundCommand = nil
+                stripped.workspaces[workspaceIndex].sessions[sessionIndex].dropCapturedCommands()
             }
         }
         do {

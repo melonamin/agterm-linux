@@ -40,8 +40,8 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 |---|---|---|---|
 | [agent-reset](agent-reset/) | one chord clears the pane's Claude Code or codex run, and nothing when neither is running | 0.26.0, python3, Claude Code or Codex | [@umputun](https://github.com/umputun) |
 | [annotate-claude-replies](annotate-claude-replies/) | mark up Claude's answers in revdiff and send the notes back | 0.13.0, revdiff, python3, Claude Code | [@p4elkin](https://github.com/p4elkin) |
-| [annotate-document](annotate-document/) | review a plan, a document or a draft as a rendered page, and hand the notes back to Claude Code | 0.38.1, python3, Claude Code | [@umputun](https://github.com/umputun) |
-| [annotate-in-plannotator-tui](annotate-in-plannotator-tui/) | mark up what a pane printed, or Claude's newest reply, in plannotator-tui and send the notes back | 0.26.2, plannotator-tui, python3, Claude Code for replies | [@pySilver](https://github.com/pySilver) |
+| [annotate-document](annotate-document/) | review a plan, a document, an HTML page or a draft as a rendered page, answer Claude Code's questions on it, and hand the notes back | 0.38.1, python3, Claude Code | [@umputun](https://github.com/umputun) |
+| [annotate-in-plannotator-tui](annotate-in-plannotator-tui/) | mark up what a pane printed, or the newest reply from Claude Code or Codex, and send the notes back | 0.26.2 (0.45.0 for Codex replies), plannotator-tui, python3, Claude Code or Codex for replies | [@pySilver](https://github.com/pySilver) |
 | [annotate-pane-output](annotate-pane-output/) | mark up what the pane just printed in revdiff and send the notes back to whatever is running there | 0.45.0, revdiff, python3 | [@umputun](https://github.com/umputun) |
 | [antigravity-agent-status](antigravity-agent-status/) | Antigravity CLI sessions report active, blocked, and completed onto their sidebar row | 0.7.1, Antigravity CLI | [@stn1slv](https://github.com/stn1slv) |
 | [backlog-picker](backlog-picker/) | pick one of the repo's written-down deferred items and hand it to the agent in the pane | 0.20.2, python3, Claude Code | [@umputun](https://github.com/umputun) |
@@ -65,9 +65,10 @@ its *needs* column, so searching this page for `claude` or `kiro` finds those di
 | [session-context-nudge](session-context-nudge/) | Claude Code keeps the title bar saying what the session is working on | 0.26.0, jq, Claude Code | [@umputun](https://github.com/umputun) |
 | [status-announcer](status-announcer/) | demo: speak agent status changes from a dedicated session | 0.16.0, jq | [@umputun](https://github.com/umputun) |
 | [subagent-status](subagent-status/) | the row counts a Claude Code session's subagents, stays active until the last one finishes, and a chord pages one's transcript | 0.40.0, Claude Code | [@bubakanov](https://github.com/bubakanov) |
+| [teleport-session](teleport-session/) | move a running Claude Code session, with its worktree and conversation, to another Mac or an agterm-server host, or from one to this Mac | 0.47.0, python3, git, ssh, Claude Code | [@umputun](https://github.com/umputun) |
 | [truthful-agent-lights](truthful-agent-lights/) | the row reports what is still running after the turn ends, and stops claiming work that is gone | 0.17.0, jq, Claude Code | [@x9x9x9x9x9x91](https://github.com/x9x9x9x9x9x91) |
 | [two-agent-chat](two-agent-chat/) | let Claude Code and Codex talk to each other in one split by typing into each other's composer | 0.24.0, python3, Claude Code, Codex | [@umputun](https://github.com/umputun) |
-| [two-agent-mailbox-chat](two-agent-mailbox-chat/) | let two agents in one split talk through pane mailboxes and agent hooks, never typing into a composer; replaces two-agent-chat | 0.40.0, python3, Claude Code and/or Codex | [@umputun](https://github.com/umputun) |
+| [two-agent-mailbox-chat](two-agent-mailbox-chat/) | let two agents in one split talk through pane mailboxes and agent hooks, never typing into a composer; replaces two-agent-chat | 0.40.0, python3, any two of Claude Code, Codex and agy, optional Copilot CLI | [@umputun](https://github.com/umputun) |
 
 ### Panes, pickers and input
 

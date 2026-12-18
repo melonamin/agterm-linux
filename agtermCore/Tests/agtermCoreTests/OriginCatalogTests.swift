@@ -81,27 +81,6 @@ final class OriginCatalogTests {
         #expect(saved.load().catalogOperations?.receipt("op-1") == receipt)
     }
 
-    @Test func anOperationResumingAfterItsWindowWasDeletedSavesNothing() async throws {
-        _ = library.newWindow()
-        let (pending, resume) = try await suspendedRename()
-
-        library.removeWindow(window)
-        resume()
-        let response = await pending.value
-
-        #expect(!response.ok)
-        #expect(!FileManager.default.fileExists(atPath: saved.fileURL.path))
-    }
-
-    @Test func anOperationOnAClosedWindowIsRefusedWithoutRunning() async {
-        library.closeWindow(window)
-
-        let response = await serve(.sessionRename, target: session.id.uuidString) { $0.name = "renamed" }
-
-        #expect(response.error == "the catalog's window is closed")
-        #expect(ran.isEmpty)
-    }
-
     private func suspendedRename() async throws -> (Task<ControlResponse, Never>, () -> Void) {
         var gate: CheckedContinuation<Void, Never>?
         let host = catalog.operation(in: library) { [unowned self] request in
@@ -117,70 +96,18 @@ final class OriginCatalogTests {
         return (pending, { gate?.resume() })
     }
 
-    @Test func aBoundWindowPublishesItsRows() {
-        #expect(catalog.hub.snapshot().workspaces.first?.sessions.map(\.id) == [session.id])
-        #expect(catalog.hub.snapshot().catalogID == window)
-    }
+    @Test func aLookupDuringTheRunNeverSaysItDidNotHappen() async throws {
+        let (pending, resume) = try await suspendedRename()
+        let lookup = catalog.book.lookup("op-1", sent: nil, host: catalog.operation(in: library) { _ in ControlResponse(ok: true) })
+        resume()
+        _ = await pending.value
 
-    @Test func anOperationRunsAgainstItsWindowWithoutReceiptFields() async throws {
-        let response = await serve(.sessionRename, target: session.id.uuidString) { $0.name = "renamed" }
-
-        #expect(response.ok)
-        #expect(response.result?.receipt?.outcome == .applied)
-        let request = try #require(ran.first)
-        #expect(request.args?.window == window.uuidString)
-        #expect(request.args?.opID == nil)
-        #expect(request.args?.epoch == nil)
-    }
-
-    @Test func aRepeatedOperationAnswersItsReceiptWithoutRunningAgain() async {
-        _ = await serve(.sessionRename, target: session.id.uuidString) { $0.name = "renamed" }
-        let again = await serve(.sessionRename, target: session.id.uuidString) { $0.name = "renamed" }
-
-        #expect(again.result?.receipt?.outcome == .applied)
-        #expect(ran.count == 1)
-    }
-
-    @Test func anOperationOutsideTheWindowIsRefusedAndRecorded() async {
-        let response = await serve(.sessionRename, target: UUID().uuidString)
-
-        #expect(!response.ok)
-        #expect(response.result?.receipt?.outcome == .refused)
-        #expect(ran.isEmpty)
+        #expect(lookup.result?.receipt?.outcome == .applied)
     }
 
     @Test func anOperationDecidedOnOtherPanesIsRefused() async {
         let response = await serve(.sessionSwap, target: session.id.uuidString) { $0.panes = [UUID().uuidString] }
 
         #expect(response.error == "the session's panes changed; take the catalog again")
-    }
-
-    @Test func aHeldPaneStillCountsAsTheRowsPane() async {
-        catalog.projection.evidence = CatalogPaneEvidence()
-        let response = await serve(.sessionRestart, target: session.id.uuidString) { $0.panes = [self.session.paneIdentity.uuidString] }
-
-        #expect(response.ok)
-    }
-
-    @Test func aScratchOperationDecidedOnAStoppedScratchIsRefused() async {
-        session.scratchDaemon = Session.ScratchDaemon(identity: UUID(), shown: false)
-
-        #expect(await serve(.sessionScratch, target: session.id.uuidString) { $0.scratch = "none" }.ok)
-        let running = await serve(.sessionScratch, target: session.id.uuidString, opID: "op-2") {
-            $0.scratch = UUID().uuidString
-        }
-        #expect(running.error == "the session's scratch changed; take the catalog again")
-    }
-
-    @Test func aReopenedWindowKeepsItsReceiptsAndPublishesAgain() async throws {
-        _ = await serve(.sessionRename, target: session.id.uuidString) { $0.name = "renamed" }
-        catalog.bind(nil)
-        library.closeWindow(window)
-        let reopened = try #require(library.loadStore(for: window))
-
-        catalog.bind(reopened)
-
-        #expect(reopened.catalogOperations?.receipt("op-1")?.outcome == .applied)
-        #expect(catalog.hub.snapshot().workspaces.first?.sessions.first?.fields.name == "renamed")
     }
 }

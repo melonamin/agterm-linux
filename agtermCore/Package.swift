@@ -5,7 +5,7 @@ let coreTarget = Target.target(name: "agtermCore", dependencies: [.product(name:
 
 let package = Package(
     name: "agtermCore",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "agtermCore", targets: ["agtermCore"]),
         .library(name: "agtermctlKit", targets: ["agtermctlKit"]),
@@ -16,6 +16,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.3.0"),
         .package(url: "https://github.com/dduan/TOMLDecoder", from: "0.4.5"),
+        .package(url: "https://github.com/fwcd/swift-qrcode-generator", from: "2.0.2"),
     ],
     targets: [
         coreTarget,
@@ -26,6 +27,7 @@ let package = Package(
             dependencies: [
                 "agtermCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "QRCodeGenerator", package: "swift-qrcode-generator"),
             ]
         ),
         .executableTarget(name: "agtermctl", dependencies: ["agtermctlKit"]),
@@ -37,7 +39,10 @@ let package = Package(
             name: "agterm-server",
             dependencies: ["AgtermServerKit", "agtermCore", .product(name: "ArgumentParser", package: "swift-argument-parser")]
         ),
-        .testTarget(name: "AgtermServerTests", dependencies: ["AgtermServerKit", "agterm-server"]),
+        .testTarget(
+            name: "AgtermServerTests",
+            dependencies: ["AgtermServerKit", "agterm-server", "agtermctlKit", .product(name: "ArgumentParser", package: "swift-argument-parser")]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

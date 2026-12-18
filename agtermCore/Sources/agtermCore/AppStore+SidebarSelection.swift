@@ -34,7 +34,7 @@ extension AppStore {
     }
 
     /// preservingSelection runs `body`, a change made from another Mac, without moving what the person at this window
-    /// is looking at: selected row, sidebar selection, filter, fresh workspace and recency come back, and nothing in
+    /// is looking at: selected row, sidebar selection, filter, fresh workspace, recency and history come back, and nothing in
     /// between is reported as a selection. A workspace undo or Recent Closed brought back keeps its focus mark, a new
     /// workspace's reveal is dropped, and when `body` removed the selected row its reselection stands and is reported.
     public func preservingSelection<T>(_ body: () async -> T) async -> T {
@@ -51,9 +51,11 @@ extension AppStore {
 
     private func selectionRestorer() -> () -> Void {
         let selected = selectedSessionID, sidebar = sidebarSelectionRaw, enabled = focusEnabled
-        let focused = focusedWorkspaceIDs, fresh = freshWorkspaceID, recency = sessionRecency
+        let focused = focusedWorkspaceIDs, fresh = freshWorkspaceID, recency = sessionRecency, history = navigationHistory
         restoringSelection = true
         return { [self] in
+            navigationHistory = history
+            pruneHistory(history.entries.filter { session(withID: $0) == nil })
             guard selected.map({ session(withID: $0) != nil }) ?? true else {
                 restoringSelection = false
                 if selectedSessionID != selected {

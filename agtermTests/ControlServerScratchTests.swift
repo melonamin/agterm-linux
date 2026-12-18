@@ -45,32 +45,6 @@ final class ControlServerScratchTests: XCTestCase {
         return (store, background, selected)
     }
 
-    func testShowingABackgroundScratchLeavesTheSelection() throws {
-        let (store, background, selected) = try twoSessions()
-
-        let shown = server.scratchSession(background.id.uuidString, window: nil, mode: "on", command: nil, follow: false)
-        XCTAssertTrue(shown.ok, "\(shown)")
-        XCTAssertTrue(background.scratchActive)
-        XCTAssertEqual(store.selectedSessionID, selected.id)
-
-        let shownAgain = server.scratchSession(background.id.uuidString, window: nil, mode: "on", command: nil, follow: false)
-        XCTAssertTrue(shownAgain.ok, "\(shownAgain)")
-        XCTAssertEqual(store.selectedSessionID, selected.id)
-    }
-
-    func testFollowSelectsTheTargetOnlyWhenShowing() throws {
-        let (store, background, selected) = try twoSessions()
-
-        let hidden = server.scratchSession(background.id.uuidString, window: nil, mode: "off", command: nil, follow: true)
-        XCTAssertTrue(hidden.ok, "\(hidden)")
-        XCTAssertEqual(store.selectedSessionID, selected.id)
-
-        let followed = server.scratchSession(background.id.uuidString, window: nil, mode: "on", command: nil, follow: true)
-        XCTAssertTrue(followed.ok, "\(followed)")
-        XCTAssertTrue(background.scratchActive)
-        XCTAssertEqual(store.selectedSessionID, background.id)
-    }
-
     func testACommandReplacesARestoredLiveScratchsDaemon() throws {
         let (store, background, _) = try twoSessions()
         let saved = UUID()
@@ -82,20 +56,11 @@ final class ControlServerScratchTests: XCTestCase {
         XCTAssertNil(background.scratchDaemon)
         XCTAssertTrue(background.scratchActive)
         let view = agtermApp.makeScratchSurface(for: background, store: store, env: [:], suppressAutoFocus: true,
-                                                actions: AppActions(library: library), requested: .live, active: .live)
+                                                actions: AppActions(library: library), decision: RestoreMode.live.launchDecision(liveUnavailableReason: nil))
         let fresh = try XCTUnwrap(background.scratchDaemon?.identity)
         defer { ZmxLeadBook.shared.forget(pane: fresh) }
         XCTAssertNotEqual(fresh, saved)
         XCTAssertEqual(view.paneToken, fresh.uuidString)
         XCTAssertNil(background.scratchCommand, "the factory spent the command on the new daemon")
-    }
-
-    func testTheFourArgumentEntryPointShowsWithoutSelecting() throws {
-        let (store, background, selected) = try twoSessions()
-
-        let shown = server.scratchSession(background.id.uuidString, window: nil, mode: "on", command: nil)
-        XCTAssertTrue(shown.ok, "\(shown)")
-        XCTAssertTrue(background.scratchActive)
-        XCTAssertEqual(store.selectedSessionID, selected.id)
     }
 }

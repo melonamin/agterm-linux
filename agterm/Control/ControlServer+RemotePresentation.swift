@@ -29,7 +29,7 @@ extension ControlServer {
         let client = RemotePresentationClient(argv: argv, presentationVersion: observer ? PresentationCodec.version : binding.presentationVersion,
                                               transport: transport ?? remoteTransport,
                                               effects: observer ? observerEffects(for: id) : remoteEffects(for: id),
-                                              now: hudClock, observer: observer)
+                                              now: hudClock, observer: observer, acceptsFiles: true)
         remoteClients[id] = client
         renewOpenerConnection(id)
         // a row back from Undo keeps the flag its old stream set; a new stream follows nothing before its snapshot
@@ -37,10 +37,7 @@ extension ControlServer {
         library.store(forSession: id)?.onOriginFrame = { [weak self] session, body in
             MainActor.assumeIsolated { self?.sendToOrigin(body, forSession: session) ?? false }
         }
-        ZmxLeadBook.shared.onChange = { [weak self] in
-            guard let self else { return }
-            for client in remoteClients.values { client.refreshLeads() }
-        }
+        ZmxLeadBook.shared.onChange = { [weak self] in self?.paneLeadsChanged() }
         client.start()
         startRemoteTick()
     }
@@ -123,6 +120,7 @@ extension ControlServer {
             status: { _ in }, snapshotStatus: { _ in }, hud: { _ in }, notify: { _ in },
             connection: { [weak self] connection in self?.companionStreamChanged(connection, forSession: id) },
             companions: { [weak self] companions in self?.applyOriginCompanions(companions, forSession: id) },
+            inUse: { [weak self] in self?.macInUse() },
             ended: { [weak self] in self?.forgetCompanionFollow(id) },
             warn: { reason in remoteLogger.info("membership stream for \(id, privacy: .public): \(reason, privacy: .public)") })
     }
@@ -154,6 +152,7 @@ extension ControlServer {
             context: { [weak self] context in
                 self?.library.store(forSession: id)?.applyRemoteContext(context, forSession: id)
             },
+            name: { [weak self] name in self?.library.store(forSession: id)?.applyRemoteName(name, forSession: id) },
             info: { [weak self] info in self?.library.store(forSession: id)?.applyRemoteInfo(info, forSession: id) },
             mode: { [weak self] mode in self?.library.store(forSession: id)?.setRemoteMode(mode, forSession: id) },
             askRequest: { [weak self] ask in self?.showReplicaAsk(ask, forSession: id) ?? false },
@@ -185,10 +184,21 @@ extension ControlServer {
             message: { [weak self] message in self?.library.store(forSession: id)?.emitRemoteMessage(message, forSession: id) },
             mail: { [weak self] mail in self?.library.store(forSession: id)?.applyRemoteMail(mail, forSession: id) },
             companions: { [weak self] companions in self?.applyOriginCompanions(companions, forSession: id) },
+            progress: { [weak self] progress in self?.applyRemoteProgress(progress, forSession: id) },
+            jobProgress: { [weak self] progress in self?.applyRemoteJobProgress(progress, forSession: id) },
+            leadDevices: { [weak self] devices in
+                self?.library.store(forSession: id)?.applyRemoteLeadDevices(devices, forSession: id)
+            },
             leads: { [weak self] in
                 guard let store = self?.library.store(forSession: id), let session = store.session(withID: id) else { return [] }
                 return store.originLeads(of: session)
             },
+            viewed: { [weak self] in
+                guard let self, let store = library.store(forSession: id), let session = store.session(withID: id) else { return [] }
+                let panes = [session.paneIdentity] + [session.splitPaneIdentity].compactMap { $0 }
+                return store.originPanes(panes.filter { paneViewed(session, pane: $0) }, of: session)
+            },
+            inUse: { [weak self] in self?.macInUse() },
             ended: { [weak self] in
                 guard let self else { return }
                 stopRemotePresentation(id)
@@ -197,6 +207,7 @@ extension ControlServer {
                 agtermApp.closeEndedRemoteRow(store: store, sessionID: id, library: library)
             },
             acked: { [weak self] in self?.resolveRemoteEnd(id) },
+            renamed: { [weak self] name in self?.library.store(forSession: id)?.applyAcceptedRename(name, forSession: id) },
             warn: { reason in
                 remoteLogger.warning("presentation stream for \(id, privacy: .public): \(reason, privacy: .public)")
             })

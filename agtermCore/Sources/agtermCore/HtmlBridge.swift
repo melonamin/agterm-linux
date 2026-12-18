@@ -40,14 +40,14 @@ public struct HtmlBridgeError: Error, Equatable, Sendable {
 }
 
 /// HtmlBridge turns a page's message into the socket's request, so a page speaks the wire protocol and nothing
-/// else. What the page left out is filled from where it sits, and only there: an explicit target, `active`,
-/// window or batch resolves exactly as it would over the socket.
+/// else. Missing targets and windows use the page's context where the command permits defaults.
+/// Explicit addresses resolve as they would over the socket.
 public enum HtmlBridge {
     // each needs more than one request and reply: a stream handed over, or work done after the reply
     private static let refused: Set<Command> = [.zmxPresent, .catalogSubscribe, .sessionOverlayJobRun, .sessionOverlayPageServe, .zmxReset,
                                                 .sessionCompanionPageAttach]
-    // commands that address no session, or address it some other way than by `target`
-    private static let notSessionTargeted: Set<Command> = [.sessionNew, .sessionRemoteNew, .sessionGo, .sessionUndo, .sessionOverlayJobRun,
+    // commands that cannot default to the page's session
+    private static let notSessionTargeted: Set<Command> = [.sessionNew, .sessionRemoteNew, .sessionGo, .sessionUndo, .sessionCloseChecked, .sessionOverlayJobRun,
                                                                   .sessionOverlayPageServe]
     // session commands outside the `session.` names; `ask.open` joins them unless it asks in the window's GUI
     private static let sessionTargeted: Set<Command> = [.notify, .fontInc, .fontDec, .fontReset, .keymapRun]
@@ -62,7 +62,7 @@ public enum HtmlBridge {
                                                        .windowResize, .windowMove, .windowZoom, .windowFullscreen,
                                                        .windowMinimize]
     // app-global commands that refuse any window
-    private static let windowless: Set<Command> = [.hooksReload, .hooksList, .browserClear, .browserLinks,
+    private static let windowless: Set<Command> = [.hooksReload, .hooksList, .remoteList, .browserClear, .browserLinks,
                                                    .recentList, .recentClear, .updateCheck]
     // their ids name something else (a remote session, dashboard cells), and they still land in a local window
     private static let placedLocally: Set<Command> = [.zmxAttach, .zmxAttachGroup, .dashboard, .recentOpen]
@@ -100,7 +100,7 @@ public enum HtmlBridge {
     }
 
     private static func isSessionTargeted(_ cmd: Command, args: ControlArgs) -> Bool {
-        if cmd == .askOpen { return args.style != "gui" }
+        if cmd == .askOpen || cmd == .askAgent { return args.style != "gui" }
         return (cmd.rawValue.hasPrefix("session.") && !notSessionTargeted.contains(cmd)) || sessionTargeted.contains(cmd)
     }
 }

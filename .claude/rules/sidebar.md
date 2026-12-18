@@ -7,10 +7,7 @@ paths:
   - "agtermCore/Sources/agtermCore/SidebarDrop.swift"
   - "agtermCore/Sources/agtermCore/SidebarMode.swift"
   - "agtermCore/Sources/agtermCore/Reorder.swift"
-  - "agtermUITests/SidebarUITests.swift"
   - "agtermUITests/ReorderUITests.swift"
-  - "agtermUITests/FlaggedViewUITests.swift"
-  - "agtermUITests/FocusWorkspaceUITests.swift"
 ---
 
 ## Sidebar
@@ -24,20 +21,19 @@ paths:
   inset. Rows sit edge to edge, so the padding is the only gap between items and the selection pill shrinks with
   the row. A density change re-applies `rowHeight` and `indentationPerLevel` and rebuilds; cells are reused, so
   `viewFor` resets `titleCenter` and `SidebarInfoCellView.apply` resets `infoTop` on every configure.
-  `SidebarDensityTests` switches a mounted outline both ways.
 - macOS 27 reserves a wider leading strip than the disclosure triangle occupies, stranding the row icon
   mid-gap. `SidebarOutlineView.frameOfCell` trims the surplus, gated on that version; its doc comment owns
   the reasoning. While the strip is reserved, `frameOfOutlineCell` is native: the triangle keeps its place and
-  `handleSingleClick` reads that frame. `SidebarRowIndentTests` splits by version: the tight-gap cases run on 27
-  and up, the indent and trailing-edge cases everywhere, and `testBelowTheGateFramesMatchAPlainOutline` only
-  below the gate, where it is the only thing pinning earlier layouts as untouched. Do not re-gate or drop it.
+  `handleSingleClick` reads that frame. Earlier layouts must stay untouched: do not re-gate.
+  An aligned top-level leaf (Top-level sessions) is the one row placed on every version while the strip is reserved.
 - `reservesDisclosureColumn` drops that strip on every version while `InterfaceElement.workspaceChevrons` is
   hidden and in the flat and plain flagged lists, which never draw a level-0 triangle. Level-0 triangles then get
   an empty frame and a companion parent's ends at its content; never hide one through
   `shouldShowOutlineCellForItem`, which makes AppKit refuse to collapse that item. A dropped strip also narrows
   the scroll view's left inset from 8 to 6, keyed on the flag, never the setting.
   The flat and plain lists (`listsSessionsFlat`) also start the selection pill at the row edge and their cells at 6,
-  so the icon keeps the tree's 8pt padding inside it; a hidden-chevron tree keeps the 8pt pill.
+  so the icon keeps the tree's 8pt padding inside it; a hidden-chevron tree keeps the 8pt pill except on rows whose
+  first glyph sits at the outline's edge (Top-level sessions).
   Every workspace row menu offers Collapse/Expand Workspace through the row click's
   `toggleExpansion`, so a hidden chevron with row click off still leaves a mouse fold.
 - macOS 27 hides `NSMenuItem` images under the default `preferredImageVisibility` (`.automatic`), which is
@@ -59,8 +55,7 @@ paths:
   otherwise insert after the last visible row above the cursor. Give the visible slot to
   `setDropItem` for highlighting and the full-array index to `resolveWorkspace`.
 - Keep all remove/insert, drop-on-row, no-op, and index-space arithmetic host-free in `SidebarDrop`;
-  the Coordinator only maps pasteboard IDs and store locations. `SidebarDropTests` table-test it, and
-  `testReorderWorkspaceOntoSessionRow` covers the expanded-workspace failure.
+  the Coordinator only maps pasteboard IDs and store locations.
 - The footer provides workspace creation and New Session/Open Directory. Workspace row menus repeat the
   session actions. Hover shows `workspace-add-session` only when `InterfaceElement.workspaceAddSession`
   is enabled.
@@ -79,8 +74,7 @@ paths:
   `AppActions.setWorkspaceExpanded`, then posts `.agtermSetWorkspaceExpanded` to synchronize a live outline.
 - A session-row click selects, then asynchronously calls `revealActiveBlockedPane` with the captured
   pre-reset indicator. Blocked/completed pane tags reveal split, scratch, or primary; idle and active use
-  ordinary focus and never dismiss a merely shown scratch. `testSidebarClickRevealsBlockedSplitPane`
-  covers the split case.
+  ordinary focus and never dismiss a merely shown scratch.
 - Accessibility IDs are `session-row`, `workspace-row`, `edit-field`, and `add-session`. Rename appears
   as `TextField` for sessions but `StaticText` for workspaces, so tests match the identifier across types.
 
@@ -91,7 +85,7 @@ paths:
   because filtered views can contain no sessions.
 - Right-click inside a selection preserves it; outside narrows to the clicked row.
   Control-click takes the same `menu(for:)` path from `SidebarOutlineView.mouseDown` (issue #668), never
-  `rightMouseDown`, which ignores a left-button event; `SidebarControlClickTests` pins it on CI.
+  `rightMouseDown`, which ignores a left-button event.
   The workspace row's `AddSessionButton` passes a Control-click up the responder chain to it, since NSButton
   would otherwise fire the "+" action.
   `sidebarSelectionTargets` filters through the visible projection. Batch move, soft close, flag,
@@ -169,6 +163,9 @@ paths:
   checks an entry only when every target shares it and disables Show On unless every target is tinted.
   An untinted row counts as the last Show On pick (`Coordinator.tintPlacement`, app-wide, never persisted), which a
   menu color pick starts it on; the palette and `session.tint` keep starting on the icon.
+- A session row's `SidebarProgressBar` (2 pt, under the name) is redrawn in place by `applyRowProgress`, which
+  `reconcile` runs on every path, a rename in flight included: it touches no row, so it cannot detach the editor.
+  It never joins `RowContent`, so a report never reloads a row. [[control-api]] Progress owns what it shows.
 - A session with an info line (`session.info`, [[control-api]]) uses the `session-info-cell` identifier and a
   taller row from `SidebarInfoMetrics`: the plain row, plus one line set 1.5 points smaller with a 9-point
   minimum, lifted 6 points into the plain row's bottom padding. The title row centers in a band of plain
@@ -224,8 +221,6 @@ paths:
 - `foldingPendingCloses` ORs absorbed `focusMember` values into a replacement close. The live set has
   already lost the first membership, and recent-close deduplication overwrites by workspace ID.
   `rebuiltWorkspaceShell` lacks membership input and also serves session reopen, so it must not restore it.
-  `reClosingAWorkspaceRebuiltByASessionUndoKeepsItsMembership`, focus undo/reopen tests, and legacy recent
-  decode tests pin this contract.
 - Marked workspace rows use the same `square.grid.2x2` at `.black` weight, not a fill: fill identifies a
   flagged session, weight identifies focus membership. The 16x15 black image and 15x14 regular image sit
   in a fixed 16x16 `NSImageView`, so the 1pt size difference does not move layout. Render membership even while filtering
@@ -264,6 +259,9 @@ paths:
 - `rebuildAndReload` records what it rendered (`lastMode`, `lastFlaggedLayout`, `lastShape`, the row-content
   snapshot) itself, not `reconcile`: the mount builds directly, and an unrecorded first build makes the next
   reconcile rebuild for a change that never happened.
+- A rebuild that only adds or removes session rows under unchanged containers, each visible and expanded or the outline
+  root, edits them in place in every layout instead of `reloadData` (`WorkspaceSidebar+RowInsertion.swift` owns why);
+  the mount, a metrics change and anything else reload fully.
 - A mode or layout switch moves the selected row, possibly under a collapsed workspace, while the selected id
   stays the same. `rebuildAndReload` compares against the previously rendered mode and layout before
   overwriting them and clears `lastRevealedSelection` only for that switch, so the next `syncSelection`
@@ -296,9 +294,25 @@ paths:
 ## Top-level sessions
 
 - The root container has no row: `workspaceProjection` yields it first and the Coordinator lists its session nodes as
-  level-0 rows ahead of the workspace rows. Without the disclosure strip a root parent's triangle has no room, so
-  `SidebarOutlineView.rootBlockShift` indents the root block one step instead of reserving the strip. With the strip
-  the root rows stay level with the workspace rows and `selectionMinX(atRow:)` starts their pill at 0, over the triangle.
+  level-0 rows ahead of the workspace rows.
+- A root parent and its companions: without the disclosure strip the parent's triangle has no room, so
+  `SidebarOutlineView.rootBlockShift` indents them one step instead of reserving the strip. With the strip the parent
+  stays level with the workspace rows and, while both workspace glyphs show, `selectionMinX(atRow:)` starts its pill
+  at 0, over the triangle.
+- A root leaf (an outline row with no children) follows the same layout while both workspace glyphs show. Once either
+  is hidden (`alignsTopLevelLeaves`), the leaf's icon lines up with the workspace row's first visible glyph, the
+  chevron, the workspace icon or the name, on every version: under the chevron its x comes from AppKit's native
+  level-0 triangle frame, never a constant.
+  While a top-level session draws a disclosure triangle in the current tree, the leaf keeps the sibling icon column
+  instead, since a leaf under that chevron reads as its parent; `triangleAnchor`, refreshed by every full reload,
+  answers it, and a first or last companion always reloads fully (`rowLayout`).
+  Hiding either glyph re-tiles through `applySidebarMetricsIfChanged`, not only the cells.
+- A row whose first glyph sits at the outline's edge (`overhangsLeadingEdge`: a top-level session while either glyph
+  is hidden, and a companion parent at any level while chevrons are hidden) starts its pill 4pt into the scroll view's
+  left inset. `SidebarRowView` draws that pill in an unclipped `CAShapeLayer`, since its own drawing stops at its
+  bounds; widening the row through `rect(ofRow:)` instead misplaces its disclosure button, which AppKit positions
+  against its internal row origin. A drop target draws its pill in the row, trimmed at the edge, under AppKit's drop
+  feedback.
 - A gap among the level-0 session rows, the one above the first workspace row included, drops into the root
   (`SidebarDrop.isRootGap`); workspace drags count only named workspace rows (`namedWorkspaces`), offset by the
   root block's row count for the highlight.
@@ -320,15 +334,22 @@ paths:
 - In the ordinary tree one dragged companion moves under another top-level session (`SidebarDrop.companionReparent`):
   a drop on that row puts it first in the group, a gap in another group at that gap, a drop on another group's
   companion right after it, and each asks `canMoveCompanion`. Within its own group it reorders among its siblings. Dropped on a workspace row or
-  in a gap among top-level rows, the root's included, it becomes top-level there (`resolveCompanionPromotion`, asking `canPromoteCompanion`).
-  Several rows keep the sibling-only rule and ask `canMoveSessions`. One dragged top-level session nests only on the center of
-  another top-level row, first in its group with its own companions; a refused nest refuses the drop rather than reordering. No flagged drag changes a parent: the flagged tree keeps
+  in a gap among top-level rows, the root's included, it becomes top-level there (`resolveCompanionPromotion`, asking `canPromoteCompanion`),
+  and so do several companions, in sidebar order: each lands before the top-level row at that slot (`promotionAnchor`), while a
+  server window sends the original slot's placement, in reverse when it is an after-anchor.
+  Several companions dropped in a gap within a group or on a companion keep the sibling-only rule and ask `canMoveSessions`;
+  on the center of a top-level row they nest.
+  A drag holding a top-level session nests only on such a center. Either way every dragged row is top-level or every one a companion,
+  and they land first in its group in sidebar order, a top-level one with its own companions
+  (`AppActions.moveCompanions`: slots from `nestSlots` locally and on attached rows, while a server window sends the
+  rows in reverse at one mapped index); a refused nest refuses the drop rather than reordering. No flagged drag changes a parent: the flagged tree keeps
   siblings, and the flat and plain lists reorder `flaggedOrder` (`moveFlagged`). Move Under is the reparenting path there.
 - `syncSelection` reveals on a change of the selected row's parent as well as of the selection
   (`lastRevealedParent`), so a companion moved under a folded parent or into another workspace stays in view.
 - Companion rows keep the `session-row` identifier with accessibility label `companion`; the value stays the name.
 - Convert to Companion, a companion move, a promotion and a parent's close can change a `parentID` after creation. A recorded parent can therefore be
-  a companion by the time its child reopens: both restore paths resolve it through `groupRoot(of:)`, and Recent
+  a companion by the time its child reopens: both session restore paths and a workspace reopen resolve it through
+  `groupRoot(of:)` (`placeReopenedCompanions` joins a companion to a parent open elsewhere), and Recent
   Closed's `restoresSession` finds a parent inside a closed group or workspace, not only as an entry's root.
   A group hard close finalizes the parked companions of every member, not only of the closed parent.
 - `session.collapse`/`.expand` mirror the workspace pair: `AppActions.setSessionExpanded` persists, then posts

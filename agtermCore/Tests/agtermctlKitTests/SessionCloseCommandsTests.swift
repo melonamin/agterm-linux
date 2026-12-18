@@ -1,4 +1,5 @@
 import ArgumentParser
+import Foundation
 import Testing
 import agtermCore
 @testable import agtermctlKit
@@ -12,28 +13,41 @@ struct SessionCloseCommandsTests {
         return try command.makeRequest()
     }
 
-    @Test func undoableSingleTarget() throws {
-        #expect(try request(["session", "close", "--target", "x", "--undoable"])
-            == ControlRequest(cmd: .sessionClose, target: "x", args: ControlArgs(undoable: true)))
+    @Test func ordinaryCloseStillAcceptsRelativeWindowSelectors() throws {
+        for window in ["active", "4ad2"] {
+            #expect(try request(["session", "close", "--target", "x", "--window", window])
+                == ControlRequest(cmd: .sessionClose, target: "x", args: ControlArgs(window: window)))
+        }
     }
 
-    @Test func undoableDefaultsToTheActiveSession() throws {
-        #expect(try request(["session", "close", "--undoable"])
-            == ControlRequest(cmd: .sessionClose, target: "active", args: ControlArgs(undoable: true)))
+    @Test func checkedCloseUsesItsOwnCommandAndPreservesAnEmptyExpectation() throws {
+        let id = UUID().uuidString
+        let child = UUID().uuidString
+        let page = UUID().uuidString
+        let window = UUID().uuidString
+        let command = ["session", "close", "--target", id, "--window", window, "--expect-companions"]
+
+        #expect(try request(command + [""]) == ControlRequest(cmd: .sessionCloseChecked, target: id, args: ControlArgs(window: window, expectCompanions: [])))
+        #expect(try request(command + ["\(child.lowercased()), \(page)"])
+            == ControlRequest(cmd: .sessionCloseChecked, target: id, args: ControlArgs(window: window, expectCompanions: [child, page])))
     }
 
-    @Test func undoableBatchKeepsTheTargetsAndWindow() throws {
-        let expected = ControlRequest(cmd: .sessionClose, target: "a",
-                                      args: ControlArgs(targets: ["a", "b"], window: "w1", undoable: true))
-        #expect(try request(["session", "close", "--target", "a", "--target", "b", "--undoable", "--window", "w1"])
-            == expected)
-    }
-
-    @Test func terminateSendsTheTerminateCommandAndPlainCloseDoesNot() throws {
-        #expect(try request(["session", "close", "--terminate", "--target", "a", "--target", "b", "--undoable"])
-            == ControlRequest(cmd: .sessionTerminate, target: "a", args: ControlArgs(targets: ["a", "b"], undoable: true)))
-        #expect(try request(["session", "close", "--terminate"]) == ControlRequest(cmd: .sessionTerminate, target: "active"))
-        #expect(try request(["session", "close", "--target", "a"]) == ControlRequest(cmd: .sessionClose, target: "a"))
+    @Test func checkedCloseRejectsInvalidListsAndIncompatibleOptions() throws {
+        let id = UUID().uuidString
+        let window = UUID().uuidString
+        let command = ["session", "close", "--expect-companions", ""]
+        let targeted = command + ["--target", id, "--window", window]
+        #expect(throws: ValidationError.self) { try request(command + ["--target", id]) }
+        #expect(throws: ValidationError.self) { try request(command) }
+        #expect(throws: ValidationError.self) { try request(command + ["--target", String(id.prefix(8)), "--window", window]) }
+        #expect(throws: ValidationError.self) { try request(targeted + ["--target", id]) }
+        #expect(throws: ValidationError.self) { try request(targeted + ["--undoable"]) }
+        #expect(throws: ValidationError.self) { try request(targeted + ["--terminate"]) }
+        #expect(throws: ValidationError.self) { try request(command + ["--target", id, "--window", "active"]) }
+        #expect(throws: ValidationError.self) { try request(targeted + ["--op-id", "op", "--epoch", "epoch"]) }
+        for list in ["active", String(id.prefix(8)), "\(id),", ",\(id)", "\(id),,\(id)"] {
+            #expect(throws: ValidationError.self) { try request(["session", "close", "--target", id, "--window", window, "--expect-companions", list]) }
+        }
     }
 
     private static let forwards: [(AttachedForward, ControlRequest)] = [

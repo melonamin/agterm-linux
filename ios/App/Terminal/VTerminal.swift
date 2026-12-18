@@ -1,0 +1,442 @@
+import agtermCore
+import Foundation
+import GhosttyVt
+
+/// VTCell is one drawable cell: its text, resolved colors and the attributes the canvas draws.
+struct VTCell: Equatable, Sendable {
+    var text: String
+    var fg: UInt32?
+    var bg: UInt32?
+    var bold = false
+    var italic = false
+    var faint = false
+    var inverse = false
+    var underline = false
+    var invisible = false
+    /// wide covers two columns; spacer is the tail column a wide glyph owns, drawn as nothing.
+    var wide = false
+    var spacer = false
+}
+
+/// VTFrame is the viewport as drawn: cells by row, soft wraps, default colors and the cursor.
+struct VTFrame: Equatable, Sendable {
+    struct Cursor: Equatable, Sendable {
+        /// Shape is the host's cursor-style unless a program set one with DECSCUSR; a block draws hollow so the character under it stays readable.
+        enum Shape: Sendable { case block, bar, underline }
+
+        let x: Int
+        let y: Int
+        var shape: Shape = .block
+        /// color is the cursor color a program or the host set; nil draws it in the foreground.
+        var color: UInt32?
+        var blinking = false
+    }
+
+    var cols: Int
+    var rows: Int
+    var cells: [[VTCell]]
+    /// wraps[y] is true when row y soft-wraps into the next one.
+    var wraps: [Bool]
+    var foreground: UInt32
+    var background: UInt32
+    var cursor: Cursor?
+}
+
+enum ScrollRoute: Equatable, Sendable {
+    case wheel, arrows, local
+}
+
+/// PaneKey is a key the phone sends that is not plain text.
+enum PaneKey: Equatable, Sendable {
+    case enter, backspace, escape, tab, shiftTab
+    case up, down, left, right
+    /// ctrl is a control chord with a printable ASCII character, keyed as on a US keyboard.
+    case ctrl(Character)
+}
+
+/// VTerminal is one libghostty-vt terminal, the parser the Mac's Ghostty runs, and its render state. It is used from
+/// one thread; its callbacks fire synchronously inside `feed`.
+final class VTerminal {
+    /// onReply gets what the terminal writes back (device attributes, mode reports); nil sends nothing.
+    var onReply: ((Data) -> Void)? {
+        didSet { installReplies() }
+    }
+    /// onTitle gets every title the stream sets, in parse order, so two in one chunk arrive as two calls.
+    var onTitle: ((String) -> Void)?
+    private(set) var cols: Int
+    private(set) var rows: Int
+
+    private var terminal: GhosttyTerminal?
+    private var renderState: GhosttyRenderState?
+    private var rowIterator: GhosttyRenderStateRowIterator?
+    private var rowCells: GhosttyRenderStateRowCells?
+    private var encoder: GhosttyKeyEncoder?
+    private var mouse: GhosttyMouseEncoder?
+    // the cursor defaults `apply` last set, nil being libghostty-vt's built-in one
+    private var cursorDefaults: (style: GhosttyTerminalCursorStyle?, blink: Bool?) = (nil, nil)
+    // the one cell size a program learns, from resize and size reports; wheel positions use it so a pixel report (1016) is the
+    // touched cell
+    private static let cellPixels = (width: 8, height: 16)
+
+    init(cols: Int, rows: Int) {
+        self.cols = cols
+        self.rows = rows
+        ghostty_terminal_new(nil, &terminal, UInt16(cols), UInt16(rows))
+        ghostty_render_state_new(nil, &renderState)
+        ghostty_render_state_row_iterator_new(nil, &rowIterator)
+        ghostty_render_state_row_cells_new(nil, &rowCells)
+        ghostty_key_encoder_new(nil, &encoder)
+        ghostty_mouse_encoder_new(nil, &mouse)
+        // the Mac's Ghostty clusters graphemes; off, a skin tone or a flag splits over cells and shifts later columns
+        var cluster = GhosttyTerminalModeConfig()
+        cluster.mode = ghostty_mode_new(2027, false)
+        cluster.value = true
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &cluster)
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, Unmanaged.passUnretained(self).toOpaque())
+        let titled: GhosttyTerminalTitleChangedFn = { terminal, userdata in
+            guard let userdata else { return }
+            let me = Unmanaged<VTerminal>.fromOpaque(userdata).takeUnretainedValue()
+            var title = GhosttyString()
+            guard ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_TITLE, &title) == GHOSTTY_SUCCESS else { return }
+            // the string is borrowed until the next mutating call, so it is copied here, inside the callback
+            me.onTitle?(title.ptr.map { String(decoding: UnsafeBufferPointer(start: $0, count: title.len), as: UTF8.self) } ?? "")
+        }
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, unsafeBitCast(titled, to: UnsafeRawPointer.self))
+        let sized: GhosttyTerminalSizeFn = { _, userdata, size in
+            guard let userdata, let size else { return false }
+            let me = Unmanaged<VTerminal>.fromOpaque(userdata).takeUnretainedValue()
+            size.pointee = GhosttySizeReportSize(rows: UInt16(me.rows), columns: UInt16(me.cols), cell_width: UInt32(VTerminal.cellPixels.width),
+                                                 cell_height: UInt32(VTerminal.cellPixels.height))
+            return true
+        }
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SIZE, unsafeBitCast(sized, to: UnsafeRawPointer.self))
+    }
+
+    deinit {
+        ghostty_mouse_encoder_free(mouse)
+        ghostty_key_encoder_free(encoder)
+        ghostty_render_state_row_cells_free(rowCells)
+        ghostty_render_state_row_iterator_free(rowIterator)
+        ghostty_render_state_free(renderState)
+        ghostty_terminal_free(terminal)
+    }
+
+    func feed(_ data: Data) {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            ghostty_terminal_vt_write(terminal, base, raw.count)
+        }
+    }
+
+    func resize(cols: Int, rows: Int) {
+        self.cols = cols
+        self.rows = rows
+        ghostty_terminal_resize(terminal, UInt16(cols), UInt16(rows), UInt32(Self.cellPixels.width), UInt32(Self.cellPixels.height))
+    }
+
+    /// scroll moves the viewport by `delta` rows; negative scrolls back into history.
+    func scroll(_ delta: Int) {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA
+        behavior.value.delta = delta
+        ghostty_terminal_scroll_viewport(terminal, behavior)
+    }
+
+    func scrollToBottom() {
+        var behavior = GhosttyTerminalScrollViewport()
+        behavior.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM
+        ghostty_terminal_scroll_viewport(terminal, behavior)
+    }
+
+    var bracketedPaste: Bool { mode(2004) }
+
+    var alternateScreen: Bool {
+        var screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen)
+        return screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
+    }
+
+    /// scrollRoute is where a drag goes, as the Mac's Ghostty routes a wheel: mouse reports to a tracking program, arrow
+    /// keys to a full-screen program asking for them (mode 1007), otherwise the local viewport.
+    var scrollRoute: ScrollRoute {
+        var tracking = false
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking)
+        if tracking { return .wheel }
+        return alternateScreen && mode(1007) ? .arrows : .local
+    }
+
+    /// scrollInput gives what a drag of `delta` rows sends the program: nil for a local scroll, and empty data when the
+    /// program owns the drag but its mode reports nothing.
+    func scrollInput(_ delta: Int, at cell: TerminalSelection.Point) -> Data? {
+        switch scrollRoute {
+        case .wheel: Data(repeatElement(wheel(up: delta < 0, at: cell), count: abs(delta)).joined())
+        case .arrows: Data(repeatElement(encode(delta < 0 ? .up : .down), count: abs(delta)).joined())
+        case .local: nil
+        }
+    }
+
+    private func wheel(up: Bool, at cell: TerminalSelection.Point) -> Data {
+        let (width, height) = Self.cellPixels
+        var size = GhosttyMouseEncoderSize()
+        size.size = MemoryLayout<GhosttyMouseEncoderSize>.size
+        size.screen_width = UInt32(cols * width)
+        size.screen_height = UInt32(rows * height)
+        size.cell_width = UInt32(width)
+        size.cell_height = UInt32(height)
+        ghostty_mouse_encoder_setopt_from_terminal(mouse, terminal)
+        ghostty_mouse_encoder_setopt(mouse, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size)
+        var event: GhosttyMouseEvent?
+        ghostty_mouse_event_new(nil, &event)
+        defer { ghostty_mouse_event_free(event) }
+        ghostty_mouse_event_set_action(event, GHOSTTY_MOUSE_ACTION_PRESS)
+        ghostty_mouse_event_set_button(event, up ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE)
+        ghostty_mouse_event_set_position(event, GhosttyMousePosition(x: Float(cell.x * width + width / 2),
+                                                                     y: Float(cell.y * height + height / 2)))
+        var buffer = [CChar](repeating: 0, count: 64)
+        var written = 0
+        guard ghostty_mouse_encoder_encode(mouse, event, &buffer, buffer.count, &written) == GHOSTTY_SUCCESS else { return Data() }
+        return Data(buffer[0..<written].map { UInt8(bitPattern: $0) })
+    }
+
+    private func mode(_ number: UInt16) -> Bool {
+        var query = GhosttyTerminalModeConfig()
+        query.mode = ghostty_mode_new(number, false)
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &query)
+        return query.value
+    }
+
+    /// encode gives the bytes the terminal's current modes ask for, the way the Mac's Ghostty encodes the same key.
+    func encode(_ key: PaneKey, ctrl: Bool = false) -> Data {
+        guard let press = Self.event(key) else { return Data() }
+        var event: GhosttyKeyEvent?
+        ghostty_key_event_new(nil, &event)
+        defer { ghostty_key_event_free(event) }
+        ghostty_key_event_set_action(event, GHOSTTY_KEY_ACTION_PRESS)
+        ghostty_key_event_set_key(event, press.code)
+        ghostty_key_event_set_mods(event, press.mods | (ctrl ? GhosttyMods(GHOSTTY_MODS_CTRL) : 0))
+        ghostty_key_encoder_setopt_from_terminal(encoder, terminal)
+        guard let text = press.text, let unshifted = press.unshifted else { return encode(event) }
+        ghostty_key_event_set_unshifted_codepoint(event, unshifted.value)
+        // the event borrows the text, so it is encoded while the C string is alive
+        return text.withCString { utf8 in
+            ghostty_key_event_set_utf8(event, utf8, text.utf8.count)
+            return encode(event)
+        }
+    }
+
+    private func encode(_ event: GhosttyKeyEvent?) -> Data {
+        var buffer = [CChar](repeating: 0, count: 64)
+        var written = 0
+        guard ghostty_key_encoder_encode(encoder, event, &buffer, buffer.count, &written) == GHOSTTY_SUCCESS else { return Data() }
+        return Data(buffer[0..<written].map { UInt8(bitPattern: $0) })
+    }
+
+    private struct KeyPress {
+        let code: GhosttyKey
+        var mods: GhosttyMods = 0
+        var text: String?
+        var unshifted: Unicode.Scalar?
+    }
+
+    private static func event(_ key: PaneKey) -> KeyPress? {
+        switch key {
+        case .enter: return KeyPress(code: GHOSTTY_KEY_ENTER)
+        case .backspace: return KeyPress(code: GHOSTTY_KEY_BACKSPACE)
+        case .escape: return KeyPress(code: GHOSTTY_KEY_ESCAPE)
+        case .tab: return KeyPress(code: GHOSTTY_KEY_TAB)
+        case .shiftTab: return KeyPress(code: GHOSTTY_KEY_TAB, mods: GhosttyMods(GHOSTTY_MODS_SHIFT))
+        case .up: return KeyPress(code: GHOSTTY_KEY_ARROW_UP)
+        case .down: return KeyPress(code: GHOSTTY_KEY_ARROW_DOWN)
+        case .left: return KeyPress(code: GHOSTTY_KEY_ARROW_LEFT)
+        case .right: return KeyPress(code: GHOSTTY_KEY_ARROW_RIGHT)
+        case .ctrl(let character):
+            // a letter chords unshifted whatever its case, as ctrl+C does on the Mac; ctrl+shift+C is a different key there
+            let typed = character.isLetter ? Character(character.lowercased()) : character
+            guard let place = usKeys[typed], let unshifted = place.base.unicodeScalars.first else { return nil }
+            let shift = place.base != typed ? GhosttyMods(GHOSTTY_MODS_SHIFT) : 0
+            return KeyPress(code: place.code, mods: GhosttyMods(GHOSTTY_MODS_CTRL) | shift, text: String(typed), unshifted: unshifted)
+        }
+    }
+
+    private static let usKeys: [Character: (code: GhosttyKey, base: Character)] = {
+        var keys: [Character: (code: GhosttyKey, base: Character)] = [" ": (GHOSTTY_KEY_SPACE, " ")]
+        for (offset, letter) in "abcdefghijklmnopqrstuvwxyz".enumerated() {
+            keys[letter] = (GhosttyKey(rawValue: GHOSTTY_KEY_A.rawValue + Int32(offset)), letter)
+        }
+        for (offset, (digit, shifted)) in zip("0123456789", ")!@#$%^&*(").enumerated() {
+            let code = GhosttyKey(rawValue: GHOSTTY_KEY_DIGIT_0.rawValue + Int32(offset))
+            keys[digit] = (code, digit)
+            keys[shifted] = (code, digit)
+        }
+        let symbols: [(GhosttyKey, Character, Character)] = [
+            (GHOSTTY_KEY_BACKQUOTE, "`", "~"), (GHOSTTY_KEY_MINUS, "-", "_"), (GHOSTTY_KEY_EQUAL, "=", "+"),
+            (GHOSTTY_KEY_BRACKET_LEFT, "[", "{"), (GHOSTTY_KEY_BRACKET_RIGHT, "]", "}"), (GHOSTTY_KEY_BACKSLASH, "\\", "|"),
+            (GHOSTTY_KEY_SEMICOLON, ";", ":"), (GHOSTTY_KEY_QUOTE, "'", "\""), (GHOSTTY_KEY_COMMA, ",", "<"),
+            (GHOSTTY_KEY_PERIOD, ".", ">"), (GHOSTTY_KEY_SLASH, "/", "?")
+        ]
+        for (code, base, shifted) in symbols {
+            keys[base] = (code, base)
+            keys[shifted] = (code, base)
+        }
+        return keys
+    }()
+
+    /// paste gives the bytes for pasted text, bracketed when the program asked for it, or nil for text that would run
+    /// as typed lines: a line break outside a bracketed paste is the Return the user did not press.
+    func paste(_ text: String) -> Data? {
+        let bracketed = bracketedPaste
+        guard bracketed || !text.contains(where: \.isNewline) else { return nil }
+        var input = Array(text.utf8CString.dropLast())
+        var size = 0
+        ghostty_paste_encode(&input, input.count, bracketed, nil, 0, &size)
+        var output = [CChar](repeating: 0, count: max(size, 1))
+        guard ghostty_paste_encode(&input, input.count, bracketed, &output, output.count, &size) == GHOSTTY_SUCCESS else { return nil }
+        return Data(output[0..<size].map { UInt8(bitPattern: $0) })
+    }
+
+    /// apply makes the host's look this terminal's defaults, so a program's own colors and DECSCUSR still win; nil, a
+    /// field missing or a value that does not parse keeps libghostty-vt's built-in default for it. An unset blink is
+    /// set on, because the Mac's Ghostty blinks by default and libghostty-vt does not.
+    func apply(_ look: PresentationAppearance?) {
+        func set(_ option: GhosttyTerminalOption, _ value: String?) {
+            guard var color = value.flatMap(Self.parse) else {
+                ghostty_terminal_set(terminal, option, nil)
+                return
+            }
+            ghostty_terminal_set(terminal, option, &color)
+        }
+        set(GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, look?.foreground)
+        set(GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, look?.background)
+        set(GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, look?.cursor)
+        if let colors = look?.palette, !colors.isEmpty {
+            var palette = [GhosttyColorRgb](repeating: GhosttyColorRgb(), count: 256)
+            ghostty_color_palette_default(&palette)
+            for (index, color) in colors.prefix(16).enumerated() {
+                if let parsed = Self.parse(color) { palette[index] = parsed }
+            }
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, &palette)
+        } else {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, nil)
+        }
+        // either setter re-selects the default cursor, which also undoes a program's DEC mode 12, so only a change sets them
+        let cursor = (style: look?.cursorStyle.flatMap { Self.cursorStyles[$0] }, blink: look.map { $0.cursorBlink ?? true })
+        guard cursor.style != cursorDefaults.style || cursor.blink != cursorDefaults.blink else { return }
+        cursorDefaults = cursor
+        if var style = cursor.style {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style)
+        } else {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, nil)
+        }
+        if var blink = cursor.blink {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &blink)
+        } else {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, nil)
+        }
+    }
+
+    private static let cursorStyles: [String: GhosttyTerminalCursorStyle] = [
+        "block": GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK, "bar": GHOSTTY_TERMINAL_CURSOR_STYLE_BAR,
+        "underline": GHOSTTY_TERMINAL_CURSOR_STYLE_UNDERLINE, "block_hollow": GHOSTTY_TERMINAL_CURSOR_STYLE_BLOCK_HOLLOW,
+    ]
+
+    private static func parse(_ value: String) -> GhosttyColorRgb? {
+        var color = GhosttyColorRgb()
+        let parsed = value.utf8CString.withUnsafeBufferPointer { ghostty_color_parse($0.baseAddress, $0.count - 1, &color) }
+        return parsed == GHOSTTY_SUCCESS ? color : nil
+    }
+
+    /// defaultColors reads the terminal's current default colors and its first 16 palette slots.
+    func defaultColors() -> (background: UInt32, foreground: UInt32, palette: [UInt32]) {
+        ghostty_render_state_update(renderState, terminal)
+        var colors = GhosttyRenderStateColors()
+        colors.size = MemoryLayout<GhosttyRenderStateColors>.size
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors)
+        let palette = withUnsafeBytes(of: colors.palette) { raw in
+            Array(raw.bindMemory(to: GhosttyColorRgb.self).prefix(16)).map(Self.pack)
+        }
+        return (Self.pack(colors.background), Self.pack(colors.foreground), palette)
+    }
+
+    /// frame reads the viewport into cells.
+    func frame() -> VTFrame {
+        ghostty_render_state_update(renderState, terminal)
+        var colors = GhosttyRenderStateColors()
+        colors.size = MemoryLayout<GhosttyRenderStateColors>.size
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors)
+        var cursor = GhosttyRenderStateCursor()
+        cursor.size = MemoryLayout<GhosttyRenderStateCursor>.size
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor)
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rowIterator)
+        var cells: [[VTCell]] = []
+        var wraps: [Bool] = []
+        while ghostty_render_state_row_iterator_next(rowIterator) {
+            ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &rowCells)
+            cells.append(readRow())
+            var row: GhosttyRow = 0
+            ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &row)
+            var wrap = false
+            ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wrap)
+            wraps.append(wrap)
+        }
+        ghostty_render_state_clean(renderState)
+        let shown = cursor.visible && cursor.viewport_has_value
+        return VTFrame(cols: cols, rows: rows, cells: cells, wraps: wraps, foreground: Self.pack(colors.foreground),
+                       background: Self.pack(colors.background),
+                       cursor: shown ? VTFrame.Cursor(x: Int(cursor.viewport_x), y: Int(cursor.viewport_y), shape: Self.shape(cursor.visual_style),
+                                                      color: colors.cursor_has_value ? Self.pack(colors.cursor) : nil,
+                                                      blinking: cursor.blinking) : nil)
+    }
+
+    private static func shape(_ style: GhosttyRenderStateCursorVisualStyle) -> VTFrame.Cursor.Shape {
+        switch style {
+        case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_BAR: .bar
+        case GHOSTTY_RENDER_STATE_CURSOR_VISUAL_STYLE_UNDERLINE: .underline
+        default: .block
+        }
+    }
+
+    private func readRow() -> [VTCell] {
+        var line: [VTCell] = []
+        var codepoints = [UInt32](repeating: 0, count: 32)
+        while ghostty_render_state_row_cells_next(rowCells) {
+            var raw: GhosttyCell = 0
+            ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw)
+            var wide = GHOSTTY_CELL_WIDE_NARROW
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide)
+            var count: UInt32 = 0
+            ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN, &count)
+            var text = ""
+            if count > 0 {
+                if Int(count) > codepoints.count { codepoints = [UInt32](repeating: 0, count: Int(count)) }
+                codepoints.withUnsafeMutableBufferPointer { buffer in
+                    _ = ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, buffer.baseAddress)
+                }
+                text = String(String.UnicodeScalarView(codepoints[0..<Int(count)].compactMap(Unicode.Scalar.init)))
+            }
+            var style = GhosttyStyle()
+            style.size = MemoryLayout<GhosttyStyle>.size
+            ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style)
+            var fg = GhosttyColorRgb()
+            let hasFg = ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &fg) == GHOSTTY_SUCCESS
+            var bg = GhosttyColorRgb()
+            let hasBg = ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &bg) == GHOSTTY_SUCCESS
+            line.append(VTCell(text: text, fg: hasFg ? Self.pack(fg) : nil, bg: hasBg ? Self.pack(bg) : nil, bold: style.bold,
+                               italic: style.italic, faint: style.faint, inverse: style.inverse,
+                               underline: style.underline != Int32(GHOSTTY_SGR_UNDERLINE_NONE.rawValue), invisible: style.invisible,
+                               wide: wide == GHOSTTY_CELL_WIDE_WIDE, spacer: wide == GHOSTTY_CELL_WIDE_SPACER_TAIL))
+        }
+        return line
+    }
+
+    private func installReplies() {
+        let replies: GhosttyTerminalWritePtyFn? = onReply == nil ? nil : { _, userdata, data, length in
+            guard let userdata, let data else { return }
+            Unmanaged<VTerminal>.fromOpaque(userdata).takeUnretainedValue().onReply?(Data(bytes: data, count: length))
+        }
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, unsafeBitCast(replies, to: UnsafeRawPointer?.self))
+    }
+
+    private static func pack(_ color: GhosttyColorRgb) -> UInt32 {
+        UInt32(color.r) << 16 | UInt32(color.g) << 8 | UInt32(color.b)
+    }
+}

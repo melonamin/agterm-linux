@@ -28,6 +28,8 @@ public enum LinkPolicy {
         case text(URL, line: Int?)
         /// document is a local file with a `DocumentPage.extensions` extension, shown as an unprivileged page.
         case document(URL)
+        /// pdf is a local file with a `PdfPage.extensions` extension, shown by WebKit's PDF view.
+        case pdf(URL)
         case ignore
     }
 
@@ -68,10 +70,15 @@ public enum LinkPolicy {
     /// markdownExtensions lists the local file extensions rendered as Markdown.
     public static let markdownExtensions: Set<String> = ["md", "markdown"]
 
+    /// resolvesLocalhostNames: older macOS leaves `app.localhost` to DNS, where a browser may resolve it itself.
+    static let resolvesLocalhostNames: Bool = if #available(macOS 26, *) { true } else { false }
+
     /// loadsPlainHTTP says whether a web view of this app can load plain http from `host`: an unqualified or
-    /// `.local` name, or a loopback, private or link-local IP literal. ATS can refuse any other literal, even
-    /// one reached through a tunnel, so those open in the browser.
-    static func loadsPlainHTTP(host: String) -> Bool {
+    /// `.local` name, one under `localhost` when `localhostNames`, or a loopback, private or link-local IP literal.
+    /// ATS can refuse any other literal, even one reached through a tunnel, so those open in the browser.
+    static func loadsPlainHTTP(host: String, localhostNames: Bool = resolvesLocalhostNames) -> Bool {
+        // ATS blocks a trailing-dot spelling, so it is matched before the dot is dropped
+        if localhostNames, host.lowercased().hasSuffix(".localhost") { return true }
         let host = normalizedHost(host)
         guard !host.isEmpty else { return false }
         if host.hasSuffix(".local") || !host.contains(where: { $0 == "." || $0 == ":" }) { return true }
@@ -127,6 +134,8 @@ public enum LinkPolicy {
         /// document shows a local HTML file over `session` at `sizePercent`, nil for full size; a refused open reveals
         /// it instead.
         case document(URL, session: UUID, sizePercent: Int?)
+        /// pdf shows a local PDF file over `session` at `sizePercent`, nil for full size; a refused open reveals it instead.
+        case pdf(URL, session: UUID, sizePercent: Int?)
         case reveal(URL)
         /// forwardRemote hands a path clicked in a pane attached from another Mac, as typed, to that Mac, which
         /// resolves and opens it; this Mac never reads or reveals it.
@@ -139,7 +148,7 @@ public enum LinkPolicy {
         /// web route, a forwarded one, a session link and an ignored link.
         public var localFile: URL? {
             switch self {
-            case .image(let url, _), .markdown(let url, _, _), .document(let url, _, _), .reveal(let url): return url
+            case .image(let url, _), .markdown(let url, _, _), .document(let url, _, _), .pdf(let url, _, _), .reveal(let url): return url
             case .text(let link): return link.url
             case .browser, .overlay, .forwardRemote, .selectSession, .ignore: return nil
             }
@@ -221,7 +230,7 @@ public enum LinkPolicy {
     }
 
     /// disposition maps a raw terminal link to an action: a permitted web/mail scheme → `.open`; a local path → `.image`,
-    /// `.markdown`, `.document`, `.text` or `.reveal` (`localPath`); a `file://` with a non-local host, or any other scheme, schemeless or
+    /// `.markdown`, `.document`, `.pdf`, `.text` or `.reveal` (`localPath`); a `file://` with a non-local host, or any other scheme, schemeless or
     /// unparseable input → `.ignore`. A local path is a LOCAL `file://` link (empty host, or a host in
     /// `localHosts`), host-stripped so Finder never leans on the original authority, or a bare path
     /// (`isBarePath`) taken literally with `~/` expanded against `home`. Both are injected so the decision
@@ -247,9 +256,9 @@ public enum LinkPolicy {
     }
 
     /// localPath classifies a decoded local path: `.image` for an `imageExtensions` file, `.markdown` for a
-    /// `markdownExtensions` one, `.document` for a `DocumentPage.extensions` one, `.text` for a `TextPage`-eligible one, `.reveal` for anything else, and `.ignore` for an empty or relative path (which `URL(fileURLWithPath:)` would
+    /// `markdownExtensions` one, `.document` for a `DocumentPage.extensions` one, `.pdf` for a `PdfPage.extensions` one, `.text` for a `TextPage`-eligible one, `.reveal` for anything else, and `.ignore` for an empty or relative path (which `URL(fileURLWithPath:)` would
     /// resolve against the process directory), a UNC-style `//` path (a remote target the host check cannot
-    /// see), or a macOS auto-mount path on macOS. The automount check runs after LEXICAL `..` collapsing, so
+    /// see), or an auto-mount path. The automount check runs after LEXICAL `..` collapsing, so
     /// `/tmp/../net/x` cannot sneak through and the classifier never stats the path it is about to deny.
     /// It never resolves symlinks either: do NOT swap in `standardizedFileURL`/`resolvingSymlinksInPath()`,
     /// which touch the filesystem.
@@ -260,6 +269,7 @@ public enum LinkPolicy {
         if imageExtensions.contains(ext) { return .image(url) }
         if markdownExtensions.contains(ext) { return .markdown(url) }
         if DocumentPage.extensions.contains(ext) { return .document(url) }
+        if PdfPage.extensions.contains(ext) { return .pdf(url) }
         return TextPage.isEligible(file: normalized) ? .text(url, line: line) : .reveal(url)
     }
 
@@ -269,10 +279,7 @@ public enum LinkPolicy {
         guard path.hasPrefix("/"), !path.hasPrefix("//"),
               !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
         let normalized = lexicallyNormalizedAbsolutePath(path)
-        #if os(macOS)
-        guard !isAutomountPath(normalized) else { return nil }
-        #endif
-        return normalized
+        return isAutomountPath(normalized) ? nil : normalized
     }
 
     /// locations lists the files a link may name when only the filesystem can tell which: one ending in
@@ -307,11 +314,9 @@ public enum LinkPolicy {
         return found
     }
 
-    /// candidateNames lists the file names a link clicked in a remote pane may resolve to on its origin: the last
-    /// component of the literal path and of each spelling `locations` would try, with any `:line` suffix also split
-    /// off. Empty for a link naming no file. The origin's resolution picks one of them, which is what a viewer checks
-    /// a returned snapshot's name against.
-    public static func candidateNames(for raw: String) -> [String] {
+    /// candidateNames lists the basenames a link clicked in a remote pane may resolve to on its origin, each with the
+    /// line that spelling names: a viewer matches a returned snapshot's name against them. Empty for a link naming no file.
+    public static func candidateNames(for raw: String) -> [LinkLocation] {
         guard forwardsRemotely(raw) else { return [] }
         let path: String
         if isBarePath(raw) || isRelativeSpelling(raw) {
@@ -321,14 +326,15 @@ public enum LinkPolicy {
         } else {
             return []
         }
-        var names: [String] = []
-        let add = { (spelling: String) in
+        var names: [LinkLocation] = []
+        let add = { (spelling: String, line: Int?) in
             let name = String(spelling.reversed().prefix { $0 != "/" }.reversed())
-            if !name.isEmpty, name != ".", name != "..", !names.contains(name) { names.append(name) }
+            guard !name.isEmpty, name != ".", name != "..", !names.contains(where: { $0.path == name }) else { return }
+            names.append(LinkLocation(path: name, line: line))
         }
         for spelling in [path] + trimmedSpellings(path) {
-            add(spelling)
-            if let suffix = lineSuffix(spelling) { add(suffix.path) }
+            add(spelling, nil)
+            if let suffix = lineSuffix(spelling) { add(suffix.path, suffix.line) }
         }
         return names
     }
@@ -341,6 +347,7 @@ public enum LinkPolicy {
         case .image: return ImagePage.maxBytes
         case .markdown: return MarkdownPage.maxBytes
         case .document: return DocumentPage.maxBytes
+        case .pdf: return PdfPage.maxBytes
         case .text: return TextPage.maxBytes
         case .open, .reveal, .ignore: return nil
         }
@@ -389,12 +396,21 @@ public enum LinkPolicy {
         return URL(string: raw)?.scheme?.lowercased() == "file"
     }
 
-    /// resolvedRoute probes `candidates` in order with `exists` and routes the first found, or `raw` as typed when
-    /// none is. The caller runs it off the main actor, since `exists` touches the filesystem.
+    /// resolvedLink probes `candidates` in order with `exists` and routes the first found, or `raw` as typed when
+    /// none is, with the line the found one names. The caller runs it off the main actor, since `exists` touches the
+    /// filesystem.
+    public static func resolvedLink(for raw: String, candidates: [LinkLocation], mode: LinkOpenMode, origin: ClickOrigin,
+                                    exists: (String) -> Bool) -> (route: Route, line: Int?) {
+        guard let found = candidates.first(where: { exists($0.path) }) else {
+            return (route(for: raw, mode: mode, origin: origin), nil)
+        }
+        return (route(for: found, mode: mode, origin: origin), found.line)
+    }
+
+    /// resolvedRoute is `resolvedLink`'s route alone.
     public static func resolvedRoute(for raw: String, candidates: [LinkLocation], mode: LinkOpenMode, origin: ClickOrigin,
                                      exists: (String) -> Bool) -> Route {
-        candidates.first { exists($0.path) }.map { route(for: $0, mode: mode, origin: origin) }
-            ?? route(for: raw, mode: mode, origin: origin)
+        resolvedLink(for: raw, candidates: candidates, mode: mode, origin: origin, exists: exists).route
     }
 
     /// lineSuffix splits a trailing `:line` or `:line:column` off `path`, nil unless the line is 1 or more and a
@@ -433,7 +449,7 @@ public enum LinkPolicy {
     public static func openerFile(for route: Route, source: ClickSource, intent: ClickIntent) -> URL? {
         guard source == .detected, intent == .normal else { return nil }
         switch route {
-        case .image(let url, _), .markdown(let url, _, _), .document(let url, _, _): return url
+        case .image(let url, _), .markdown(let url, _, _), .document(let url, _, _), .pdf(let url, _, _): return url
         case .text(let link): return link.url
         case .browser, .overlay, .reveal, .forwardRemote, .selectSession, .ignore: return nil
         }
@@ -514,6 +530,13 @@ public enum LinkPolicy {
             switch origin {
             case .pane(let session), .scratch(let session):
                 return .document(url, session: session, sizePercent: pageSize)
+            case .remotePane: return .ignore
+            case .hud, .programOverlay, .quick: return .reveal(url)
+            }
+        case .pdf(let url):
+            switch origin {
+            case .pane(let session), .scratch(let session):
+                return .pdf(url, session: session, sizePercent: pageSize)
             case .remotePane: return .ignore
             case .hud, .programOverlay, .quick: return .reveal(url)
             }

@@ -12,7 +12,7 @@ final class RemoteOpeners {
     }
 
     private struct Transfer {
-        let channel: RemotePageChannel
+        let channel: PageServeClient
         let release: () -> Void
     }
 
@@ -23,7 +23,7 @@ final class RemoteOpeners {
     var staging = OpenerStaging()
     /// launch runs a rule on a staged copy with the clicked pane's context, naming the host the file came from, and
     /// returns why it did not start, nil once it has.
-    var launch: (FileOpener, URL, GhosttySurfaceView, String) -> String? = { _, _, _, _ in "no runner" }
+    var launch: (FileOpener, LinkPolicy.LinkLocation, GhosttySurfaceView, String) -> String? = { _, _, _, _ in "no runner" }
     private var surfaces: [UUID: WeakSurface] = [:]
     private var transfers: [UUID: Transfer] = [:]
 
@@ -45,12 +45,12 @@ final class RemoteOpeners {
 
     func surface(for click: UUID) -> GhosttySurfaceView? { surfaces[click]?.surface }
 
-    func begin(_ click: UUID, channel: RemotePageChannel, release: @escaping () -> Void) {
+    func begin(_ click: UUID, channel: PageServeClient, release: @escaping () -> Void) {
         transfers[click] = Transfer(channel: channel, release: release)
     }
 
     /// transfers says whether `channel` still carries `click`'s file, false once anything ended either.
-    func transfers(_ click: UUID, on channel: RemotePageChannel) -> Bool { transfers[click]?.channel === channel }
+    func transfers(_ click: UUID, on channel: PageServeClient) -> Bool { transfers[click]?.channel === channel }
 
     /// endTransfer closes a click's channel and releases its connection, leaving the click booked for its spawn.
     func endTransfer(_ click: UUID) {

@@ -48,7 +48,7 @@ extension AppStore {
         guard session.remoteOverlays.slot(pane) == nil, !localOverlayHolds(pane, in: session) else { return .slotTaken }
         let identity = pane.map { $0 == .right ? session.splitPaneIdentity : session.paneIdentity }
         if case .some(nil) = identity { return .paneMissing }
-        let owner = remoteRecipient(session, paneIdentity: identity.flatMap { $0 })
+        let owner = remoteRecipient(session, paneIdentity: identity.flatMap { $0 }, for: .overlay)
         guard owner != nil || headless else { return .notPresented }
         guard let frame = try? OverlayJobFrame.context(context).line(),
               frame.count <= PresentationCodec.maxFrameBytes else { return .tooLarge }
@@ -90,7 +90,7 @@ extension AppStore {
     @discardableResult
     func offerPendingOverlay(_ slot: RemoteOverlaySlot, in session: Session) -> Bool {
         guard slot.owner == nil, slot.page == nil, var request = slot.request, let hub = presentationHub, let jobs = overlayJobs,
-              let owner = pendingRecipient(session, paneIdentity: request.pane?.identity) else { return false }
+              let owner = pendingRecipient(session, paneIdentity: request.pane?.identity, for: .overlay) else { return false }
         let token = UUID().uuidString
         guard jobs.offer(slot.job, owner: owner, token: token) else { return false }
         trackingSlots(of: session) {
@@ -188,6 +188,39 @@ extension AppStore {
         return delivered ? .sent : .viewerGone
     }
 
+    /// sendJobProgress queues a progress write for the presenter of the job `reserved` holds; nothing is recorded here.
+    /// A page, a job already ended and a presenter that is gone or predates the kind are refused.
+    func sendJobProgress(_ report: ProgressReport, to reserved: RemoteOverlaySlot, slot: TerminalZoomSurface)
+        -> Result<TerminalZoomSurface, ProgressWriteRefusal> {
+        guard reserved.page == nil, !reserved.ended else { return .failure(.noTerminal(slot)) }
+        let gone = ProgressWriteRefusal(message: OverlayResultError.viewerGone)
+        guard let hub = presentationHub, let owner = reserved.owner, hub.isConnected(owner: owner) else { return .failure(gone) }
+        guard hub.supports(PresentationHub.jobProgressKind, owner: owner) else {
+            return .failure(ProgressWriteRefusal(message: "the Mac showing this overlay is too old for this"))
+        }
+        // a helper's claim is the origin's first evidence that the presenter has a terminal for the job
+        switch overlayJobs?.job(reserved.job)?.state {
+        case .claimed?, .running?: break
+        default: return .failure(.noTerminal(slot))
+        }
+        let progress = switch report {
+        case .update(let update):
+            PresentationJobProgress(job: reserved.job, state: update.state.rawValue, percent: update.percent, remaining: ProgressBook.lifetime)
+        case .remove: PresentationJobProgress(job: reserved.job, state: nil, percent: nil, remaining: 0)
+        }
+        // a connected presenter whose stream is backed up drops the frame
+        return hub.send(.jobProgress(progress), toOwner: owner) ? .success(slot) : .failure(gone)
+    }
+
+    func remoteOverlaySlot(_ slot: TerminalZoomSurface, in session: Session) -> RemoteOverlaySlot? {
+        switch slot {
+        case .overlay: session.remoteOverlays.slot(nil)
+        case .overlayLeft: session.remoteOverlays.slot(.left)
+        case .overlayRight: session.remoteOverlays.slot(.right)
+        case .primary, .split, .scratch: nil
+        }
+    }
+
     func presentablePoints(_ points: OverlayPointSize, owner: Int) -> OverlayPointSize {
         presentationHub?.supports(PresentationHub.overlayPointsKind, owner: owner) == true ? points : OverlayPointSize()
     }
@@ -243,8 +276,10 @@ extension AppStore {
     /// whose held exit went unseen, so each ends now.
     func releaseLeavingSession(_ session: Session) {
         session.cancelPendingAsk()
+        phonePush?.forget(session.id)
         SessionPickBook.shared.sessionEnded(session.id)
         disposeMailboxes(of: session)
+        clearProgress(of: session, reason: .closed)
         for job in session.remoteOverlays.candidates.keys { dropPageCandidate(job, in: session) }
         for slot in session.remoteOverlays.slots { closeRemoteOverlay(session.id, pane: slot.pane) }
         session.remoteOverlays = RemoteOverlays()
@@ -257,7 +292,8 @@ extension AppStore {
         let slots = session.remoteOverlays.slots
         guard !slots.isEmpty else { return nil }
         return slots.map {
-            ControlRemoteOverlayNode(pane: $0.pane?.rawValue, sizePercent: $0.sizePercent, pageID: $0.page?.overlay.id.uuidString)
+            ControlRemoteOverlayNode(pane: $0.pane?.rawValue, sizePercent: $0.sizePercent, pageID: $0.page?.overlay.id.uuidString,
+                                     device: $0.owner.flatMap { presentationHub?.device(owner: $0) }?.rawValue)
         }
     }
 

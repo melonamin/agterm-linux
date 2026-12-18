@@ -6,8 +6,14 @@ extension ControlServer {
         await attachRemoteGroup(host: host, session: session, window: window, workspace: nil)
     }
 
+    func attachRemoteGroup(host: String, session: String, window: String?, recordsHistory: Bool) async -> ControlResponse {
+        await attachRemoteGroup(host: host, session: session, window: window, workspace: nil, recordsHistory: recordsHistory)
+    }
+
+    /// attachRemoteGroup attaches a group's parent, selected, then its members unselected; `recordsHistory` makes the
+    /// parent a Back/Forward visit.
     func attachRemoteGroup(host: String, session: String, window: String?,
-                           workspace target: ControlAttachWorkspace?) async -> ControlResponse {
+                           workspace target: ControlAttachWorkspace?, recordsHistory: Bool = false) async -> ControlResponse {
         let discovery = await remoteTree(host: host)
         guard discovery.ok, let tree = discovery.result?.remote else { return discovery }
         guard let remote = tree.sessions.first(where: { $0.id == session }) else {
@@ -30,10 +36,11 @@ extension ControlServer {
         if remote.content == "page" {
             attached = await attachRemotePage(remote.id, origin: RemoteBinding.Origin(host: host, endpoint: tree.endpoint, sessionName: remote.name),
                                               presentation: PagePresentation(tree), at: .root(store: store, workspace: destination), select: true,
-                                              companions: remote.companions?.map(\.id))
+                                              recordsHistory: recordsHistory, companions: remote.companions?.map(\.id))
         } else {
             guard let workspace = destination.workspace(in: store) else { return Self.workspaceNotCreated }
-            attached = attach(remote, from: tree, host: host, placement: RemotePlacement(store: store, workspace: workspace))
+            attached = attach(remote, from: tree, host: host,
+                              placement: RemotePlacement(store: store, workspace: workspace, recordsHistory: recordsHistory))
         }
         guard attached.ok, let parentID = attached.result?.id.flatMap(UUID.init(uuidString:)) else { return attached }
 
@@ -56,9 +63,13 @@ extension ControlServer {
         guard !missing.isEmpty else { return ControlResponse(ok: true, result: result) }
         let reasons = missing.map { "\($0.0.name) (\($0.1.error ?? "not attached"))" }.joined(separator: ", ")
         let kept = outcomes.count - missing.count
+        let hint = missing.contains { $0.1.error == Self.memberUnavailable(on: host) }
+            ? "; if a split is hidden there, show it and attach that companion on its own" : ""
         return ControlResponse(ok: false, result: result, error: "kept \(remote.name) (\(parentID.uuidString)) and "
-                               + "\(kept) companion(s); not attached: \(reasons)")
+                               + "\(kept) companion(s); not attached: \(reasons)\(hint)")
     }
+
+    private static func memberUnavailable(on host: String) -> String { "unavailable on \(host)" }
 
     // the parent's store and workspace are read again for every member: a page member's ssh wait lets the row move or close
     private func attachMember(_ member: ControlRemoteMember, of parentID: UUID, from tree: ControlRemoteTree,
@@ -68,7 +79,7 @@ extension ControlServer {
             return ControlRemoteGroupMember(origin: member.id, error: "parent row was closed")
         }
         guard let row = tree.sessions.first(where: { $0.id == member.id }) else {
-            return ControlRemoteGroupMember(origin: member.id, error: "unavailable on \(host)")
+            return ControlRemoteGroupMember(origin: member.id, error: Self.memberUnavailable(on: host))
         }
         let reply = row.content == "page"
             ? await attachRemotePage(row.id, origin: RemoteBinding.Origin(host: host, endpoint: tree.endpoint, sessionName: row.name),

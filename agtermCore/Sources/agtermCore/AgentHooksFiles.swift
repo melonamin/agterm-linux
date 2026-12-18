@@ -99,8 +99,15 @@ public struct AgentHooksFiles {
         public let pi: PiResult
         public let agy: AgyResult
         public let copilot: CopilotResult
+        /// interruptSkipped is a merge that left no agterm `Interrupt` entry: no readable version of 2.1.101 or later,
+        /// and none from an earlier install.
+        public let interruptSkipped: Bool
+        /// rcSkipped is the shell config files left alone because they could not be read, relative to the home.
+        public let rcSkipped: [String]
 
-        public var isWarning: Bool { settingsSkipped || codex.isWarning || pi.isWarning || agy.isWarning || copilot.isWarning }
+        public var isWarning: Bool {
+            settingsSkipped || !rcSkipped.isEmpty || codex.isWarning || pi.isWarning || agy.isWarning || copilot.isWarning
+        }
     }
 
     public let source: URL
@@ -129,17 +136,19 @@ public struct AgentHooksFiles {
     public static func destination(home: URL) -> URL { home.appendingPathComponent(".config/agterm/agent-status") }
 
     /// install runs every step but OpenCode's; each reports its own result, so one refused config never hides another.
-    /// `jqAvailable` false skips the Codex merge as `.noJq`.
-    public func install(jqAvailable: Bool = true) throws -> Outcome {
+    /// `jqAvailable` false skips the Codex merge as `.noJq`; `claudeVersion` is `claude --version`'s output, nil when unread.
+    public func install(jqAvailable: Bool = true, claudeVersion: String? = nil) throws -> Outcome {
         try copyScripts()
         try bakeToolPath()
-        let settingsSkipped = try mergeClaudeSettings()
-        try appendShellRC()
+        let writesInterrupt = AgentHooksInstall.claudeReadsUnknownHookEvents(versionOutput: claudeVersion)
+        let claude = try mergeClaudeSettings(writesInterrupt: writesInterrupt)
+        let rcSkipped = try appendShellRC()
         let codex = try mergeCodexConfig(jqAvailable: jqAvailable)
         let pi = try installPiExtension()
         let agy = mergeAgyHooks()
         let copilot = installCopilotHooks()
-        return Outcome(settingsSkipped: settingsSkipped, codex: codex, pi: pi, agy: agy, copilot: copilot)
+        return Outcome(settingsSkipped: claude.skipped, codex: codex, pi: pi, agy: agy, copilot: copilot,
+                       interruptSkipped: !claude.skipped && !claude.holdsInterrupt, rcSkipped: rcSkipped)
     }
 
     private func copyScripts() throws {
@@ -150,10 +159,10 @@ public struct AgentHooksFiles {
         try DirectoryCopy.copy(source, to: destination)
     }
 
-    // the Claude adapter never calls agtermctl, it execs the generic wrapper, which carries the baked path
+    // the Claude status adapter never calls agtermctl, it execs the generic wrapper, which carries the baked path
     private func bakeToolPath() throws {
         guard let toolPath else { return }
-        for name in [AgentHooksInstall.wrapperName, AgentHooksInstall.codexWrapperName] {
+        for name in [AgentHooksInstall.wrapperName, AgentHooksInstall.codexWrapperName, AgentHooksInstall.claudeQuestionName] {
             let wrapper = destination.appendingPathComponent(name)
             let original = try String(contentsOf: wrapper, encoding: .utf8)
             let mode = AgentHooksInstall.posixMode(ofFile: (Self.symlinkTarget(of: wrapper) ?? wrapper).path)
@@ -186,39 +195,50 @@ public struct AgentHooksFiles {
         }
     }
 
-    /// mergeClaudeSettings returns true when the merge was skipped (unreadable or invalid JSON) and the file left alone.
-    private func mergeClaudeSettings() throws -> Bool {
+    /// mergeClaudeSettings reports a skipped merge (unreadable or invalid JSON, the file left alone) and whether the
+    /// resulting settings hold an agterm `Interrupt` entry.
+    private func mergeClaudeSettings(writesInterrupt: Bool) throws -> (skipped: Bool, holdsInterrupt: Bool) {
         let claudeDir = home.appendingPathComponent(".claude")
         let settings = claudeDir.appendingPathComponent("settings.json")
         let existing: String?
-        do { existing = try Self.readExisting(at: settings) } catch { return true }
+        do { existing = try Self.readExisting(at: settings) } catch { return (true, false) }
         let merged: (json: String, changed: Bool)
         do {
-            merged = try AgentHooksInstall.mergeClaudeSettings(existing: existing, scriptDir: destination.path)
+            merged = try AgentHooksInstall.mergeClaudeSettings(existing: existing, scriptDir: destination.path,
+                                                               writesInterrupt: writesInterrupt)
         } catch AgentHooksInstall.MergeError.malformedExistingSettings {
-            return true
+            return (true, false)
         }
-        guard merged.changed else { return false }
+        let holdsInterrupt = AgentHooksInstall.claudeSettingsHoldInterrupt(merged.json, scriptDir: destination.path)
+        guard merged.changed else { return (false, holdsInterrupt) }
         try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
         let mode = AgentHooksInstall.posixMode(ofFile: (Self.symlinkTarget(of: settings) ?? settings).path)
         // the .bak sits beside the link, never inside the dotfiles directory it resolves into
         if let existing { try AgentHooksInstall.writeFile(existing, toPath: AgentHooksInstall.backupPath(for: settings.path), posixMode: mode) }
         try writePreservingSymlink(merged.json, to: settings, posixMode: mode)
-        return false
+        return (false, holdsInterrupt)
     }
 
-    private func appendShellRC() throws {
+    private func appendShellRC() throws -> [String] {
+        var skipped: [String] = []
         for name in [".zshrc", ".bashrc", ".config/fish/config.fish"] {
             let rc = home.appendingPathComponent(name)
             let fish = name.hasSuffix(".fish")
             if fish, !FileManager.default.fileExists(atPath: rc.deletingLastPathComponent().path) { continue }
-            let existing = (try? String(contentsOf: rc, encoding: .utf8)) ?? ""
+            let existing: String
+            do {
+                existing = try Self.readExisting(at: rc) ?? ""
+            } catch {
+                skipped.append(name)
+                continue
+            }
             let scriptName = fish ? AgentHooksInstall.fishIntegrationRelativePath : AgentHooksInstall.integrationRelativePath
             let result = AgentHooksInstall.appendShellRC(existing: existing, scriptDir: destination.path, scriptName: scriptName)
             guard result.changed else { continue }
             let mode = AgentHooksInstall.posixMode(ofFile: (Self.symlinkTarget(of: rc) ?? rc).path)
             try writePreservingSymlink(result.contents, to: rc, posixMode: mode)
         }
+        return skipped
     }
 
     // an unmarked same-named extension is user-owned and left alone; no backup, the extension carries no user state
@@ -391,11 +411,24 @@ public struct AgentHooksFiles {
 extension AgentHooksFiles.Outcome {
     /// claudeText is the one-line report of the Claude Code settings merge.
     public var claudeText: String {
-        settingsSkipped
-            ? "Your ~/.claude/settings.json couldn't be safely read or merged, so the Claude Code hooks were NOT added "
-              + "(the file was left untouched). It is unreadable, not valid JSON, or has a hooks entry in a shape we "
-              + "don't recognize. Fix it and run this again, or add the hooks manually."
-            : "Claude Code hooks merged into ~/.claude/settings.json."
+        if settingsSkipped {
+            return "Your ~/.claude/settings.json couldn't be safely read or merged, so the Claude Code hooks were NOT added "
+                + "(the file was left untouched). It is unreadable, not valid JSON, or has a hooks entry in a shape we "
+                + "don't recognize. Fix it and run this again, or add the hooks manually."
+        }
+        guard interruptSkipped else { return "Claude Code hooks merged into ~/.claude/settings.json." }
+        return "Claude Code hooks merged into ~/.claude/settings.json; the interrupt hook was not added, since it needs "
+            + "Claude Code 2.1.101 or later on your PATH. Run this again after upgrading Claude Code or putting it on PATH."
+    }
+
+    /// rcText is the one-line report of the shell integration's source line.
+    public var rcText: String {
+        if rcSkipped.isEmpty {
+            return "The source line is in ~/.zshrc and ~/.bashrc (and ~/.config/fish/config.fish if ~/.config/fish exists)."
+        }
+        let names = rcSkipped.map { "~/" + $0 }.joined(separator: ", ")
+        return "The source line was NOT added to \(names), which couldn't be read as UTF-8 text and was left untouched. "
+            + "Check the file's permissions and encoding, then run this again."
     }
 }
 

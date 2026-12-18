@@ -153,25 +153,7 @@ struct agtermApp: App {
             return library.store(for: target.windowID)?.session(withID: target.sessionID)?.displayName
         }
         controlServer.installRemoteLinkClicks()
-        LinkOpener.shared.overlay = { [weak controlServer] url, session, percent in
-            controlServer?.openLinkOverlay(url, session: session, sizePercent: percent) ?? false
-        }
-        LinkOpener.shared.image = { [weak controlServer] url, session, done in
-            guard let controlServer else { return done(false) }
-            controlServer.openImageLink(url, session: session, completion: done)
-        }
-        LinkOpener.shared.markdown = { [weak controlServer] url, session, percent, done in
-            guard let controlServer else { return done(false) }
-            controlServer.openMarkdownLink(url, session: session, sizePercent: percent, completion: done)
-        }
-        LinkOpener.shared.text = { [weak controlServer] link, done in
-            guard let controlServer else { return done(false) }
-            controlServer.openTextLink(link, completion: done)
-        }
-        LinkOpener.shared.document = { [weak controlServer] url, session, percent, done in
-            guard let controlServer else { return done(false) }
-            controlServer.openDocumentLink(url, session: session, sizePercent: percent, completion: done)
-        }
+        controlServer.installLinkOpeners()
         PasteTransfer.shared.text = { [weak controlServer] offer, surface in
             guard let controlServer else { return .failure(PasteFailure("control server is gone")) }
             return await controlServer.pasteText(offer, for: surface)
@@ -201,13 +183,13 @@ struct agtermApp: App {
                 }))
         _customCommandRunner = State(initialValue: customCommandRunner)
         LinkOpener.shared.opener = { settingsModel.keymap.opener(forFile: $0) }
-        LinkOpener.shared.runOpener = { [weak customCommandRunner] rule, file, surface in
-            customCommandRunner?.runOpener(rule, path: file.path, surface: surface)
+        LinkOpener.shared.runOpener = { [weak customCommandRunner] rule, location, surface in
+            customCommandRunner?.runOpener(rule, location: location, surface: surface)
         }
         controlServer.remoteOpeners.rules = { settingsModel.keymap.openers }
-        controlServer.remoteOpeners.launch = { [weak customCommandRunner] rule, file, surface, host in
+        controlServer.remoteOpeners.launch = { [weak customCommandRunner] rule, location, surface, host in
             guard let customCommandRunner else { return "no command runner" }
-            return customCommandRunner.runOpener(rule, path: file.path, surface: surface, host: host)
+            return customCommandRunner.runOpener(rule, location: location, surface: surface, host: host)
         }
         let openerStaging = controlServer.remoteOpeners.staging
         Task.detached(priority: .utility) { openerStaging.sweep() }
@@ -226,10 +208,13 @@ struct agtermApp: App {
         _wakeObserver = State(initialValue: SystemWakeObserver())
         _linkObserver = State(initialValue: RemoteLinkObserver { [weak controlServer] in
             controlServer?.retryRemoteLinksNow()
+            settingsModel.remotes.recheck()
         })
         // the library restored the model and ran the reap inside its init, and no window has mounted yet;
         // arm records expectations only, so nothing here waits on a view.
         if !Self.isHostedUnitTest {
+            ForegroundAutosave(library: library, zmxForeground: restored.daemonForeground,
+                               restoreMode: { settingsModel.settings.effectiveRestoreMode }).start()
             let plan = library.launchSpawnPlan()
             spawnRegistry.pacer.arm(order: plan.order, burst: plan.burst)
             spawnRegistry.pacer.onDrain = { drained in
@@ -259,7 +244,7 @@ struct agtermApp: App {
                                               env: surfaceEnv(for: $0, pane: .right), services: surfaceServices)
                     },
                     makeOverlaySurface: {
-                        Self.makeOverlaySurface(for: $0, store: $1, pane: $2, env: surfaceEnv(for: $0))
+                        Self.makeOverlaySurface(for: $0, store: $1, pane: $2, env: surfaceEnv(for: $0), library: library)
                     },
                     makeScratchSurface: { session, store in
                         // suppress the scratch's creation autoFocus when a caller's program overlay or the
@@ -605,6 +590,7 @@ struct agtermApp: App {
             Self.persistFontSize(size, from: view, store: store, sessionID: sessionID)
         }
         Self.wireSearchCallbacks(view, store: store, sessionID: sessionID, actions: services.actions)
+        Self.wireProgress(view, sessionID: sessionID, library: services.library)
         // a remote pane draws its own notice over the kept screen, so Ghostty's prompt text stays off it
         view.consumesHeldExit = session.remoteHost != nil
         // a fresh attach owes nothing to an earlier one's end; a reopened catalog pane keeps its identity
@@ -617,6 +603,7 @@ struct agtermApp: App {
             if let pane = UUID(uuidString: view.paneToken),
                view.session?.surface === view || view.session?.splitSurface === view {
                 RemoteReconnectBook.shared.cancel(pane: pane)
+                store.clearProgress(token: view.paneToken, reason: .exited)
             }
             Self.remotePaneStopped(view, store: store, sessionID: sessionID, library: services.library,
                                    attach: services.actions.remoteAttacher as? RemoteAttachLines)
@@ -655,6 +642,7 @@ struct agtermApp: App {
             session.searchSelected = nil
             session.searchSurface = nil
         }
+        store.clearProgress(token: old.paneToken, reason: .replaced)
         if old.isSplitPane { session.splitSurface = view } else { session.surface = view }
         if spawnFirst {
             view.frame = old.frame.isEmpty ? NSRect(x: 0, y: 0, width: 800, height: 600) : old.frame
@@ -848,7 +836,7 @@ struct agtermApp: App {
     /// ran. Its body file is the helper's only input, deleted with the surface like the exit-code file.
     @MainActor
     static func makeOverlaySurface(for session: Session, store: AppStore, pane: OverlayPane?,
-                                   env: [String: String]) -> GhosttySurfaceView {
+                                   env: [String: String], library: WindowLibrary) -> GhosttySurfaceView {
         let sessionID = session.id
         let spec = Self.overlaySpec(for: session, pane: pane)
         // the session-wide slot's occupant decides passivity; the body file is what that occupant needs
@@ -889,7 +877,10 @@ struct agtermApp: App {
             }
             view.onExitCodeCaptured = { store.recordPaneOverlayExit(sessionID, pane: livePane(), code: $0) }
             view.onExit = { store.closePaneOverlay(sessionID, pane: livePane()) }
-            view.onExitHeld = { store.replicaOverlayHeld(forSession: sessionID, pane: livePane()) }
+            view.onExitHeld = { [weak view] in
+                if let view { store.clearProgress(token: view.progressToken, reason: .exited) }
+                store.replicaOverlayHeld(forSession: sessionID, pane: livePane())
+            }
             // a PANE overlay tracks its pane's focus like the pane itself does: clicking it moves
             // `splitFocused`, so the deck's per-pane focus gate keeps it active instead of resigning first
             // responder on the next update, and `focusedOverlayPane` (⌘W rung, search, `topmostSurface`)
@@ -905,8 +896,13 @@ struct agtermApp: App {
                 view.onExitCodeCaptured = { store.recordOverlayExit(sessionID, code: $0) }
             }
             view.onExit = { store.closeOverlay(sessionID) }
-            view.onExitHeld = { store.replicaOverlayHeld(forSession: sessionID, pane: nil) }
+            view.onExitHeld = { [weak view] in
+                if let view { store.clearProgress(token: view.progressToken, reason: .exited) }
+                store.replicaOverlayHeld(forSession: sessionID, pane: nil)
+            }
         }
+        // the HUD's helper is the app's own painter and never reports
+        if !isHud { Self.wireProgress(view, sessionID: sessionID, library: library) }
         // typing is user activity: resets the auto-follow idle timer so an idle fire can't change the selection
         // (vanishing the overlay) mid-typing. destroySurface nils this, breaking the store->surface->closure cycle.
         view.onUserInput = { _ in store.noteUserActivity() }

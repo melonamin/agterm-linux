@@ -224,31 +224,121 @@ public final class ZmxLeadBook {
     }
 }
 
+/// RemoteWork is the kind of work an origin hands to a viewer, which decides the viewers that can take it.
+enum RemoteWork {
+    case ask, statusSound, overlay, pick
+    case page(RemotePageNeeds)
+}
+
+/// RemotePageNeeds is what a page asks of the viewer showing it; with no source, whatever its source needs is not judged.
+struct RemotePageNeeds {
+    var source: PresentationPageSource?
+    var log = false
+    var accepts = false
+}
+
+extension PresentationPage {
+    var needs: RemotePageNeeds { RemotePageNeeds(source: source, log: textLog != nil, accepts: acceptFiles == true) }
+}
+
+extension PresentationHub {
+    /// takes is whether viewer `owner` is one `work` may go to at all: a viewer listing `asks.only` takes asks, status
+    /// sounds and the pages it can show, never an overlay or a pick.
+    func takes(_ work: RemoteWork, owner: Int) -> Bool {
+        guard supports(Self.asksOnlyKind, owner: owner) else { return true }
+        switch work {
+        case .ask, .statusSound: return true
+        case .page(let needs): return presenterShows(needs, owner: owner)
+        case .overlay, .pick: return false
+        }
+    }
+
+    /// presenterShows is whether viewer `owner` speaks the page frames and, for a content page, its sources; a log page
+    /// also needs live text pages, which an older viewer would show as a static page, and an accepting page `page.accept`.
+    func presenterShows(_ needs: RemotePageNeeds, owner: Int) -> Bool {
+        guard Self.pageKinds.allSatisfy({ supports($0, owner: owner) }) else { return false }
+        if needs.log, !supports(Self.pageTextKind, owner: owner) { return false }
+        if needs.accepts, !supports(Self.pageAcceptKind, owner: owner) { return false }
+        if needs.source?.isContent == true, !supports(Self.pageContentKind, owner: owner) { return false }
+        if case .document? = needs.source { return supports(Self.pageDocumentKind, owner: owner) }
+        if case .pdf? = needs.source { return supports(Self.pagePdfKind, owner: owner) }
+        if case .forwarded? = needs.source { return supports(Self.pageForwardKind, owner: owner) }
+        return true
+    }
+}
+
 extension AppStore {
     /// presentsRemotely is whether a session effect goes to a viewer: always when headless, else when it follows.
     func presentsRemotely(_ session: Session, paneIdentity: UUID?) -> Bool {
         headless || session.followsRemotely(paneIdentity: paneIdentity)
     }
 
-    /// remoteRecipient is the token of the viewer new work for `paneIdentity` of `session`, or for the whole session
+    /// remoteRecipient is the token of the viewer new `work` for `paneIdentity` of `session`, or for the whole session
     /// when nil, goes to; nil keeps it on this Mac or, headless, holds it for a viewer to come.
-    func remoteRecipient(_ session: Session, paneIdentity: UUID?) -> Int? {
-        guard let hub = presentationHub, presentsRemotely(session, paneIdentity: paneIdentity) else { return nil }
-        return hub.route(session: session.id, pane: paneIdentity ?? session.paneIdentity)
+    func remoteRecipient(_ session: Session, paneIdentity: UUID?, for work: RemoteWork) -> Int? {
+        recipient(session, paneIdentity: paneIdentity, for: work, held: false)
     }
 
-    /// pendingRecipient is `remoteRecipient` for work a headless origin holds, nil when that viewer cannot take held
-    /// work and its job tokens; an older one sees only what opens while it is connected.
-    func pendingRecipient(_ session: Session, paneIdentity: UUID?) -> Int? {
-        guard let owner = remoteRecipient(session, paneIdentity: paneIdentity), takesHeldWork(owner) else { return nil }
+    /// pendingRecipient is `remoteRecipient` for `work` already open, nil when that viewer cannot take held work; an
+    /// older one sees only what opens while it is connected.
+    func pendingRecipient(_ session: Session, paneIdentity: UUID?, for work: RemoteWork) -> Int? {
+        guard let owner = recipient(session, paneIdentity: paneIdentity, for: work, held: true), takesHeld(work, owner) else { return nil }
         return owner
+    }
+
+    // a viewer that cannot take this work is passed over: a Mac keeps the work, its own pane being the one the viewer
+    // covered, and a headless origin gives it to the next viewer able to take it
+    private func recipient(_ session: Session, paneIdentity: UUID?, for work: RemoteWork, held: Bool) -> Int? {
+        let pane = paneIdentity ?? session.paneIdentity
+        guard let hub = presentationHub, presentsRemotely(session, paneIdentity: paneIdentity),
+              let routed = hub.route(session: session.id, pane: pane) else { return nil }
+        if hub.takes(work, owner: routed) { return routed }
+        guard headless else { return nil }
+        return hub.route(session: session.id, pane: pane) { takesInstead(work, $0) && (!held || takesHeld(work, $0)) }
+    }
+
+    /// leadRecipient is the viewer newest leading `pane` of `session` that `work` already open moves to, nil when it
+    /// stays where it is: on a Mac, as long as the newest one cannot take this work.
+    func leadRecipient(session: UUID, pane: UUID, for work: RemoteWork) -> Int? {
+        guard let hub = presentationHub, let claimant = hub.leadClaimant(session: session, pane: pane) else { return nil }
+        if hub.takes(work, owner: claimant) { return takesHeld(work, claimant) ? claimant : nil }
+        guard headless else { return nil }
+        return hub.leadClaimant(session: session, pane: pane) { takesInstead(work, $0) && takesHeld(work, $0) }
+    }
+
+    /// takesInstead is whether viewer `owner` can stand in for one that cannot take `work`.
+    private func takesInstead(_ work: RemoteWork, _ owner: Int) -> Bool {
+        guard let hub = presentationHub, hub.takes(work, owner: owner) else { return false }
+        switch work {
+        case .page(let needs): return hub.presenterShows(needs, owner: owner)
+        case .pick: return hub.supports("pick.request", owner: owner)
+        case .ask, .statusSound, .overlay: return true
+        }
+    }
+
+    /// takesHeld is whether viewer `owner` can be handed `work` already open.
+    private func takesHeld(_ work: RemoteWork, _ owner: Int) -> Bool {
+        switch work {
+        case .ask: return takesHeldAsk(owner)
+        case .page(let needs): return takesHeldPage(needs, owner)
+        case .statusSound, .overlay, .pick: return takesHeldWork(owner)
+        }
+    }
+
+    /// takesHeldPage is whether viewer `owner` can be handed a page already open, which carries no job token.
+    func takesHeldPage(_ needs: RemotePageNeeds, _ owner: Int) -> Bool {
+        takesHeldAsk(owner) && presentationHub?.presenterShows(needs, owner: owner) == true
     }
 
     /// takesHeldWork is whether viewer `owner` can be handed work already open, which reaches it in a pending batch
     /// and may carry a job token.
     func takesHeldWork(_ owner: Int) -> Bool {
-        guard let hub = presentationHub else { return false }
-        return hub.supports(PresentationHub.pendingSnapshotKind, owner: owner) && hub.supports(PresentationHub.jobTokenKind, owner: owner)
+        takesHeldAsk(owner) && presentationHub?.supports(PresentationHub.jobTokenKind, owner: owner) == true
+    }
+
+    /// takesHeldAsk is whether viewer `owner` can be handed an ask already open, which carries no job token.
+    func takesHeldAsk(_ owner: Int) -> Bool {
+        presentationHub?.supports(PresentationHub.pendingSnapshotKind, owner: owner) == true
     }
 }
 

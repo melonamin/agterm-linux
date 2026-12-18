@@ -108,15 +108,20 @@ extension ControlServer {
     }
 
     /// runRemoteRoute answers a routed request with the server's reply; a created row is selected once it arrives.
-    func runRemoteRoute(_ route: RemoteRoute) async -> ControlResponse {
+    func runRemoteRoute(_ route: RemoteRoute, recordsHistory: Bool = false) async -> ControlResponse {
         switch route {
         case .refused(let response):
             return response
         case .send(let actions, let prepared, let select):
             defer { refreshWindowCache() }
-            let reply = await actions.send(prepared, selectingCreated: select)
+            let reply = await actions.send(prepared, selectingCreated: select, recordsHistory: recordsHistory)
             if case .newPage = prepared.operation, reply.ok, let page = reply.result?.pageID.flatMap(UUID.init(uuidString:)) {
                 forwardedPages[page] = actions.mirror.host
+            }
+            // a catalog row's pane carries the server's own pane id, so the receipt names it as this Mac does
+            if case .restart(let id, _, _) = prepared.operation, reply.ok,
+               let pane = reply.result?.restart.flatMap({ UUID(uuidString: $0.paneID) }) {
+                leadRestartedPane(pane, session: id)
             }
             return reply
         case .recent(let actions, let clear):
@@ -124,10 +129,10 @@ extension ControlServer {
         case .pageResult(let host, let page):
             return await serverPageResult(page, host: host)
         case .attached(let plan):
-            return await runAttached(plan)
+            return await runAttached(plan, recordsHistory: recordsHistory)
         case .reopenAttached(let id, let window):
             defer { refreshWindowCache() }
-            return await reopenAttached(id, window: window)
+            return await reopenAttached(id, window: window, recordsHistory: recordsHistory)
         }
     }
 

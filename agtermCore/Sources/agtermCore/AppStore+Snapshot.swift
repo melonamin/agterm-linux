@@ -13,7 +13,9 @@ extension AppStore {
     public func snapshot() -> Snapshot {
         let workspaceSnapshots = workspaces.map { workspace in
             var saved = workspaceSnapshot(workspace)
+            #if !os(iOS)
             saved.attached = attachedSnapshots(of: workspace)
+            #endif
             return saved
         }
         // TREE order keeps the on-disk list deterministic (not the Set's hash order); an unmarked store omits
@@ -52,14 +54,14 @@ extension AppStore {
         }
         return SessionSnapshot(id: session.id, paneIdentity: session.paneIdentity,
                         splitPaneIdentity: session.hasSplit ? session.splitPaneIdentity : nil,
-                        customName: session.customName, cwd: session.currentCwd ?? session.initialCwd,
+                        customName: session.customName, cwd: session.effectiveCwd,
                         isSplit: session.isSplit, hasSplit: session.hasSplit ? true : nil,
                         splitAxis: session.hasSplit ? session.splitAxis : nil,
                         fontSize: session.fontSize,
                         splitCwd: session.splitCwd ?? session.initialSplitCwd, splitRatio: session.splitRatio,
                         flagged: session.flagged,
-                        foregroundCommand: session.foregroundCommand,
-                        splitForegroundCommand: session.splitForegroundCommand,
+                        foregroundCommand: session.savedForegroundCommand(of: .left),
+                        splitForegroundCommand: session.savedForegroundCommand(of: .right),
                         initialCommand: session.initialCommand, commandWait: session.commandWait ? true : nil,
                         splitInitialCommand: session.splitInitialCommand,
                         splitCommandWait: session.splitCommandWait ? true : nil,
@@ -93,10 +95,9 @@ extension AppStore {
     }
 
     /// Rebuilds one session from its snapshot. `launchRestore` marks an APP-BOOTSTRAP restore, the only path
-    /// allowed to arm anything executable: the captured foreground commands (persisted only by an app-exit
-    /// capture, but a stale file could still carry one — a mid-run reopen must never replay a command
-    /// without any quit) and the persisted `restoreCommand`. It defaults to false so any other rebuild
-    /// (a mid-process window reload, Reopen Closed Item) comes back with nothing armed.
+    /// allowed to arm anything executable: the captured foreground commands (a file carries them mid-run too, and a
+    /// reopen must never replay a command whose program may still be running) and the persisted `restoreCommand`.
+    /// It defaults to false so any other rebuild (a mid-process window reload, Reopen Closed Item) comes back with nothing armed.
     ///
     /// Everything armed goes to a TRANSIENT slot the surface factory consumes, never to the persisted
     /// field: `snapshot()` serializes those, so arming one would let any save before the surface spawns
@@ -144,6 +145,8 @@ extension AppStore {
             session.pendingRestoreCommand = snapshot.restoreCommand
             if hasSplit {
                 session.pendingSplitForegroundCommand = snapshot.splitForegroundCommand
+                // without a directory of its own a split starts wherever the main pane is once it is shown
+                if snapshot.splitForegroundCommand != nil { session.initialSplitCwd = snapshot.splitCwd ?? snapshot.cwd }
                 session.pendingSplitRestoreCommand = session.splitRestoreCommand
             }
         }
@@ -175,9 +178,9 @@ extension AppStore {
         }
     }
 
+    // ungrouped: `placeReopenedCompanions` regroups after resolving links, which a regroup here would clear first
     func workspace(from snapshot: WorkspaceSnapshot) -> Workspace {
-        Workspace(id: snapshot.id, name: snapshot.name,
-                  sessions: Self.regroupedCompanions(snapshot.sessions.map { session(from: $0) }),
+        Workspace(id: snapshot.id, name: snapshot.name, sessions: snapshot.sessions.map { session(from: $0) },
                   isExpanded: !(snapshot.collapsed ?? false), tint: snapshot.tint, isRoot: snapshot.root == true)
     }
 
@@ -203,7 +206,11 @@ extension AppStore {
             let local = workspaceSnapshot.sessions
                 .filter { seenSessionIDs.insert($0.id).inserted }
                 .map { session(from: $0, launchRestore: launchRestore) }
+            #if os(iOS)
+            let sessions = local
+            #else
             let sessions = placingAttached(workspaceSnapshot.attached, among: local, seen: &seenSessionIDs)
+            #endif
             if let existing = restored.firstIndex(where: { $0.id == workspaceSnapshot.id || (workspaceSnapshot.root == true && $0.isRoot) }) {
                 restored[existing].sessions.append(contentsOf: sessions)
                 return

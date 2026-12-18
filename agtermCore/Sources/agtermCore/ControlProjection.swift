@@ -18,6 +18,8 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
     /// does not lead is covered and its reads come from the daemon. Nil until the pane's zmx reports a
     /// role, which a zmx or an origin without explicit leadership never does.
     public let lead: ZmxLeadRole?
+    /// device is what leads this pane when that is not a Mac, `iphone`; omitted otherwise and while this Mac leads it.
+    public let device: String?
     /// reconnect is present while this pane's ssh lost its connection and the app waits to attach it
     /// again, omitted otherwise.
     public let reconnect: ControlReconnect?
@@ -29,25 +31,30 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
     public let pendingMessages: Int?
     /// remote is true when this pane's next ask, overlay or page goes to an attached Mac, omitted otherwise.
     public let remote: Bool?
+    /// originPaneID is the origin's id for a left or right pane of a row attached from another host, the id its
+    /// daemon is named after there; omitted for a local pane and a server window's row.
+    public let originPaneID: String?
 
     public init(id: String, kind: String, active: Bool, visible: Bool) {
         self.init(id: id, kind: kind, active: active, visible: visible, backedByZmx: nil)
     }
 
     public init(id: String, kind: String, active: Bool, visible: Bool, backedByZmx: Bool?,
-                lead: ZmxLeadRole? = nil, reconnect: ControlReconnect? = nil, attachEnded: Bool? = nil,
-                paneID: String? = nil, pendingMessages: Int? = nil, remote: Bool? = nil) {
+                lead: ZmxLeadRole? = nil, device: String? = nil, reconnect: ControlReconnect? = nil, attachEnded: Bool? = nil,
+                paneID: String? = nil, pendingMessages: Int? = nil, remote: Bool? = nil, originPaneID: String? = nil) {
         self.id = id
         self.kind = kind
         self.active = active
         self.visible = visible
         self.backedByZmx = backedByZmx
         self.lead = lead
+        self.device = device
         self.reconnect = reconnect
         self.attachEnded = attachEnded
         self.paneID = paneID
         self.pendingMessages = pendingMessages
         self.remote = remote
+        self.originPaneID = originPaneID
     }
 }
 
@@ -420,6 +427,8 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
     /// hidden local slot still counts in `overlay` and `paneOverlays`, which report occupancy; a remote page
     /// is listed when the presenting Mac reports it hidden.
     public let hiddenOverlays: [String]?
+    /// progress lists each terminal's published OSC 9;4 report, panes then overlays; omitted when none reports.
+    public let progress: [ControlPaneProgress]?
 
     public init(id: String, name: String, cwd: String, title: String? = nil, active: Bool, split: Bool,
                 hasSplit: Bool? = nil, backedByZmx: Bool?, splitAxis: String? = nil,
@@ -445,7 +454,9 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
                 remoteOverlays: [ControlRemoteOverlayNode]? = nil, htmlOverlays: [ControlHtmlOverlayNode]? = nil,
                 hiddenOverlays: [String]? = nil, lastSelectedAt: Double? = nil,
                 tint: String? = nil, tintOn: [String]? = nil, parent: String? = nil, collapsed: Bool? = nil,
-                content: String? = nil, info: SessionInfo? = nil, remoteSessionID: String? = nil, followsCompanions: Bool? = nil) {
+                content: String? = nil, info: SessionInfo? = nil, remoteSessionID: String? = nil, followsCompanions: Bool? = nil,
+                progress: [ControlPaneProgress]? = nil) {
+        self.progress = progress
         self.remoteSessionID = remoteSessionID
         self.followsCompanions = followsCompanions
         self.content = content
@@ -528,7 +539,7 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
 public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// pane is the pane role, omitted for the session-wide slot.
     public let pane: String?
-    /// file, url, image, markdown, document and text name the source; exactly one is set.
+    /// file, url, image, markdown, document, pdf and text name the source; exactly one is set.
     public let file: String?
     /// cwd is a file page's read grant, omitted when it has none.
     public let cwd: String?
@@ -537,6 +548,8 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     public let markdown: String?
     /// document is an HTML file a terminal click opened, shown with no file grant or bridge.
     public let document: String?
+    /// pdf is a PDF file shown by WebKit's PDF view, with no file grant or bridge.
+    public let pdf: String?
     public let text: ControlTextOverlayNode?
     /// state is `loading`, `loaded` or `failed`.
     public let state: String
@@ -550,6 +563,9 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     public let navigation: Bool?
     /// javascript says whether the page may run its own scripts.
     public let javascript: Bool
+    /// acceptFiles says whether the page receives the paths of files dropped or pasted on it. Always present; an
+    /// absent key decodes as false, since an older running server omits it.
+    public let acceptFiles: Bool
     /// chromeless says whether the page shows without its identity strip. Always present; an absent key
     /// decodes as false, since an older running server omits it.
     public let chromeless: Bool
@@ -575,9 +591,10 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     public let clicked: Bool?
 
     public init(pane: String?, file: String? = nil, cwd: String? = nil, url: String? = nil, image: String? = nil,
-                markdown: String? = nil, document: String? = nil, text: ControlTextOverlayNode? = nil, state: String,
+                markdown: String? = nil, document: String? = nil, pdf: String? = nil, text: ControlTextOverlayNode? = nil, state: String,
                 error: String?, page: String? = nil, title: String? = nil, canGoBack: Bool? = nil,
-                canGoForward: Bool? = nil, navigation: Bool? = nil, javascript: Bool = false, chromeless: Bool = false,
+                canGoForward: Bool? = nil, navigation: Bool? = nil, javascript: Bool = false, acceptFiles: Bool = false,
+                chromeless: Bool = false,
                 zoom: Double? = nil, id: String? = nil, persistent: Bool = false, browse: Bool = false,
                 hidden: Bool? = nil, remote: Bool? = nil, replica: Bool? = nil, clicked: Bool? = nil) {
         self.id = id
@@ -592,6 +609,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         self.image = image
         self.markdown = markdown
         self.document = document
+        self.pdf = pdf
         self.text = text
         self.state = state
         self.error = error
@@ -601,6 +619,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         self.canGoForward = canGoForward
         self.navigation = navigation
         self.javascript = javascript
+        self.acceptFiles = acceptFiles
         self.chromeless = chromeless
         self.persistent = persistent
         self.browse = browse
@@ -608,8 +627,8 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case pane, file, cwd, url, image, markdown, document, text, state, error, page, title, canGoBack, canGoForward, navigation, javascript
-        case chromeless, persistent, browse, zoom, id, hidden, remote, replica, clicked
+        case pane, file, cwd, url, image, markdown, document, pdf, text, state, error, page, title, canGoBack, canGoForward, navigation, javascript
+        case acceptFiles, chromeless, persistent, browse, zoom, id, hidden, remote, replica, clicked
     }
 
     public init(from decoder: Decoder) throws {
@@ -621,6 +640,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         image = try c.decodeIfPresent(String.self, forKey: .image)
         markdown = try c.decodeIfPresent(String.self, forKey: .markdown)
         document = try c.decodeIfPresent(String.self, forKey: .document)
+        pdf = try c.decodeIfPresent(String.self, forKey: .pdf)
         text = try c.decodeIfPresent(ControlTextOverlayNode.self, forKey: .text)
         state = try c.decode(String.self, forKey: .state)
         error = try c.decodeIfPresent(String.self, forKey: .error)
@@ -630,6 +650,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         canGoForward = try c.decodeIfPresent(Bool.self, forKey: .canGoForward)
         navigation = try c.decodeIfPresent(Bool.self, forKey: .navigation)
         javascript = try c.decode(Bool.self, forKey: .javascript)
+        acceptFiles = try c.decodeIfPresent(Bool.self, forKey: .acceptFiles) ?? false
         chromeless = try c.decodeIfPresent(Bool.self, forKey: .chromeless) ?? false
         persistent = try c.decodeIfPresent(Bool.self, forKey: .persistent) ?? false
         browse = try c.decodeIfPresent(Bool.self, forKey: .browse) ?? false
@@ -651,11 +672,14 @@ public struct ControlRemoteOverlayNode: Codable, Sendable, Equatable {
     public let sizePercent: Int?
     /// pageID names the page the slot holds, the id `htmlOverlays` reports; omitted for a program overlay.
     public let pageID: String?
+    /// device names the phone holding the slot (`iphone`); omitted for a Mac viewer or a slot nobody holds.
+    public let device: String?
 
-    public init(pane: String?, sizePercent: Int?, pageID: String? = nil) {
+    public init(pane: String?, sizePercent: Int?, pageID: String? = nil, device: String? = nil) {
         self.pane = pane
         self.sizePercent = sizePercent
         self.pageID = pageID
+        self.device = device
     }
 }
 
@@ -785,6 +809,9 @@ public struct ControlTree: Codable, Sendable, Equatable {
     /// sidebarDensity is the app-wide row spacing, `SidebarDensity.rawValue` (`default` | `compact`), the same on
     /// every window's `tree`. The read side of `sidebar.density`.
     public let sidebarDensity: String?
+    /// sidebarWorkspaceWeight is the app-wide `SidebarWorkspaceWeight.rawValue` (`light` … `bold`), the
+    /// read side of `sidebar.workspace-weight`.
+    public let sidebarWorkspaceWeight: String?
     /// flaggedOrder is the window's saved flagged order as session ids, the flat and plain rows' order and the
     /// read side of `session.flag move`; omitted when nothing is flagged.
     public let flaggedOrder: [String]?
@@ -850,6 +877,11 @@ public struct ControlTree: Codable, Sendable, Equatable {
     /// snapshotUnsaved is true after this window's AppStore save fails until its next successful save,
     /// omitted otherwise. Per window, unlike `indexUnsaved`.
     public let snapshotUnsaved: Bool?
+    /// canGoBack and canGoForward say whether `session.go --to back|forward` has a reachable target in the
+    /// projected window's history. LIVE; nil from agterm-server, which serves no history navigation, and from an
+    /// older app.
+    public let canGoBack: Bool?
+    public let canGoForward: Bool?
 
     public init(workspaces: [ControlWorkspaceNode], idleMs: Int? = nil, autoFollowMs: Int? = nil,
                 attentionIncludesActive: Bool? = nil, attentionNavigationAcrossWindows: Bool? = nil,
@@ -861,10 +893,14 @@ public struct ControlTree: Codable, Sendable, Equatable {
                 dashboardFontMode: String? = nil, pickPending: String? = nil, askPending: String? = nil,
                 app: AppIdentity? = nil, liveReset: ControlLiveResetReadback? = nil,
                 indexUnsaved: Bool? = nil, snapshotUnsaved: Bool? = nil, linkOpenMode: String? = nil,
-                sidebarDensity: String? = nil) {
+                sidebarDensity: String? = nil, sidebarWorkspaceWeight: String? = nil, canGoBack: Bool? = nil,
+                canGoForward: Bool? = nil) {
         self.workspaces = workspaces
+        self.canGoBack = canGoBack
+        self.canGoForward = canGoForward
         self.snapshotUnsaved = snapshotUnsaved
         self.sidebarDensity = sidebarDensity
+        self.sidebarWorkspaceWeight = sidebarWorkspaceWeight
         self.linkOpenMode = linkOpenMode
         self.liveReset = liveReset
         self.indexUnsaved = indexUnsaved

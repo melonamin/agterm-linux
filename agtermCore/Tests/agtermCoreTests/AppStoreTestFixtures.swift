@@ -152,10 +152,12 @@ final class SpySurface: PaneRoleMutableSurface {
     var promotedCount = 0
     var assignedRoles: [SwappablePaneRole] = []
     var paneToken: String
+    lazy var progressToken: String = paneToken.isEmpty ? "overlay-\(UUID().uuidString)" : paneToken
     var backedByZmx: Bool
     /// Defaults to a live terminal, the state a surface parked in a session slot reaches a beat later; the
     /// stranded-slot cases set it false.
     var isRealized = true
+    var childExitHeld = false
     init(paneToken: String = "", backedByZmx: Bool = false) {
         self.paneToken = paneToken
         self.backedByZmx = backedByZmx
@@ -171,8 +173,9 @@ final class SpySurface: PaneRoleMutableSurface {
 let attachedEndpoint = ControlZmxEndpoint(executable: "/bin/zmx", socketDirectory: "/tmp/zmx")
 
 @MainActor func addAttachedRow(to store: AppStore, workspace: UUID, host: String = "box", origin: String = "o1",
-                               page: Bool = false, split: Bool = false, catalogOwned: Bool = false) throws -> Session {
-    let row = try #require(store.addSession(toWorkspace: workspace, cwd: "/a", remoteHost: host, remoteSessionID: origin,
+                               page: Bool = false, split: Bool = false, catalogOwned: Bool = false, version: Int? = 1,
+                               cwd: String = "/a") throws -> Session {
+    let row = try #require(store.addSession(toWorkspace: workspace, cwd: cwd, remoteHost: host, remoteSessionID: origin,
                                             content: page ? .page : .terminal))
     var daemons: [UUID: String] = page ? [:] : [row.paneIdentity: ZmxSupport.daemonName(for: UUID())]
     if split {
@@ -181,7 +184,7 @@ let attachedEndpoint = ControlZmxEndpoint(executable: "/bin/zmx", socketDirector
         row.splitPaneIdentity = splitPane
         daemons[splitPane] = ZmxSupport.daemonName(for: UUID())
     }
-    store.bindRemote(RemoteBinding(remoteSessionID: origin, daemonsByLocalPane: daemons, presentationVersion: 1,
+    store.bindRemote(RemoteBinding(remoteSessionID: origin, daemonsByLocalPane: daemons, presentationVersion: version,
                                    origin: RemoteBinding.Origin(host: host, endpoint: attachedEndpoint, sessionName: origin),
                                    catalogOwned: catalogOwned),
                      forSession: row.id)

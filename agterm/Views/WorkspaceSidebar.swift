@@ -102,7 +102,7 @@ struct WorkspaceSidebar: NSViewRepresentable {
         _ = store.workspaces.map {
             ($0.id, $0.name, $0.unseenCount, $0.tint, $0.sessions.map {
                 ($0.id, $0.displayName, $0.hasSplit, $0.splitAxis, $0.unseenCount, $0.agentIndicator, $0.flagged,
-                 $0.remoteConnection, $0.tint, $0.effectiveInfo, $0.ended)
+                 $0.remoteConnection, $0.tint, $0.effectiveInfo, $0.ended, store.shownProgress(of: $0))
             })
         }
         _ = store.selectedSessionID
@@ -148,6 +148,9 @@ struct WorkspaceSidebar: NSViewRepresentable {
         /// so the mount's own rebuild counts as rendered. A change to either swaps the whole data source.
         private var lastMode: SidebarMode = .tree
         private var lastFlaggedLayout: FlaggedViewLayout?
+        /// The next rebuild reloads every row rather than applying rows in place: the first build has no loaded
+        /// outline to edit, and a metrics change must re-run the cell builder for rows that stay.
+        private var needsFullReload = true
         /// Workspace ids the user has expanded, tracked via the expand/collapse callbacks. The source of
         /// truth for restoring expansion on rebuild: NSOutlineView discards its own expansion state for
         /// items it no longer renders: the flat flagged list drops every workspace node, and the flagged tree
@@ -201,14 +204,13 @@ struct WorkspaceSidebar: NSViewRepresentable {
         /// reconcile reloads only the rows whose content changed. An absent key ≠ any real content.
         private var lastRowContent: [UUID: RowContent] = [:]
 
-        /// The sidebar font size, density and chevron visibility last applied (row height, indent, row fonts,
-        /// leading strip). `.agtermAppearanceChanged` fires for every settings change, so `appearanceChanged`
-        /// compares against these and rebuilds only on a change.
+        /// The sidebar font size, density and hidden leading glyphs last applied. `.agtermAppearanceChanged` fires for
+        /// every settings change, so `appearanceChanged` compares against these and rebuilds only on a change.
         private var lastSidebarFontSize: CGFloat = CGFloat(AppSettings.defaultSidebarFontSize)
         private var lastSidebarDensity: SidebarDensity = .standard
-        private var lastChevronsHidden = false
+        private var lastLeadingHidden: Set<InterfaceElement> = []
 
-        private var chevronsHidden: Bool { GhosttyApp.shared.hiddenInterfaceElements.contains(.workspaceChevrons) }
+        private var leadingHidden: Set<InterfaceElement> { GhosttyApp.shared.hiddenInterfaceElements.intersection([.workspaceChevrons, .workspaceIcons]) }
 
         /// Centered hint floating over the empty outline in flagged mode; hidden otherwise.
         private weak var emptyState: NSStackView?
@@ -218,15 +220,15 @@ struct WorkspaceSidebar: NSViewRepresentable {
         init(store: AppStore, actions: AppActions) {
             self.store = store
             self.actions = actions
-            self.renameController = SidebarRenameController(store: store) { [weak actions] operation in
+            self.renameController = SidebarRenameController(store: store, remote: { [weak actions] operation in
                 actions?.performRemote(operation, in: store) ?? false
-            }
+            }, renameSession: { [weak actions] in actions?.renameSession($0, to: $1, in: store) })
             super.init()
             // seed from the live mirror (SettingsModel applies the persisted size before any sidebar is
             // built) so the first appearanceChanged doesn't rebuild for no change.
             lastSidebarFontSize = GhosttyApp.shared.sidebarFontSize
             lastSidebarDensity = GhosttyApp.shared.sidebarDensity
-            lastChevronsHidden = chevronsHidden
+            lastLeadingHidden = leadingHidden
             renameController.onRenameEnded = { [weak self] node in
                 guard let self else { return }
                 if let node { deferredRenameNodes[node.id] = node }
@@ -320,20 +322,21 @@ struct WorkspaceSidebar: NSViewRepresentable {
             reapplyStatusGlyphs()
         }
 
-        /// Re-apply the row height, indent and fonts when the sidebar font size, density or chevron visibility
+        /// Re-apply the row height, indent and fonts when the sidebar font size, density or hidden leading glyphs
         /// changed. None is part of `reconcile`'s per-row content diff, so they need explicit outline updates
         /// plus a full `rebuildAndReload` to re-run the cell builder, guarded on the tracked values. Waits out a
         /// rename in flight; `flushDeferredRenameUpdates` applies it once the rename settles.
         private func applySidebarMetricsIfChanged() {
             let size = GhosttyApp.shared.sidebarFontSize
             let density = GhosttyApp.shared.sidebarDensity
-            guard size != lastSidebarFontSize || density != lastSidebarDensity || chevronsHidden != lastChevronsHidden else { return }
+            guard size != lastSidebarFontSize || density != lastSidebarDensity || leadingHidden != lastLeadingHidden else { return }
             guard !renameController.isRenameInFlight else { return }
             lastSidebarFontSize = size
             lastSidebarDensity = density
-            lastChevronsHidden = chevronsHidden
+            lastLeadingHidden = leadingHidden
             outlineView?.rowHeight = AppSettings.sidebarRowHeight(fontSize: size, density: density)
             outlineView?.indentationPerLevel = density.indentPerLevel
+            needsFullReload = true
             rebuildAndReload()
         }
 
@@ -437,6 +440,9 @@ struct WorkspaceSidebar: NSViewRepresentable {
             /// The row's own tint, so a recolor or a clear reloads just that row.
             var tint: SidebarTint?
             var foldedAttention: [CompanionStatus] = []
+            var workspaceWeight: SidebarWorkspaceWeight?
+            // a text-only relabel leaves the companion accessibility label stale
+            var companion = false
             /// info is the shown info line; a change reloads the row and re-asks its height.
             var info: [SessionInfoSpan]?
 
@@ -463,8 +469,9 @@ struct WorkspaceSidebar: NSViewRepresentable {
 
         /// Decides between a full rebuild (a SHAPE change: add/move/close/reorder) and a targeted per-row
         /// update (a content change: rename, cwd-driven name, split open/close, badge). A row update during
-        /// an in-progress rename is skipped so a tick can't drop the edit.
+        /// an in-progress rename is skipped so a tick can't drop the edit; progress bars redraw in place regardless.
         func reconcile() {
+            defer { applyRowProgress() }
             // a mode or layout flip swaps the whole data source, so rebuild regardless of the shape diff.
             if store.sidebarMode != lastMode || flaggedLayout != lastFlaggedLayout || currentShape() != lastShape {
                 rebuildAndReload()
@@ -487,10 +494,9 @@ struct WorkspaceSidebar: NSViewRepresentable {
             }
         }
 
-        /// Updates only the rows whose visible content changed — the session row and, for a badge roll-up,
-        /// its workspace row. A session row whose label alone changed is relabeled in place; every other
-        /// delta takes a per-row `reloadItem`, which re-renders at the row's stable frame, so a name/cwd
-        /// update never re-lays-out the tree. Skipped mid-rename so it can't drop an in-progress edit.
+        /// Updates only the rows whose visible content changed, a badge roll-up's workspace row included. A label alone
+        /// is relabeled in place; any other delta takes a per-row `reloadItem` at the
+        /// row's stable frame, so the tree never re-lays-out. Skipped mid-rename so it can't drop an in-progress edit.
         private func reloadChangedContentRows() {
             guard let outline = outlineView, !renameController.isRenameInFlight else { return }
             func reloadIfChanged(_ id: UUID, _ content: RowContent) {
@@ -538,10 +544,9 @@ struct WorkspaceSidebar: NSViewRepresentable {
         /// The visible content of a workspace row. One builder shared by `reloadChangedContentRows` and
         /// `snapshotRowContent` so the snapshot and the diff can't drift.
         private func rowContent(forWorkspace workspace: Workspace) -> RowContent {
-            RowContent(label: workspace.name, hasSplit: false, splitAxis: .leftRight,
-                       unseen: effectiveUnseen(displayedUnseen(for: workspace)),
-                       indicator: AgentIndicator(), flagged: false,
-                       focusMember: store.focusedWorkspaceIDs.contains(workspace.id), tint: workspace.tint)
+            RowContent(label: workspace.name, hasSplit: false, splitAxis: .leftRight, unseen: effectiveUnseen(displayedUnseen(for: workspace)),
+                       indicator: AgentIndicator(), flagged: false, focusMember: store.focusedWorkspaceIDs.contains(workspace.id),
+                       tint: workspace.tint, workspaceWeight: GhosttyApp.shared.sidebarWorkspaceWeight)
         }
 
         /// The visible content of a session row. One builder shared by `reloadChangedContentRows` and
@@ -553,13 +558,14 @@ struct WorkspaceSidebar: NSViewRepresentable {
                        unseen: effectiveUnseen(session.unseenCount),
                        indicator: session.agentIndicator, flagged: session.flagged,
                        focusMember: false, presentationNotice: presentationNotice(for: session), tint: session.tint,
-                       foldedAttention: foldedAttention(forSession: session.id),
+                       foldedAttention: foldedAttention(forSession: session.id), companion: session.parentID != nil,
                        info: sessionInfo(for: session))
         }
 
         /// Rebuilds `roots` from the store, reusing cached node instances by id so NSOutlineView item
-        /// identity and expansion state stay stable, then reloads the outline preserving expansion. A reload
-        /// would detach an open rename editor, so a rename in flight defers it to `flushDeferredRenameUpdates`.
+        /// identity and expansion state stay stable, then reloads the outline preserving expansion, or applies rows
+        /// only added or removed in place (`WorkspaceSidebar+RowInsertion.swift`). A reload would detach an open
+        /// rename editor, so a rename in flight defers it to `flushDeferredRenameUpdates`.
         func rebuildAndReload() {
             guard let outline = outlineView else { return }
             guard !renameController.isRenameInFlight else {
@@ -570,57 +576,78 @@ struct WorkspaceSidebar: NSViewRepresentable {
             // a mode or layout switch moves the selected row, possibly under a collapsed workspace, while the
             // selected id stays the same: forget the last reveal so the next `syncSelection` reveals it again.
             // Only a switch does this. Any other rebuild must leave a deliberate fold alone.
-            if store.sidebarMode != lastMode || flaggedLayout != lastFlaggedLayout { lastRevealedSelection = nil }
+            let switched = store.sidebarMode != lastMode || flaggedLayout != lastFlaggedLayout
+            if switched { lastRevealedSelection = nil }
+            let fullReload = switched || needsFullReload
+            needsFullReload = false
+            let renderedRows = Self.rowLayout(of: roots)
+            let renderedContent = lastRowContent
+            let renderedColumns = (outline as? SidebarOutlineView).map { [$0.reservesDisclosureColumn, $0.listsSessionsFlat] }
             // record what this build renders HERE, not in `reconcile`: the mount builds directly, and an
             // unrecorded first build makes the next reconcile rebuild for a change that never happened.
             lastMode = store.sidebarMode
             lastFlaggedLayout = flaggedLayout
             lastShape = currentShape()
             snapshotRowContent()
-            (outline as? SidebarOutlineView)?.reservesDisclosureColumn = rendersWorkspaceRows && !chevronsHidden
+            (outline as? SidebarOutlineView)?.reservesDisclosureColumn = rendersWorkspaceRows && !leadingHidden.contains(.workspaceChevrons)
             (outline as? SidebarOutlineView)?.listsSessionsFlat = !rendersWorkspaceRows
+            (outline as? SidebarOutlineView)?.alignsTopLevelLeaves = rendersWorkspaceRows && !leadingHidden.isEmpty
             applySidebarContentInset(outline.enclosingScrollView)
 
-            // flat flagged list: non-expandable session rows; no workspace nodes, so they leave the cache.
-            if !rendersWorkspaceRows {
-                var seen = Set<UUID>()
+            var seen = Set<UUID>()
+            if rendersWorkspaceRows {
+                var newRoots: [SidebarNode] = []
+                for (workspace, sessions) in workspaceProjection {
+                    seen.formUnion(sessions.map(\.id))
+                    guard !workspace.isRoot else {
+                        newRoots.append(contentsOf: sessionNodes(for: sessions))
+                        continue
+                    }
+                    let wsNode = node(for: workspace.id, kind: .workspace)
+                    seen.insert(workspace.id)
+                    wsNode.children = sessionNodes(for: sessions)
+                    newRoots.append(wsNode)
+                }
+                roots = newRoots
+
+                // keep the tracked set in step with the model: drop ids for workspaces that no longer exist,
+                // then pick up any the model reports expanded — a runtime-added workspace defaults
+                // `isExpanded == true`, so it renders open, while a user-collapsed one and a reveal's
+                // already-present id are undisturbed (formUnion only adds).
+                expandedWorkspaceIDs.formIntersection(Set(store.namedWorkspaces.map(\.id)))
+                expandedWorkspaceIDs.formUnion(store.namedWorkspaces.filter(\.isExpanded).map(\.id))
+                let sessions = store.workspaces.flatMap(\.sessions)
+                expandedParentIDs.formIntersection(Set(sessions.map(\.id)))
+                expandedParentIDs.formUnion(sessions.filter(\.isExpanded).map(\.id))
+            } else {
+                // flat flagged list: non-expandable session rows; no workspace nodes, so they leave the cache.
                 roots = store.orderedFlaggedSessions.map { session in
                     seen.insert(session.id)
                     let row = node(for: session.id, kind: .session)
                     row.children = []
                     return row
                 }
-                nodeCache = nodeCache.filter { seen.contains($0.key) }
+            }
+            nodeCache = nodeCache.filter { seen.contains($0.key) }
+
+            let columns = (outline as? SidebarOutlineView).map { [$0.reservesDisclosureColumn, $0.listsSessionsFlat] }
+            applyingSelection = true
+            let inPlace = !fullReload && columns == renderedColumns
+                && applyRowInsertionsAndRemovals(from: renderedRows, to: Self.rowLayout(of: roots), in: outline)
+            applyingSelection = false
+            if inPlace {
+                // rows the change left in place keep their cells, so refresh any whose content moved with it
+                let current = lastRowContent
+                lastRowContent = renderedContent.merging(current) { rendered, _ in rendered }
+                reloadChangedContentRows()
+                lastRowContent = current
+            } else {
                 outline.reloadData()
+            }
+            guard rendersWorkspaceRows else {
                 updateEmptyState()
                 return
             }
-
-            var seen = Set<UUID>()
-            var newRoots: [SidebarNode] = []
-            for (workspace, sessions) in workspaceProjection {
-                seen.formUnion(sessions.map(\.id))
-                guard !workspace.isRoot else {
-                    newRoots.append(contentsOf: sessionNodes(for: sessions))
-                    continue
-                }
-                let wsNode = node(for: workspace.id, kind: .workspace)
-                seen.insert(workspace.id)
-                wsNode.children = sessionNodes(for: sessions)
-                newRoots.append(wsNode)
-            }
-            nodeCache = nodeCache.filter { seen.contains($0.key) }
-            roots = newRoots
-
-            // keep the tracked set in step with the model: drop ids for workspaces that no longer exist,
-            // then pick up any the model reports expanded — a runtime-added workspace defaults
-            // `isExpanded == true`, so it renders open, while a user-collapsed one and a reveal's
-            // already-present id are undisturbed (formUnion only adds).
-            expandedWorkspaceIDs.formIntersection(Set(store.namedWorkspaces.map(\.id)))
-            expandedWorkspaceIDs.formUnion(store.namedWorkspaces.filter(\.isExpanded).map(\.id))
-            let sessions = store.workspaces.flatMap(\.sessions)
-            expandedParentIDs.formIntersection(Set(sessions.map(\.id)))
-            expandedParentIDs.formUnion(sessions.filter(\.isExpanded).map(\.id))
 
             // restore expansion from the tracked set, not the live outline state, which forgets every
             // workspace a flagged-mode reload left out. A filter applied to a SINGLE marked workspace also force-expands it — a
@@ -629,7 +656,6 @@ struct WorkspaceSidebar: NSViewRepresentable {
             // every member on each rebuild (any session add/close/move re-shapes it) would undo the user's
             // collapse while `tree` still reported it `collapsed`. The re-apply is a VIEW restore, so
             // suppress the persist: a marked-but-collapsed workspace keeps its persisted collapse.
-            outline.reloadData()
             suppressExpansionPersist = true
             // flagged mode ignores the focus filter, so its tree never zooms to the marked workspace.
             let forceExpanded = store.sidebarMode == .tree ? store.soleFocusedWorkspaceID : nil

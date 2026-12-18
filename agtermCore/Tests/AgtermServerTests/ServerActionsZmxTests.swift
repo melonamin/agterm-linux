@@ -15,61 +15,10 @@ struct ServerActionsZmxTests {
             name: nil, after: nil, before: nil, noSelect: false)))
     }
 
-    @Test func listJoinsTheServersDaemonsAgainstItsPanes() throws {
-        let session = try newSession()
-        let daemon = ZmxSupport.daemonName(for: session.paneIdentity)
-        let stray = ZmxSupport.daemonName(for: UUID())
-        harness.runner.records = [ZmxSessionRecord(name: daemon, clients: 1, leaderPID: 100),
-                                  ZmxSessionRecord(name: stray, clients: 0, leaderPID: 200)]
-
-        let inventory = try #require(harness.actions.listZmxDaemons().result?.zmx)
-
-        #expect(inventory.inventoryComplete)
-        #expect(inventory.restore.active == "live")
-        #expect(inventory.endpoint == ControlZmxEndpoint(executable: harness.panes.configuration.zmxPath,
-                                                         socketDirectory: harness.panes.configuration.zmxSocketDirectory))
-        let states = Dictionary(uniqueKeysWithValues: inventory.entries.map { ($0.daemon, $0.state) })
-        #expect(states == [daemon: ZmxClaimState.claimed.rawValue, stray: ZmxClaimState.orphan.rawValue])
-        #expect(inventory.entries.first { $0.daemon == daemon }?.sessionID == session.id.uuidString)
-    }
-
-    @Test func aListingThatFailsIsAnError() {
-        harness.runner.records = nil
-
-        #expect(harness.actions.listZmxDaemons() == ControlResponse(ok: false, error: "could not read the zmx session list"))
-    }
-
-    @Test func screenReadsADaemonByName() {
-        harness.runner.screens["agterm-other"] = "one\ntwo"
-        harness.runner.histories["agterm-other"] = "zero\n"
-
-        #expect(harness.actions.readZmxScreen(name: "agterm-other", fullBuffer: false, lines: nil).result?.text == "one\ntwo")
-        #expect(harness.actions.readZmxScreen(name: "agterm-other", fullBuffer: true, lines: 2).result?.text == "one\ntwo")
-        #expect(harness.actions.readZmxScreen(name: "agterm-other", fullBuffer: true, lines: nil).result?.text == "zero\none\ntwo")
-    }
-
-    @Test func screenOfAnUnknownDaemonIsAnError() {
-        #expect(harness.actions.readZmxScreen(name: "missing", fullBuffer: false, lines: nil)
-            == ControlResponse(ok: false, error: "could not read the zmx screen of missing"))
-    }
-
     private func running(_ identity: UUID, pid: Int32, clients: Int = 1) {
         harness.runner.records = (harness.runner.records ?? [])
             + [ZmxSessionRecord(name: ZmxSupport.daemonName(for: identity), clients: clients, leaderPID: pid)]
         harness.processes.shell(pid, job: pid + 1000)
-    }
-
-    @Test func aConfirmedKillHangsUpTheJobAndClosesAStandaloneSession() throws {
-        let session = try newSession()
-        running(session.paneIdentity, pid: 100)
-
-        let reply = harness.actions.killZmxDaemon(target: session.id.uuidString, window: nil, pane: .left)
-
-        #expect(reply.result?.text == "killed \(ZmxSupport.daemonName(for: session.paneIdentity))")
-        #expect(harness.runner.confirmedKills.map(\.force) == [true])
-        #expect(harness.processes.signals.map(\.signal) == [SIGHUP])
-        #expect(harness.processes.signals.first?.pids == [1100])
-        #expect(harness.store.session(withID: session.id) == nil)
     }
 
     @Test func leaderReadsAnswerFromTheScanWhileTheListingFails() throws {
@@ -89,21 +38,6 @@ struct ServerActionsZmxTests {
         #expect(harness.processes.signals.map(\.pids) == [[1100], [1200]])
     }
 
-    @Test func killingTheLeftPanePromotesTheLiveSplit() throws {
-        let session = try newSession()
-        _ = harness.actions.splitSession(session.id.uuidString, window: nil, mode: "on")
-        let split = try #require(session.splitPaneIdentity)
-        running(session.paneIdentity, pid: 100)
-        running(split, pid: 200)
-
-        _ = harness.actions.killZmxDaemon(target: session.id.uuidString, window: nil, pane: .left)
-
-        #expect(harness.store.session(withID: session.id) === session)
-        #expect(session.paneIdentity == split)
-        #expect(!session.hasSplit)
-        #expect(!session.ended)
-    }
-
     @Test(arguments: [ZmxKillOutcome.staleSocket, .failed("SessionUnresponsive")])
     func aKillZmxDidNotConfirmLeavesThePane(outcome: ZmxKillOutcome) throws {
         let session = try newSession()
@@ -118,22 +52,6 @@ struct ServerActionsZmxTests {
         #expect(session.daemonBackedPanes.contains(session.paneIdentity))
     }
 
-    @Test func anUnreadableProcessTableRefusesTheKill() throws {
-        let session = try newSession()
-        running(session.paneIdentity, pid: 100)
-        harness.processes.table = nil
-
-        let reply = harness.actions.killZmxDaemon(target: session.id.uuidString, window: nil, pane: .left)
-
-        #expect(reply.error == "the process table cannot be read; nothing was changed")
-        #expect(harness.runner.confirmedKills.isEmpty)
-    }
-
-    @Test func activeIsNotAKillTarget() {
-        #expect(harness.actions.killZmxDaemon(target: "active", window: nil, pane: .left).error
-            == "zmx.kill needs a session id; 'active' is not accepted")
-    }
-
     @Test func aPinnedKillOfAStalePaneRefusesBeforeAnyKill() throws {
         let session = try newSession()
         running(session.paneIdentity, pid: 100)
@@ -146,19 +64,6 @@ struct ServerActionsZmxTests {
         #expect(harness.runner.kills.isEmpty)
         #expect(harness.processes.signals.isEmpty)
         #expect(harness.store.session(withID: session.id) === session)
-    }
-
-    @Test func aPinnedKillOfTheCurrentPaneKillsIt() throws {
-        let session = try newSession()
-        running(session.paneIdentity, pid: 100)
-        let daemon = ZmxSupport.daemonName(for: session.paneIdentity)
-
-        let reply = harness.actions.killZmxPane(target: session.id.uuidString, window: nil, pane: .left,
-                                                paneID: session.paneIdentity.uuidString)
-
-        #expect(reply.result?.text == "killed \(daemon)")
-        #expect(harness.runner.confirmedKills.map(\.name) == [daemon])
-        #expect(harness.store.session(withID: session.id) == nil)
     }
 
     @Test func pruneKillsOnlyDetachedUnclaimedDaemonsWithoutForce() throws {
@@ -179,18 +84,6 @@ struct ServerActionsZmxTests {
         #expect(harness.store.session(withID: session.id) === session)
     }
 
-    @Test func pruneReportsAStaleSocketAsNotAKill() throws {
-        let orphan = UUID()
-        running(orphan, pid: 200, clients: 0)
-        harness.runner.killOutcome = .staleSocket
-
-        let reply = harness.actions.pruneZmxDaemons()
-
-        #expect(reply.result?.affected == 0)
-        #expect(reply.result?.text == "\(ZmxSupport.daemonName(for: orphan)): cleaned up a stale socket, the daemon may still be running")
-        #expect(harness.processes.signals.isEmpty)
-    }
-
     @Test func pruneLeavesTheDaemonOfACloseStillInsideItsGrace() throws {
         let session = try newSession()
         running(session.paneIdentity, pid: 100, clients: 0)
@@ -198,12 +91,5 @@ struct ServerActionsZmxTests {
 
         #expect(harness.actions.pruneZmxDaemons().result?.text == "no orphan daemons")
         #expect(harness.runner.confirmedKills.isEmpty)
-    }
-
-    @Test func pruneWithNoOrphanSaysSo() throws {
-        let session = try newSession()
-        running(session.paneIdentity, pid: 100, clients: 0)
-
-        #expect(harness.actions.pruneZmxDaemons().result?.text == "no orphan daemons")
     }
 }

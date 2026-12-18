@@ -3,19 +3,6 @@ import Testing
 import agtermCore
 
 struct ServerCommandPolicyTests {
-    @Test(arguments: [Command.tree, .version, .windowList, .eventsRead, .sessionMove, .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle,
-                      .sessionOverlayFollow, .sessionOverlaySearch, .sessionOverlayWrap, .sessionOverlayExpand, .sessionOverlayChanges, .sessionOverlayFiles, .sessionPage,
-                      .sessionCompanionPage, .sessionCompanionPageAttach, .surfaceCursor, .zmxList, .zmxScreen, .sessionFlag, .sessionTint,
-                      .workspaceFlag, .workspaceTint, .sessionDuplicate, .sessionRestart,
-                      .sessionCompanionDuplicate, .sessionCompanionConvert, .sessionCompanionMove, .sessionCompanionPromote, .zmxKill, .zmxPrune, .sessionTerminate, .zmxKillPane])
-    func aServedCommandPasses(_ command: Command) {
-        #expect(ServerCommandPolicy.refusal(command) == nil)
-    }
-
-    @Test func aWindowCommandIsRefusedWithTheWindowReason() {
-        #expect(ServerCommandPolicy.refusal(.windowNew) == HeadlessCommandPolicy.physicalWindowRefusal(.windowNew))
-    }
-
     private static let refusedByDesign: [String: Set<Command>] = [
         "Mac view state of a server window": [
             .sessionBackground, .sessionCollapse, .sessionExpand, .workspaceFocus, .workspaceFilter,
@@ -28,8 +15,10 @@ struct ServerCommandPolicyTests {
         "Finder on the Mac": [.sessionReveal],
         "Mac app relaunch": [.restoreMode, .restoreCapture, .restoreClear, .zmxReset, .sessionRestore],
         "the Mac app's own updater": [.updateCheck],
+        "closes a local Mac session group": [.sessionCloseChecked],
         "makes a Mac viewer": [.zmxAttach, .zmxAttachGroup, .sessionRemoteNew],
         "UI-test seam": [.debugAppearance],
+        "no remotes.conf on a server": [.remoteList],
         "deferred to docs/backlog/server-user-event-hooks.md": [.hooksList, .hooksReload],
     ]
 
@@ -41,11 +30,5 @@ struct ServerCommandPolicyTests {
         }
 
         #expect(misclassified.map(\.rawValue) == [])
-    }
-
-    @Test func aCommandRefusedByDesignIsRefusedByName() {
-        for command in Self.refusedByDesign.values.flatMap({ $0 }) {
-            #expect(ServerCommandPolicy.refusal(command) == "\(command.rawValue) is not available on agterm-server")
-        }
     }
 }

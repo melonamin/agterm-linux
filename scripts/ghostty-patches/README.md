@@ -38,9 +38,9 @@ The patch keeps the scheme `ghostty_app_set_color_scheme` delivers in an app-lev
 and pushes the live mode 2031 report through a surface binding action, `system_color_scheme_changed`.
 Keep the `App`, `Surface`, `apprt/structs`, `input/Binding`, `input/command` and `termio` hunks together.
 
-Remove the patch when `GHOSTTY_REV` includes PR 13605 or an equivalent upstream fix. The regressions are
-`AppearanceFlipUITests.testColorSchemeQueryReportsDarkWithOneThemeForBothAppearances` and
-`testColorSchemeSubscriptionReportsAppearanceFlipWithPlainTheme`.
+Remove the patch when `GHOSTTY_REV` includes PR 13605 or an equivalent upstream fix. Check it by hand in a Debug
+instance with one theme for both appearances: in dark mode `printf '\e[?996n'` answers `CSI ?997;1n`, and after
+`printf '\e[?2031h'` an appearance flip sends that report by itself.
 
 ## 0003: free a surface once its threads have exited
 
@@ -71,6 +71,25 @@ added: `LinkPolicy.sessionLink` ignores every other `agterm://` URL, which shoul
 Its Zig test is `agterm session link regex`, run with the `url regex` test it extends.
 
 Remove the patch when `GHOSTTY_REV` lets the embedder add a link pattern, and add the pattern there.
+
+## 0005: minimum contrast against the opaque background
+
+`0005` makes `minimum-contrast` judge text against the surface background as if opaque when its opacity
+is 0. A translucent window sets `background-opacity = 0` and paints that color itself, while
+`cell_text_vertex` premultiplied it to black, so dark text on a light theme turned white.
+A session, overlay or OSC 11 color normally carries the saved window opacity and keeps the premultiplied
+check, because the shader cannot see the theme backing behind it.
+That alpha is 0 too at 0% saved opacity, under a `macos-glass-*` blur from a `config-file` include (which
+loads after the Settings pin), and after `session background clear` leaves a live OSC 11 color hidden: the
+check then treats the hidden color as opaque, so with a dark theme a light one turns white text black
+wherever the theme backing shows (fullscreen, Reduce Transparency, a floating overlay or HUD, the quick
+terminal, the dashboard).
+Painted colors and the linear-correction input are unchanged.
+No Zig test reaches a shader: check by eye with a light theme, a translucent window,
+`minimum-contrast = 1.5` and `printf '\e[38;5;232m232 \e[38;5;234m234\e[0m\n'`, which must stay dark.
+
+Remove the patch when `GHOSTTY_REV` judges minimum contrast against a transparent background upstream.
+No upstream issue or PR is filed yet.
 
 ## Removing the last patch
 

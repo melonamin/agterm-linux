@@ -30,6 +30,8 @@ public protocol ControlActions {
     func promoteCompanion(_ target: String?, placement: ControlCompanionPromotion, window: String?) async -> ControlResponse
     /// Hands out one attachment of the target page companion to another Mac.
     func attachCompanionPage(_ target: String?, window: String?) -> ControlResponse
+    /// Hands out one attachment to a Mac that says whether it shows a page taking dropped files.
+    func attachCompanionPage(_ target: String?, window: String?, acceptsFiles: Bool) -> ControlResponse
     /// Folds or unfolds a parent's companions in the sidebar tree.
     func setSessionExpansion(_ target: String?, window: String?, expanded: Bool) -> ControlResponse
     func selectSession(_ target: String?, window: String?) -> ControlResponse
@@ -39,12 +41,15 @@ public protocol ControlActions {
     /// The `session.close --undoable` forms; their defaults refuse an undoable request.
     func closeSession(_ target: String?, window: String?, undoable: Bool) -> ControlResponse
     func closeSessions(_ targets: [String], window: String?, undoable: Bool) -> ControlResponse
+    /// Resolve one local owner and compare its exact companion set before a hard close.
+    /// Refuse without changes if the owner is ambiguous or the close would finalize a companion pending undo.
+    func closeSessionChecked(_ target: UUID, window: UUID, expectCompanions: Set<UUID>) -> Result<CheckedSessionClose, CheckedSessionClose.Refusal>
     /// terminateSessions ends sessions where they run: a row attached from another host on its origin, any other
     /// row as `session.close` does. The default refuses, so a host never detaches what was asked to end.
     func terminateSessions(_ targets: [String], window: String?, undoable: Bool) -> ControlResponse
     /// undoClose undoes the pending close an undoable close answered as `undoID`; the default refuses.
     func undoClose(_ undoID: String) -> ControlResponse
-    func renameSession(_ target: String?, window: String?, name: String) -> ControlResponse
+    func renameSession(_ target: String?, window: String?, name: String) async -> ControlResponse
     func revealSession(_ target: String?, window: String?) -> ControlResponse
     func createWorkspace(window: String?, name: String?, collapsed: Bool) -> ControlResponse
     /// createWorkspace with a creation tint; the default keeps tintless hosts working and refuses a tint.
@@ -77,6 +82,9 @@ public protocol ControlActions {
     /// setSessionInfo sets or clears the session's sidebar info line; `info` is already validated and parsed, and nil
     /// means clear.
     func setSessionInfo(_ target: String?, window: String?, info: SessionInfo?) -> ControlResponse
+    /// setSessionProgress writes or clears one terminal's sidebar progress bar; the dispatcher has checked the verb,
+    /// percent and slot name.
+    func setSessionProgress(_ target: String?, window: String?, write: ControlProgressWrite) -> ControlResponse
     /// Sets or clears a session's sidebar tint; the dispatcher has parsed the color and parts.
     func setSessionTint(_ target: String?, window: String?, update: ControlTintUpdate) -> ControlResponse
     /// Sets or clears a workspace row's own tint.
@@ -107,6 +115,9 @@ public protocol ControlActions {
     /// Take the lead of a pane's zmx daemon for this Mac, as a key press on the pane's cover does. The
     /// default below keeps existing hosts source-compatible.
     func takeSessionLead(_ target: String?, window: String?, pane: StatusPane?) -> ControlResponse
+    /// Take the lead of the pane whose stable identity is `identity`, wherever it sits in the session now, so a
+    /// caller that holds the pane across a swap or a promotion never takes the one that replaced it in its slot.
+    func takeSessionLead(_ target: String?, window: String?, identity: UUID) -> ControlResponse
     func scratchSession(_ target: String?, window: String?, mode: String?, command: String?) -> ControlResponse
     /// Selection-aware entry point: `follow` selects the target when showing its scratch. Its default
     /// delegates to the original method so an existing conformer keeps its own selection behavior.
@@ -148,6 +159,8 @@ public protocol ControlActions {
     func appIdentity() -> ControlResponse
     /// `update.check` asks the app's updater to check now; a host with no updater refuses.
     func checkForUpdates() async -> ControlResponse
+    /// `remote.list` answers `remotes.conf` with this Mac's entry marked, once the pending self check settles.
+    func listRemotes() async -> ControlResponse
     func reloadGhosttyConfig() -> ControlResponse
     func sendNotification(_ target: String?, window: String?, title: String?, body: String) -> ControlResponse
     func setTheme(args: ControlArgs?) -> ControlResponse
@@ -156,6 +169,7 @@ public protocol ControlActions {
     func setSidebarViewMode(_ mode: ControlSidebarViewMode) -> ControlResponse
     func setFlaggedViewLayout(_ mode: ControlFlaggedLayoutMode) -> ControlResponse
     func setSidebarDensity(_ mode: ControlSidebarDensityMode) -> ControlResponse
+    func setSidebarWorkspaceWeight(_ weight: SidebarWorkspaceWeight) -> ControlResponse
     func expandSidebar(window: String?) -> ControlResponse
     func collapseSidebar(window: String?) -> ControlResponse
     func setSidebarWidth(_ points: Double, window: String?) -> ControlResponse
@@ -264,6 +278,10 @@ public protocol ControlActions {
     /// openAsk lets the host resolve a validated dialog's window and session or pane anchor.
     func openAsk(_ ask: PendingAsk, target: String?, window: String?,
                  placement: ControlAskPlacement, follow: Bool) -> ControlResponse
+    /// openAgentAsk holds an agent's own question for the phone list while nobody is at a Mac, and opens nothing
+    /// otherwise.
+    func openAgentAsk(_ ask: PendingAsk, target: String?, window: String?,
+                      placement: ControlAskPlacement, token: String?) -> ControlResponse
     /// askResult reads the current or retained outcome by globally unique dialog id.
     func askResult(_ target: String, window: String?) -> ControlResponse
     /// cancelAsk administratively cancels a dialog without answering a named button.
@@ -310,6 +328,9 @@ public protocol ControlActions {
     func reattachWorkspace(_ target: String, window: String?) -> ControlResponse
     /// dismissRemoteUnknown drops window `window`'s marks for actions with an unknown outcome.
     func dismissRemoteUnknown(window: String?) -> ControlResponse
+    /// heldQuestions is the book of agent questions this host holds for the phone list; nil holds none.
+    var heldQuestions: HeldQuestions? { get }
+
     /// catalogOperation answers `catalog.op`: what became of `opID`, sent to window `window`'s catalog when it
     /// stood at `sent`, fencing an id the host has not seen.
     func catalogOperation(_ opID: String, sent: CatalogPosition?, window: String?) -> ControlResponse

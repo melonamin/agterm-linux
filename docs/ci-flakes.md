@@ -76,6 +76,19 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   continuously it exited in 0.32 to 0.34 s.
 - **Fix.** The test drains the pty on every poll of its wait loop and prints what it read in the stall report.
 
+### `SessionHostServerTests.fastSideEffectingClientIsNotRunAgain` and `lostReplyAfterFastCommandDoesNotRunItsPayloadAgain`
+
+- **Symptom.** `Caught error: ... The file "count" couldn't be opened because there is no such file`, both tests
+  in one run.
+- **Runs.** One local full-suite `swift test` under load (2026-12-05); both passed in five runs of the suite alone.
+- **Cause, demonstrated.** The two tests are the only ones whose fixture runs the host on the real clock, and it
+  gave `ensureTimeout` 0.3 s. When `/bin/sh` had not run its `printf` within 0.3 s, `awaitLeader` gave up and the
+  0.05 s termination grace killed the child, so the side effect the test asserts never happened.
+- **Evidence.** With `ensureTimeout` set to 0.001 s for the real clock, both tests failed with the same message
+  every run.
+- **Fix.** The real-clock fixture takes a 30 s ceiling; the fake-clock tests keep 0.3 s. A child that exits ends
+  the wait, so both tests still finish in about a second.
+
 ### `ServerStreamsTests.anAskPastItsDeadlineIsNotOfferedAndAnAnswerPastItEndsIt`
 
 - **Symptom.** `askOutcome(late.id)` is nil (`unknown ask`) where `.cancelled` was expected.
@@ -157,6 +170,29 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   also waiting for the main actor, cleared the line.
 - **Fix.** The test awaits the armed expiry task itself (`infoAutoHide[id]?.task.value`) instead of the clock.
 
+### `ServerActionsHeldQuestionsTests.theSweepRunsOnlyWhileAQuestionIsHeld`
+
+- **Symptom.** `await eventually { harness.actions.heldSweep == nil }` failed at line 123 after 96.6 s on macOS. In a
+  local run of the full Linux suite the second question opened against a listing 16.4 s old and was refused
+  `not presented`, so `heldSweep` stayed nil.
+- **Runs.** Job 146494372973 (Unit tests, run 47779352059), PR #1179's first run of the test.
+- **Cause.** The main-actor saturation of the entry above. On macOS, inferred from CI timing: the test polled for the
+  2 s sweep loop to end against a 30 s wall-clock deadline. On Linux, demonstrated by a diagnostic print: the wait
+  also aged the daemon listing past `ServerActions.listingLife`.
+- **Fix.** The test awaits each sweep task (`heldSweep.value`) and refreshes the listing before the second question.
+  The Mac twin, `ControlServerAskTests.testTheHoldSweepRunsOnlyWhileAQuestionIsHeld`, awaits `heldQuestionSweep`.
+  The phone tests' other 30 s polls (`theQuestionHooksSequenceAlertsAPaneNoMacShowsOnce`, `PhonePushTests`'
+  `Settled`, `Gate` and in-flight loop) count attempts, as in the next entry.
+
+### `ServerActionsHeldQuestionsTests.theQuestionHooksSequenceAlertsAPaneNoMacShowsOnce`
+
+- **Symptom.** `(sent.count → 1) == (alerts → 0)` at line 226 for the case clients 1, viewed true, after 55.4 s,
+  in a local run of the full Linux suite; tests in the same batch also took 55 s.
+- **Runs.** None on CI; PR #1179's local Linux parity run.
+- **Cause, inferred from timing.** A view report counts for `PresentationHub.viewLife`, 15 s, and the server's hub read
+  the wall clock. The push checked the pane after the stalled main actor let the report expire, so it found no viewer.
+- **Fix.** The server's hub reads `ServerStreams.now`, which the harness freezes to `jobClock`.
+
 ### `RemoteCatalogActionsTests.anUndoIDLeavesByItselfWhenItsGraceEnds`
 
 - **Symptom.** `(actions.undoIDs → ["u1"]).isEmpty → false` at line 180 after 60 s, macOS only.
@@ -165,6 +201,17 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   outran a 30 s wall-clock poll before the 0.05 s grace task in `noteUndo` removed the id.
 - **Fix.** The poll is bounded by 3000 attempts of 10 ms instead of a deadline, so a long stall spends wall time
   but not attempts; `noteUndo` keeps no task handle to await.
+
+### `AppStoreProgressTests.aQueuedPercentPublishesWithoutAnotherReport`
+
+- **Symptom.** `(f.store.shownProgress(of: f.session)?.progress.percent → nil) == 60` at line 78 after 124.6 s,
+  macOS only; suites in the same run took over 100 s. Nil rather than 42 means the report was gone, not unpublished.
+- **Runs.** Job 144909996049, the master push of PR #1164's merge, the test's first macOS CI run.
+- **Cause, inferred from CI timing, not reproduced locally.** The test reported through the real clock, and a report
+  expires 15 s after it arrives. A main actor stalled past that let the 0.1 s tick run after the deadline, and
+  `ProgressBook.tick` expires a report before it publishes a queued percent.
+- **Fix.** `AppStore.progressNow` is the clock the progress tick reads; the test freezes it and advances it to
+  0.2 s, so the real ticker still fires but the deadline is never reached.
 
 ### `SshConnectionPoolTests` cases waiting in `held()` on Linux
 
@@ -233,6 +280,19 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Fix.** The harness waits are ceilings, 120 s for the reply and 180 s for the follow, and the restart tests'
   `eventually` waits 120 s. Every case that expects a timeout or a window end sets its own short windows. The
   parked-session case takes a 600 s undo grace, so the 3 s default cannot finalize it mid-burst.
+
+### `ServerActionsRestartTests`: a stopped job is killed instead of resumed
+
+- **Symptom.** `aJobLeftStoppedByTheHangupIsResumedSoTheRestartNeedsNoKill` fails on the Linux core job: the reply
+  says the old program is still running, and the signals are `[SIGHUP, SIGKILL]` where `[SIGHUP, SIGCONT]` was
+  expected. The test ran 43 s.
+- **Runs.** Job 144148140599 (run 47076219703, PR #1160), on the first push.
+- **Cause, inferred from timing.** The resume pass runs on a global utility queue, and the harness gives the
+  restart's program wait 200 ms before it escalates to SIGKILL. The recorded signals show the escalation came
+  before SIGCONT; the queue delay itself was not measured. Delaying the pass 1 s gives the same failure locally.
+- **Fix.** The test sets its own 120 s program wait and lets the fake's SIGCONT and SIGKILL end the job, so a
+  missing resume still fails at that ceiling. The other resume waits added with it are 120 s ceilings on the server
+  and 60 s in the hosted Perl test.
 
 ### Linux core tests: apt cannot reach the Ubuntu archive
 
@@ -317,6 +377,18 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   failures and the summary. Read the raw job log first.
 - **Fix.** Already on master in 4ebd6e52 (#966), which shortened those lines.
 
+### `PasteCommandsTests.theInstalledCommandStagesUnderTheXDGCacheFolderAndPrintsTheReply` on Linux
+
+- **Symptom.** `Expectation failed: (reply.paths → nil).first → nil` at the `#require` on the reply's paths, with
+  no other issue: the spawned `agtermctl paste receive` exited inside the 30 s bound and printed an error reply.
+- **Runs.** Job 148073892048 (run 48236808799, aeac7e6b on master), 1 of 30 consecutive master runs.
+- **Cause, not found.** The test discarded the reply's error text. In CI's `swift:6.3.2-noble` image, as an
+  unprivileged user with CI's packages, the suite alone passed 20 of 20 runs and the whole package 15 of 15.
+  Source inspection found no Linux test that changes the umask, rlimits, working directory or environment of
+  the test process, or that touches the fixture.
+- **Change.** The test writes the child's stdout and stderr to fixture files. When a decoded reply has no
+  staged path, the assertion reports the exit status, the reply's error and stderr.
+
 ### Pre-merge runs of the `linux-remote-server` branch (#949)
 
 - **Runs.** Jobs 129484718181, 129507459737, 129526370375 and 129569809198 (runs 42712267063, 42718862438,
@@ -383,11 +455,11 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Fix.** The page holds the counts it reports during setup and sends them after `ready`.
   `TextPageRenderingTests` pins the message order for a diff with changes, one without, and a seeded search.
 
-### `ControlServerPasteTransferTests.testARunnerFailureInsertsNothingAndSaysWhy`
+### `ControlServerPasteTransferTests.testARunnerFailureInsertsNothingAndSaysWhy` and `testAPaneCoveredDuringTheCopyInsertsNothing`
 
 - **Symptom.** `XCTAssertEqual failed: ("Optional("Last login: Mon Nov 23 17:22:29 on ttys001")") is not equal to
   ("Optional("")")`.
-- **Runs.** 45225768061 (PR #1097, job 137871811443).
+- **Runs.** 45225768061 (PR #1097, job 137871811443), the first test; 49252321075 (master), the second.
 - **Cause, demonstrated.** The pane runs `/bin/cat` through `login`, which prints `Last login` on a runner with
   no `~/.hushlogin`. The test took its screen baseline before that line arrived and compared it after the paste.
   Reproduced locally with a pane command that prints a line late while the stub runner holds the copy.
@@ -406,6 +478,36 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
 - **Fix.** The release asserts the timer's `fireDate` lies 0.5 s after a window bracketing the keyUp, then the test
   waits up to 5 s for `leaderTimer` to clear. The other fixed waits on the leader and repeat timers in that file
   take the same form.
+
+### `HtmlOverlayFileDropTests.testAReplyAnsweredLaterResolvesWithoutUserActivation`
+
+- **Symptom.** `XCTAssertEqual failed: ("Optional("")") is not equal to ("Optional("W")")` at the title check
+  while the reply is held.
+- **Runs.** Local only, one full `make test-app` on 2026-12-02; alone it failed on run 23 of 40.
+- **Cause, demonstrated.** The probe declares `<title>W</title>` just before the inline script that sends the
+  request, and the request can reach the held dispatcher before WebKit publishes the page title.
+- **Fix.** The test waits for `W` before releasing the reply; it then passed 80 of 80 alone.
+
+### `PickFocusGuardTests.testSearchClosePreservesLiveSidebarRenameAfterPendingTimeout`
+
+- **Symptom.** `XCTAssertFalse failed` on `renamePending` right after the rename starts.
+- **Runs.** Local only, one full `make test-app` on 2026-12-03; it passed alone.
+- **Cause, demonstrated.** The test spun the run loop 0.7 s for the 0.6 s rename-pending timer, so a main thread held
+  more than 100 ms left the flag set. A main-queue block sleeping 0.3 s from 0.5 s after the rename failed the old
+  wait.
+- **Fix.** The test waits up to 5 s for `renamePending` to clear; with the same block it passed.
+
+### `OpenCodeEnvironmentProbeTests.testTimeoutBoundsInteractiveShellStartup`
+
+- **Symptom.** `XCTAssertLessThan failed: ("4.208599925041199") is not less than ("2.0")`.
+- **Runs.** Local only, one full `make test-app` on 2026-12-03; the rerun passed, and the probe stages took under
+  0.4 s in 65 timed runs: 30 alone, 30 under load and 5 after the WebKit classes that precede it.
+- **Cause, demonstrated in part.** The test read `Date()` on the main actor around the probe, so any main-thread
+  pause counted against the probe's bound. The failing run's log has no main-thread line for about 4 s, then a burst
+  of `Could not signal service com.apple.WebKit.WebContent` lines; that a pause there caused the 4.2 s is an
+  inference, and what paused the hosted app is unknown.
+- **Fix.** The three probe timeout tests (both in this class and `ClaudeVersionProbeTests.testTimeoutKillsAHungCommand`)
+  measure inside a detached task with `ContinuousClock`, keeping the 2 s bound.
 
 ### Earlier hosted failures, already fixed on master
 
@@ -444,6 +546,69 @@ above. That it follows the drag and paste tests releasing their named pasteboard
   another surface keeps producing; that last test now waits until its producer has filled the mailbox. Those
   tests do not cover what failed here: most stalls hit `session new` or `tree` before any close.
   The stall stays open in `docs/backlog/control-calls-stall-under-title-flood-on-ci.md`.
+
+## Build app job: iOS step
+
+### `scripts/test-ios.sh`: zig cannot fetch from codeberg.org
+
+- **Symptom.** The `iOS app tests and device build` step exits 1 after `building ghostty-vt.xcframework with zig...`
+  with `error: unable to discover remote git server capabilities: ProtocolError` for
+  `git+https://codeberg.org/ziglang/arocc`, before any test runs.
+- **Runs.** Jobs 146494372928 (run 47779352059) and 146505273085 (run 47782677400), PR #1179; job 146903746503
+  (run 47897422246), master after its merge.
+- **Cause, demonstrated.** Codeberg was down: at the same time, from a Mac outside GitHub's network,
+  `git ls-remote https://codeberg.org/ziglang/arocc` got HTTP 504 and the git endpoint timed out after 30 s. The step
+  fetches only on a miss of the `ghostty-vt` cache, which the job saves once it passes.
+- **Fix.** None in the repository. Rerun the failed job once codeberg answers.
+
+### `PaneSessionTests.aCloseDuringASplitSwitchOpensNothing` with an unrelated second test
+
+- **Symptom.** `Failing tests:` names it beside
+  `HostSessionsTests.anAnswerTravelsOnStandardInputAndItsCommandNamesOnlyThePane`, with no expectation text: the step
+  runs `xcodebuild -quiet` and keeps no result bundle.
+- **Runs.** Job 146563894877 (run 47800152294), PR #1179.
+- **Cause, reproduced locally; that CI hit the same crash is inferred.** The full suite repeated on an iOS 26.5
+  simulator aborted the test host twice with `Attempted to read an unowned reference but object ... was already
+  destroyed`, in the `run` hook of `PaneSessionTests.Harness`. `PaneSession.runLeave` cancels a hand-back it gave up
+  on without awaiting it, and the cancelled task resumed in the hook after the test had freed the harness, which the
+  hooks captured `unowned`. A host abort fails every test still running, so the second name is collateral.
+- **Fix.** The harness hooks capture `weak self` and answer neutrally once the harness is gone.
+  `FakeHosts.effects()` in `PushRegistrationTests` captures strongly, since `PushRegistrations` also calls its
+  effects from tasks nobody awaits.
+
+### `WindowContentViewTitlebarTests.testTitlebarShowsMirroredContextWithoutALocalValue`
+
+- **Symptom.** `XCTAssertGreaterThan failed: ("0") is not greater than ("20")` at the context pixel check.
+- **Runs.** Job in run 48011867758, the master push of #1182 (24c96ae4); the next master push passed.
+- **Cause, reproduced locally.** The render shows every title-bar element at 640 pt, and in compact mode the
+  Back/Forward pill left the session context only an ellipsis, so the shown and hidden renders differed by 0 to 3
+  pixels from run to run. Run alone it failed on the first iteration; the bare chevrons it replaced left about 20.
+- **Fix.** The compact pill halves are 20 pt wide, and the test hides Back/Forward in both renders it compares.
+
+### `PageSessionTests.aHostRestartKeepsThePageAndLoadsAgainWhatFailedMeanwhile`
+
+- **Symptom.** `Failing tests:` names it with no expectation text; under the fix's script the step prints
+  `Expectation failed: await eventually { session.pages.covering?.overlay.loadState == .loaded }` after 10.04 s.
+- **Runs.** Job in run 49341843185, the master push of #1217 (668990f8); the next master push passed. Probe run
+  49350075485 on the fix branch failed its first iteration with the message above.
+- **Cause, demonstrated.** The test's first web view load on a `macos-26` runner took 2.3 s to 16.5 s over 19 probe
+  iterations in probe run 49352228999, 4 of them past `eventually`'s default 10 s; with a 60 s cap all 19 passed. The
+  load after the host drops once took 8.3 s. On a 20-core Mac the whole test takes about 7 s.
+- **Fix.** The four waits that cover a web view load take 30 s. `scripts/test-ios.sh` runs the tests without `-quiet`
+  and keeps Swift Testing's issue lines, so a failure names its expectation.
+
+## Cloudflare Pages preview
+
+### `Cloudflare Pages` check: "Build failed" at 0 seconds
+
+- **Symptom.** The `Cloudflare Pages` check on a PR goes red with `Build failed`, its start and end time the same
+  second, while the GitHub Actions jobs are unaffected.
+- **Runs.** Preview deployment 31d3cf8d (PR #1166, head 0479f3af).
+- **Cause, reported by Cloudflare.** The preview build timed out during initialization. The build log, read with
+  `cf pages deployments history logs get <deployment-id> --project-name agterm`, holds the one line
+  `Failed: build failed to initialize in time`. The deployment id is the last segment of the check's dashboard URL.
+- **Fix.** None in the repository. `cf pages deployments retry <deployment-id> --project-name agterm` passed
+  (deployment 68fdcb69) and turned the check green.
 
 ## Still open
 

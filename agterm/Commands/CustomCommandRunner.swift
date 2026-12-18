@@ -115,6 +115,10 @@ final class CustomCommandRunner {
             // returning nil consumes the event (it never reaches the terminal); event passes it through.
             return self.handleKeyEvent(event, in: NSApp.keyWindow) ? nil : event
         }
+        DisabledMenuChord.isDisabledMenuChord = { [weak self] chord in
+            guard let self else { return false }
+            return DisabledMenuChord.swallows(chord, keymap: settings.keymap, mainMenu: NSApp.mainMenu)
+        }
         keymapObserver = NotificationCenter.default.addObserver(
             forName: .agtermKeymapChanged, object: nil, queue: .main
         ) { [weak self] _ in
@@ -160,6 +164,7 @@ final class CustomCommandRunner {
     func stop() {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        DisabledMenuChord.reset()
         if let keymapObserver { NotificationCenter.default.removeObserver(keymapObserver) }
         keymapObserver = nil
         if let menuActionObserver { NotificationCenter.default.removeObserver(menuActionObserver) }
@@ -221,6 +226,7 @@ final class CustomCommandRunner {
         }
         // a release may have occurred outside the app; a fresh press starts new ownership for this key.
         consumedKeyCodes.remove(event.keyCode)
+        DisabledMenuChord.forget(event.keyCode)
         guard let keyWindow else { return false }
         let consumed = handleKeyDown(event, in: keyWindow)
         if consumed { consumedKeyCodes.insert(event.keyCode) }
@@ -320,13 +326,7 @@ final class CustomCommandRunner {
     }
 
     private func chord(from event: NSEvent) -> Chord? {
-        // shift stays out so the base key comes back UNSHIFTED (shift+/ → "/"), matching how the keymap spells
-        // `shift+<base>`; `charactersIgnoringModifiers` keeps shift, and `.lowercased()` undoes that only for
-        // letters. Command goes in when held: a layout's Command table can differ from its plain one
-        // (Dvorak - QWERTY ⌘ types QWERTY, Lithuanian digits), and the menu matches through it, so without
-        // it a `cmd+` chord fires on another key than the same chord on a `map` line.
-        event.keymapChord(produced: event.characters(byApplyingModifiers: event.modifierFlags.intersection(.command))
-            ?? event.charactersIgnoringModifiers)
+        event.menuChord
     }
 
     private func startLeaderTimer(_ interval: TimeInterval = CustomCommandRunner.leaderTimeout) {
@@ -528,20 +528,23 @@ final class CustomCommandRunner {
 
     /// runOpener runs an `open` rule on the file a ⌘-click named, with the clicked pane's context. The shell text
     /// runs as written: the context, terminal-derived values included, reaches it only as `$AGT_*` environment,
-    /// with `$AGT_PATH` the file, and it starts in HOME. Returns why it did not start, nil once it has.
+    /// with `$AGT_PATH` the file and `$AGT_LINE` its line or empty, and it starts in HOME. Returns why it did not start,
+    /// nil once it has.
     @discardableResult
-    func runOpener(_ opener: FileOpener, path: String, surface: GhosttySurfaceView, host: String? = nil) -> String? {
+    func runOpener(_ opener: FileOpener, location: LinkPolicy.LinkLocation, surface: GhosttySurfaceView,
+                   host: String? = nil) -> String? {
         guard let (session, store, pane) = clickedPane(surface) else {
             logger.notice("open rule \"\(opener.command.name, privacy: .public)\": the clicked pane is gone; nothing run")
             return "the clicked pane is gone"
         }
         let context = self.context(for: session, in: store, selectionSurface: nil, pane: pane)
         var environment = context.environment()
-        environment["AGT_PATH"] = path
+        environment["AGT_PATH"] = location.path
+        environment["AGT_LINE"] = location.line.map(String.init) ?? ""
         let refusal = launch(opener.command, line: opener.command.command, environment: environment,
                              cwd: NSHomeDirectory(), sessionID: context.sessionID)
         if refusal == nil {
-            store.emitOpenerRun(session: session, pane: pane.rawValue, path: path,
+            store.emitOpenerRun(session: session, pane: pane.rawValue, path: location.path,
                                 selector: opener.command.name, host: host)
         }
         return refusal

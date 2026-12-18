@@ -337,9 +337,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let coldTarget { actions.takeFrontmost(coldTarget) }
         NSApp.activate()
         let beforeCount = pendingOpenDirectories.count
-        while let directory = pendingOpenDirectories.first, actions.openSession(atDirectory: directory) {
-            pendingOpenDirectories.removeFirst()
+        // one Back step for the whole batch: folders queued while a window was still loading were never shown apart
+        let drain = {
+            while let directory = self.pendingOpenDirectories.first, actions.openSession(atDirectory: directory, recordsHistory: false) {
+                self.pendingOpenDirectories.removeFirst()
+            }
         }
+        if let store = actions.store { store.recordingVisit(true, drain) } else { drain() }
         // raise the window the session landed in: `NSApp.activate()` only fronts the app, so a minimized
         // last-active window would stay in the Dock. `raise` deminiaturizes + makes key, a frontmost no-op.
         if pendingOpenDirectories.count < beforeCount, let windowID = library?.activeWindowID {
@@ -493,6 +497,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // resolve in-memory pickers and asks before closing the socket: a client already polling may observe
         // cancellation, but a later poll can still race socket teardown at process exit.
         actions?.cancelAllPendingModals()
+        // an Add Phone sheet's code would otherwise stay a working login until it expires
+        LiveInvites.shared.revokeAll()
         controlServer?.stop()
         customCommandRunner?.stop()
         TerminalInputSource.shared.stop()
@@ -628,6 +634,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? commandReader(split, shellBasename, zmxForeground) : nil
                 if read != nil { captured += 1 }
                 session.splitForegroundCommand = read ?? pendingSplit
+            } else if preserveUnconsumedPending, session.splitSurface == nil, timeRemaining(),
+                      let pid = session.splitPaneIdentity.flatMap({ zmxForeground?.foregroundPID(ZmxSupport.daemonName(for: $0)) }) {
+                // a split hidden since the launch: its pending argv is from the previous run, so an answer from its
+                // daemon wins even when that answer is an idle shell
+                let read = ForegroundProcess.program(of: pid, in: session.launchDirectory(of: .right), shellBasename: shellBasename)
+                if read != nil { captured += 1 }
+                session.splitForegroundCommand = read
             } else {
                 session.splitForegroundCommand = pendingSplit
             }

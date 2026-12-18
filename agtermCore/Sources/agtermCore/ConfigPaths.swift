@@ -32,6 +32,31 @@ public enum ConfigPaths {
         configDirectory.appendingPathComponent("remotes.conf")
     }
 
+    /// starterRemotesConf is the commented `remotes.conf` Edit Remotes writes when the file is missing.
+    /// Every line is a comment, so the remote menu items stay disabled until a host is added.
+    public static func starterRemotesConf() -> String {
+        """
+        # agterm remotes — the hosts File ▸ Attach Remote…, Attach Remote Attention…, New Remote Session…
+        # and Open Remote Window… offer. Those items stay disabled until this file lists one. A host is
+        # another Mac running agterm, or a Linux host with agterm-server (`agtermctl server install HOST`).
+        #
+        #   destination [label]
+        #
+        # The destination is what ssh takes: a host, user@host, or a Host alias from ~/.ssh/config. agterm
+        # connects without a terminal, so `ssh -o BatchMode=yes <destination> true` must succeed with no
+        # prompt. The rest of the line is the label the picker shows, the destination when omitted.
+        # Blank lines and lines starting with `#` are ignored. Saving the file updates the menu; there is
+        # nothing to reload.
+        #
+        # Examples:
+        #
+        #   studio.local          Studio
+        #   me@mini.lan           Mac mini
+        #   dev.example.com       Dev server
+
+        """
+    }
+
     /// The commented starter `hooks.conf`: the one-verb syntax, every event kind, the delivery contract and
     /// example lines. Every line is a comment so a fresh file runs nothing.
     public static func starterHooksConf() -> String {
@@ -151,7 +176,8 @@ public enum ConfigPaths {
         #       image, markdown, HTML or text file), in place of that viewer. Selectors are a
         #       comma-separated list of `*.ext` (any case) and exact file names (`Makefile`); a file
         #       name beats an extension, and a selector repeated on a later line moves to that line.
-        #       The command gets the file as "$AGT_PATH" plus the clicked pane's $AGT_* variables and
+        #       The command gets the file as "$AGT_PATH", the line a clicked `path:line` names as
+        #       "$AGT_LINE" (empty when it names none) and the clicked pane's $AGT_* variables, and
         #       runs from your home folder; in a session attached from another Mac it gets a private
         #       copy of the file. Its text runs exactly as written, with no {AGT_X} expansion, so quote
         #       "$AGT_PATH". Only a path or file:// link the terminal detected runs it: a hyperlink a
@@ -160,6 +186,7 @@ public enum ConfigPaths {
         #
         #           open *.md,*.markdown  /usr/local/bin/mdview "$AGT_PATH"
         #           open *.png,*.jpg  --error-hud  qlmanage -p "$AGT_PATH"
+        #           open *.go,*.tex  code -g "$AGT_PATH:${AGT_LINE:-1}"
         #
         # Built-in actions (raw name → shipped default chord):
         #
@@ -201,7 +228,7 @@ public enum ConfigPaths {
     }
 
     /// The shell command that opens `path` in the user's editor (`$VISUAL` else `$EDITOR` else `vi`), under
-    /// POSIX login shells (zsh/bash/dash) AND fish. Shared by the keymap and ghostty-config editor overlays.
+    /// POSIX login shells (zsh/bash/dash) AND fish. Shared by the config-file editor overlays.
     ///
     /// The user's INTERACTIVE login shell (`$SHELL -ilc`) runs first so it sources its rc and EXPORTS
     /// `$EDITOR`/`$VISUAL`: the overlay's own process is a bare non-interactive `/bin/sh` sourcing none of

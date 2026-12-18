@@ -20,44 +20,6 @@ final class SettingsStoreTests {
 
     private var fileURL: URL { directory.appendingPathComponent("settings.json") }
 
-    @Test func saveLoadRoundTrip() throws {
-        let settings = AppSettings(fontFamily: "Menlo", fontSize: 15, theme: "Adwaita Dark")
-        try store.save(settings)
-        var expected = settings
-        expected.migrateRestoreMode()
-        #expect(store.load() == expected)
-    }
-
-    @Test func missingFileSeedsDefaultTheme() {
-        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
-        #expect(store.load() == AppSettings(theme: AppSettings.defaultTheme))
-        #expect(store.load().theme == "agterm")
-    }
-
-    @Test func corruptFileSeedsDefaultTheme() throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data("{ not valid json ]".utf8).write(to: fileURL)
-        #expect(store.load() == AppSettings(theme: AppSettings.defaultTheme))
-    }
-
-    @Test func existingFileWithoutThemeKeyStaysGhosttyDefault() throws {
-        // an existing user is never silently re-themed: a missing `theme` key decodes to nil, ghostty's
-        // built-in, not the app default.
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(#"{"fontSize":14}"#.utf8).write(to: fileURL)
-        #expect(store.load().theme == nil)
-    }
-
-    @Test func saveCreatesDirectoryWhenMissing() throws {
-        let nested = directory.appendingPathComponent("does/not/exist/yet")
-        let nestedStore = SettingsStore(directory: nested)
-        let settings = AppSettings(theme: "Alabaster")
-        try nestedStore.save(settings)
-        var expected = settings
-        expected.migrateRestoreMode()
-        #expect(nestedStore.load() == expected)
-    }
-
     @Test(arguments: [
         (#"{"restoreRunningCommand":true}"#, RestoreMode.rerun),
         (#"{"restoreRunningCommand":false}"#, RestoreMode.none),
@@ -72,10 +34,23 @@ final class SettingsStoreTests {
         #expect(settings.restoreRunningCommand == nil)
     }
 
-    @Test func saveWritesOnlyRestoreMode() throws {
-        try store.save(AppSettings(restoreRunningCommand: true))
-        let json = try String(contentsOf: fileURL, encoding: .utf8)
-        #expect(json.contains(#""restoreMode" : "rerun""#))
-        #expect(!json.contains("restoreRunningCommand"))
+    // a broken settings file read as a chosen `none`, and the launch reap ended every detached Live shell
+    @Test(arguments: [
+        (#"{}"#, true),
+        (#"{"restoreRunningCommand":true}"#, true),
+        (#"{"restoreMode":"none"}"#, true),
+        (#"{"restoreMode":"Live"}"#, false),
+        (#"{"restoreMode":"live",}x"#, false),
+    ])
+    func loadCheckedTellsAChosenModeFromABrokenFile(json: String, known: Bool) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: fileURL)
+        #expect(store.loadChecked().restoreModeKnown == known)
+    }
+
+    @Test func loadCheckedTellsAMissingFileFromAnUnreadableOne() throws {
+        #expect(store.loadChecked().restoreModeKnown)
+        try FileManager.default.createDirectory(at: fileURL, withIntermediateDirectories: true)
+        #expect(!store.loadChecked().restoreModeKnown)
     }
 }

@@ -33,6 +33,8 @@ extension AppActions {
             activeWorkspaceCollapsed: activeStore?.isCurrentWorkspaceCollapsed == true,
             canStepWorkspaces: activeStore?.canStepWorkspaces == true,
             canStepWindows: library.canStepWindows,
+            canGoBack: activeStore?.canNavigateHistory(.back) == true,
+            canGoForward: activeStore?.canNavigateHistory(.forward) == true,
             activeSessionHasSplit: activeStore?.activeSession?.hasSplit == true,
             activeSplitAxis: activeStore?.activeSession?.splitAxis,
             hasPendingClose: activeStore?.pendingCloseSummary != nil || activeStore?.remoteActions?.undoIDs.isEmpty == false
@@ -46,6 +48,7 @@ extension AppActions {
             hasRemotes: !configuredRemotes.isEmpty,
             terminalZoomActive: terminalZoomActive,
             dashboardOpen: frontmostDashboard?.isOpen == true,
+            hasDashboardContent: activeStore?.recentSessions(limit: 1).isEmpty == false,
             pickerActive: pickActive(for: library.activeWindowID),
             activeSessionHasOverlay: activeStore?.activeSession?.hideableOverlaySlots(nil).isEmpty == false,
             activeSessionIsPage: activeStore?.activeSession?.content == .page,
@@ -106,6 +109,8 @@ extension AppActions {
         case .nextWindow: selectNextWindow()
         case .firstSession: selectFirstSession()
         case .lastSession: selectLastSession()
+        case .sessionBack: selectSessionBack()
+        case .sessionForward: selectSessionForward()
         case .showAttention: openAttentionPalette()
         case .toggleSplit: toggleSplit()
         case .toggleHorizontalSplit: toggleHorizontalSplit()
@@ -126,6 +131,7 @@ extension AppActions {
         case .resetFontSize: resetFontSize()
         case .selectTheme: openThemePalette()
         case .attachRemote: attachRemote()
+        case .attachRemoteAttention: attachRemote(scope: .attention)
         case .newRemoteSession: newRemoteSession()
         case .openRemoteWindow: openRemoteWindow()
         case .detachedSessions: openDetachedSessions()
@@ -135,6 +141,7 @@ extension AppActions {
         case .reloadHooks: reloadHooks()
         case .editGhosttyConfig: editGhosttyConfig()
         case .reloadConfig: reloadGhosttyConfig()
+        case .editRemotes: editRemotes()
         case .deleteWorkspace: deleteActiveWorkspace()
         case .toggleFlaggedView: toggleFlaggedView()
         case .clearFlagged: clearFlags()

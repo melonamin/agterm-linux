@@ -18,14 +18,21 @@ C-boundary concurrency before changing the bridge.
   name it with its fix as a question, never as out of scope.
   A control that already exists elsewhere in the app (a search bar, a button, a picker) looks and behaves the same
   in the new place: reuse its component, and show the user the rendered result before writing tests.
+- The iPhone app follows the Mac's visual rules: order, icons, labels, colors and status marks.
+  A difference needs a reason that comes from iOS or from data the phone is not sent; a phone or sidebar change
+  checks the other side.
 - Judge any change that can leave a long-standing visual artifact by what the user is left looking at,
   never by whether the mechanism is sound. A panel, badge, marker or overlay that outlives the thing it
   describes is a defect however correct the code that posted it. Give it a way to clear itself, and put
   that in the control API rather than in a private timer inside one caller, or every other caller ships
   the same artifact.
 - For every new capability, propose useful control API/CLI coverage: protocol command and arguments,
-  dispatch, `agtermctl`, read-back, and tests. Control-native features count; skip only chrome with nothing
+  dispatch, `agtermctl`, and read-back. Control-native features count; skip only chrome with nothing
   meaningful to drive.
+- agtermCore and the app stay agent-agnostic: features hang off agterm's own events (status, holds, notifications),
+  never an agent's name. Agent-specific knowledge lives in the hook adapters the installers write and in the hidden
+  agtermctlKit commands they exec: `agent-question` parses Claude's hook payload there and hands
+  agterm only a generic `ask.agent`.
 - A remote session, attached from another Mac or served by an agterm-server Linux host, is a normal view,
   not an extra.
   Every new or changed capability that works locally works there too: design the remote path (presentation,
@@ -88,6 +95,8 @@ C-boundary concurrency before changing the bridge.
 - A check that needs another app in front when an open event reaches a Debug instance (a URL or a Finder
   open) runs from a companion of this session in the live agterm, typed with `session type` and read with
   `session text`, never handed to Eugene.
+- With the phone leading a pane, run `agtermctl session lead --target <id> --socket <isolated>` on the Mac to show the
+  phone's take-back card; `session type` sends input without taking the lead.
 - Put nontrivial work in an isolated worktree and remove it after merge. See the build section for artifact
   links and cleanup.
 - Comments and docs are liabilities kept short. Keep only non-obvious constraints, rejected alternatives,
@@ -109,37 +118,44 @@ C-boundary concurrency before changing the bridge.
 - Swift 6 `agtermCore` uses complete concurrency checking and has no Xcode/libghostty dependency.
 - `scripts/setup.sh` builds pinned libghostty and zmx with Homebrew `zig@0.17` and uses Xcode's
   Metal Toolchain.
-  It is idempotent after artifacts exist. zmx is the plain upstream pin plus `scripts/zmx-patches/`,
-  whose README says what each patch is for and how to regenerate one.
-  In an unpacked zmx tree inside another git checkout, `git apply` treats the tree as a subdirectory of
-  that checkout, so it can skip the entire series and still exit 0:
-  verify or regenerate the series outside the enclosing checkout.
-  `scripts/zmx-patches/check.py <zmx> <previous zmx>` checks the upgrade from the previous release's zmx; pass
-  `agterm.app/Contents/MacOS/zmx` from a published release's DMG. Against a zmx before 1.0 the new client must
-  refuse `run`, `tail` and `write`; against a later one it must use them. A release predating `0008` keeps the reconnect
-  a follower, so the reclaim check fails and the screen check reads the old leader's grid with the expected
-  output; every other check is the upgrade verdict.
+  It is idempotent after artifacts exist; `libghostty.md` and `zmx.md` own the pins and patch series.
 - Commands:
   - `scripts/run.sh`: setup, generate, Debug build, launch.
   - `scripts/build.sh`: setup, generate, Release build.
   - `cd agtermCore && swift test`: host-free tests; `scripts/test.sh` wraps it.
   - `scripts/test-app.sh`: isolated hosted AppKit tests.
-  - `make prep|build|run|release|deploy|test|test-app|lint|clean`; `make dist VERSION=x.y.z [PUBLISH=1]`.
+  - `scripts/test-ios.sh`: iPhone app tests on a simulator plus an unsigned device build; `scripts/setup-ios.sh` builds its
+    libghostty-vt.
+  - `make prep|build|run|release|deploy|test|test-app|test-ios|lint|clean`; `make dist VERSION=x.y.z [PUBLISH=1]`.
+- Text written into the phone's compose editor through accessibility in Device Hub does not reach its SwiftUI binding
+  until a real keystroke arrives; one arrow key after the write synced it.
+- A simulator build made with `CODE_SIGNING_ALLOWED=NO` has no keychain access, so pairing fails with `KeychainError`
+  error 1. Build it without that flag; `ios/project.yml` signs simulator builds ad hoc.
+- Device Hub's shared clipboard copies the Mac's clipboard into the simulator and overrides `xcrun simctl pbcopy`,
+  an empty Mac clipboard included. Put a value on the Mac with `pbcopy`, then push it with Edit ▸ Send Clipboard.
+- A firewall such as Little Snitch rules on each simulator install path. After a reinstall, if sshd logs a connection and
+  sends its version string but receives nothing back, ask Eugene to check for a firewall prompt for the new app path.
 - `make lint` runs strict SwiftLint from the root. Root limits are 200-column lines, 1000-line source
   files, and 800-line types; test configs raise file/type limits to 2000 and inherit all other rules.
   Disabled/tuned rules reflect deliberate conventions. Zero findings are required.
-- Every change must build, pass `swift test`, `make test-app`, and `make lint`.
+- The gate for every code change is all of `make test`, `make test-app` and `make lint`, run once at the end and never
+  narrowed to what changed; a change touching `ios/` or `agtermCore` also passes `make test-ios`.
+- XCUITests take the user's keyboard and focus, so they are not in the gate.
+  Run only the ones covering what the change touches (`-only-testing:<Target>/<Class>/<test>`), and only after asking.
+- An `-only-testing` filter naming a Swift Testing function needs its parentheses (`.../PaneSessionTests/name()`).
+  Without them that test is silently not run and the run passes on whatever else matched, so a mutation check misleads.
 - An intermittent CI failure is looked up in `docs/ci-flakes.md` by test name or log text before it is
   investigated, and gets an entry there once it is understood.
-- Run each gate ONCE, at the end, and scope everything else to what changed: a new or changed test runs
-  via `-only-testing:<Target>/<Class>/<test>`. Never re-run a whole XCUITest suite to verify a narrow
-  change; `agtermUITests/ControlAPIUITests` alone is 82 methods and about 7.5 minutes, and tells you
-  nothing the targeted run did not.
 - The app build's Bundle helper executables phase runs `swift build` on `agtermCore/.build`, so any SwiftPM
   process holding that directory (a hung `swift test` included) stalls `xcodebuild` there with no output;
   check `ps` for one before reading a quiet build as compiling.
+- After an Xcode update, `make test-ios` can stall with no output at its `simctl list` step: Xcode's `simctl` is a
+  wrapper that runs `xcodebuild -runFirstLaunch` while the installed CoreSimulator is older than it expects, which sat
+  idle for 10 minutes in one run; ask Eugene to run it. The unsigned device build in `scripts/test-ios.sh` needs no
+  simulator and still runs.
 - Every `xcodebuild` hosted run, `make test-app` or `-only-testing`, rewrites `agtermCore/Package.resolved`'s Sparkle
-  pin and hash. Revert it with `git checkout -- agtermCore/Package.resolved` before committing; it is never part of a
+  pin and hash; `xcodebuild -showBuildSettings` rewrites the hash.
+  Revert it with `git checkout -- agtermCore/Package.resolved` before committing; it is never part of a
   feature change.
 - An XCUITest or hosted test run that times out at runner init (`Timed out while enabling automation mode`)
   or waits with zero test cases started: see `.claude/rules/ui-tests.md` before retrying or restarting.
@@ -155,77 +171,32 @@ C-boundary concurrency before changing the bridge.
   it as needed and names the split in its report; never raise limits reflexively.
   Contributors need not refactor preexisting length; mention it without blocking or suggesting a limit bump.
 
-## Worktrees and local builds
+## Tests
 
-- Fetch `origin master` before creating a native Claude worktree so it forks the current remote tip.
-  Do not manually `git worktree add`.
-- Fresh worktrees lack ignored `GhosttyKit.xcframework`, `agterm/Resources/{ghostty,terminfo,zmx}`,
-  `.ghostty-build-stamp`, and `.zmx-build-stamp`. Symlink all six from the main checkout instead of rebuilding;
-  use absolute targets for resources. Each stamp makes its staged artifacts count as current. They remain
-  untracked and disappear with worktree removal.
-- Symlink an artifact set only while the main checkout's matching stamp equals what the worktree's
-  `setup.sh` would write for that set: `GHOSTTY_REV` and the digest of
-  `scripts/ghostty-patches/*.patch` for ghostty, and `ZMX_REV`, `ZMX_TARGET`, the Zig line
-  and the digest of `scripts/zmx-patches/*.patch` for zmx, so a target
-  or a patch change invalidates a set whose revision still matches. When either differs, remove that
-  set's artifact and stamp links before setup runs and let it build locally. `setup.sh` writes stamps
-  through symlinks while replacing linked artifacts with local files and directories, so a linked build
-  leaves the main checkout claiming a build its artifacts never came from.
-- A contributor PR is built on master's dependency pins, never its own older ones: merge fetched
-  `origin/master` into its local branch before setup, and match stamps against that merged tree.
-- After merge, verify the PR merge commit on fetched `origin/master`, then remove the worktree without
-  changing the main checkout's branch. Squash/rebase makes removal report unmerged commits; after
-  verification, discard the worktree safely. Native removal may leave a renamed branch, which must be
-  deleted separately after checking the remote.
-- A worktree removed under a live session leaves that session's custom commands starting in HOME, so one
-  written with relative paths acts on HOME, not the repository. When ExitWorktree reports no active
-  session, leave the removal to a session started in the main checkout.
-- Before removing a worktree, and after any hosted or UI test run, run
-  `lsappinfo list | grep -A4 agterm.debug`.
-  An entry marked `exited-with-subordinates` that lists `relatedCoalitionPIDs` is held by those pids:
-  identify them with `ps -p`, stop the ones that are leaked test processes, and report anything else to
-  Eugene.
-  An entry without `relatedCoalitionPIDs` right after a run can be transient; check again after a minute
-  before acting, and report it to Eugene if it persists.
-- Debug Swift code lives in `agterm.debug.dylib`; inspect it or object files, not the stub executable.
-- For throwaway launch-time probes, append to a temp file. `NSLog` from `open -n` is unreliable; production
-  logging uses `os.Logger`.
-- An instance whose control socket is bound never enters App Nap: `ControlServer` holds a
-  `userInitiatedAllowingIdleSystemSleep` activity for exactly that time (`control-api.md`).
-  An instance not serving its socket (refused, or its bind failed) can still nap, about 70 to 95 s after it is hidden.
-- `scripts/run.sh` activates an existing instance instead of loading a rebuild. Use a distinct isolated
-  launch for current code.
-- Stop an isolated Live-mode Debug instance and its daemons before rebuilding the same DerivedData.
-  Rewriting the bundle's `zmx` or `agterm-session-host` under running daemons can trigger
-  `SIGKILL (Code Signature Invalid)`; the reports go to `~/Library/Logs/DiagnosticReports/`.
-  Foreground programs can survive without a tty; stop any survivors by pid.
-- `make deploy` copies Release to `~/Applications`, whose app, PATH CLI, and installed hooks shadow Debug.
-  Test fresh CLI/hooks with the Debug binary or redeploy and reinstall them. Debug uses
-  `com.umputun.agterm.debug`, distinct from Release.
-- A Debug build launched with `AGTERM_STATE_DIR` unset or empty adopts
-  `~/Library/Application Support/agterm-debug` (`DebugStateDirectory`), exporting it so its shells and
-  their `agtermctl` resolve the same socket. A non-empty value always wins, the live directory included.
-  Config is not adopted: that launch reads the default config directory, `~/.config/agterm` unless the
-  setting names another. Manual runs still pass a short `/tmp`
-  directory: the adopted one is shared by every unisolated Debug launch and persists between them.
-- A second instance on a state directory another process owns exits with status 1 before reading or
-  writing anything there. `agtermApp.init` first takes an exclusive `flock` on `<stateDir>/agterm.lock`
-  (`StateDirectoryLock`), and a lock it cannot take exits too. Every store save rewrites its whole file
-  from memory, so a second loader once overwrote the owner's newer sessions with its stale tree (#741);
-  `agterm --help` started one, since libghostty appends `Contents/MacOS` to every pane's PATH.
-  A running build predating the lock holds no `agterm.lock`, so the first fixed launch beside one is
-  unprotected: stop old instances before it.
-- Instances on different state directories that share one `AGTERM_CONTROL_SOCKET` are separated by the
-  socket lock instead. `ControlServer.init` takes an exclusive `flock` on `<socket>.lock` and `start`
-  refuses to bind while another live instance holds it, logging `already served by another instance`.
-  Ownership is settled at init so the launch window's first shell, whose environment is snapshotted
-  before `start` runs, cannot bake the owner's path.
-  A refused instance advertises `<socket>.unavailable` in `AGTERM_SOCKET`, so a command passing
-  `--socket "$AGTERM_SOCKET"` fails rather than reaching the owner. A BARE `agtermctl` still reaches it:
-  the CLI never reads that variable and resolves the default path.
-- `lsof -p <pid> | grep agterm.sock` showing an fd on a socket path `ls` cannot find means an orphaned
-  socket; a window scene that never bound one is a different fault. Reaching it now takes a build
-  predating the lock, or the socket file being deleted by hand.
+Slow and worthless tests are one of this project's main problems.
+The goal is to test what really needs testing, and to do it fast; coverage is a metric, never a target.
+This section overrides every general rule, plan or checklist that asks for tests by default: a test for each new
+function, branch or parameter, or a coverage percentage.
+
+- Add a test only when you can name the failure a user would suffer and why nothing else would show it:
+  lost or replayed work, a crossed security boundary, a break with an older peer, script or file, a race, hang or leak,
+  input reaching the wrong place, a setup Eugene does not run (Linux, fish, other layouts and agents), or a shipped bug
+  with a non-obvious cause. A review finding is not a shipped bug. Adding no test is a normal answer.
+- Never test wording, labels, defaults, layout numbers, that a command calls a mock, every field, flag or option,
+  one feature combined with another, or an encode and decode by the same build.
+  Bytes an older build wrote, and the one predicate that routes input between layers, are worth testing.
+- Never assert at a second layer what a cheaper one already sees. Extend an existing test before adding one, and write it
+  in `agtermCore` unless the failure needs a real view, web view or process. A new UI test replaces an old one.
+- A test takes well under half a second: no fixed sleep, no real timeout waited out, no process or web view it can do
+  without. Drive the clock or the tick instead.
+  One whose failure only a real process, view or elapsed time shows may take longer, with every wait bounded.
+- When you touch a test file, delete what is not worth keeping by the rules above and speed up what is slow.
+  A failing test worth keeping is fixed in the code.
+- `d79ac01c` is the last commit with the roughly 10,400 tests removed since.
+  When a bug gets past the tests, look there for one that would have caught it (`git grep -n <symbol> d79ac01c -- '*Tests*'`)
+  and bring it back if it meets the rules above, cut down to that failure.
+- Time limits on a developer Mac: `make test` one minute, `make test-app` two, the UI suite five.
+  A change that breaks one cuts or speeds up tests before it ships.
 
 ## Protect the live terminal
 
@@ -236,8 +207,14 @@ C-boundary concurrency before changing the bridge.
 - Every delegated agent that might touch the app or CLI must receive verbatim:
   “never execute `agterm`/`agtermctl` against the default socket, never launch or quit the app, static
   reading only.”
-- Never kill or relaunch `~/Applications/agterm.app`, and never `pkill agterm` or `osascript … to quit`
-  (both also reach dev instances). Deployment replaces files but the user decides when to restart.
+  A chat peer's copy ends “`chat.py say` replies excepted.”, since that is its only way to answer.
+- Never kill or relaunch the live app (`/Applications/agterm.app` or `~/Applications/agterm.app`).
+  Never run `pkill agterm` or `osascript … to quit` (both also reach dev instances).
+  Never use System Events to drive a Debug instance.
+  Even a process lookup by Unix PID can end up acting on the live app.
+  For UI scripting, use `AXUIElementCreateApplication` with the verified Debug PID and act only on
+  its controls.
+  Deployment replaces files but the user decides when to restart.
 - Manual Debug UI work uses a separate `open -n` instance with isolated state and short socket. Address
   its CLI with `--socket` after the subcommand. Stop only its known PID with SIGTERM; clean quit triggers
   the visible quit-confirmation alert. Use clean quit only when testing its final cwd/running-command flush.
@@ -261,31 +238,13 @@ C-boundary concurrency before changing the bridge.
 - CI and release mechanics live in `.claude/rules/ci.md` and `release.md`. `CHANGELOG.md` is release-only;
   feature PRs update relevant product, skill, or engineering docs instead.
 
-## GhosttyKit
-
-- `scripts/setup.sh` builds upstream `ghostty-org/ghostty` at `GHOSTTY_REV` using
-  `zig build -Demit-xcframework=true -Dxcframework-target=native`, after applying
-  `scripts/ghostty-patches/*.patch`, then runs the patches' Zig tests before staging anything.
-  That directory documents each backport, its tests and its removal.
-- `GHOSTTY_REV` is `83fb956` (v1.4.0, 2026-10-27), a plain reproducibility pin carrying upstream's
-  hidden-surface GPU release.
-  It sat at `4dcb09ada` (2026-04-30) from June while later builds blanked scrollback on a font-size
-  increase; upstream fixed that and the case was re-verified by hand before the bump. Re-test the
-  font-increase case when moving it, and check `minimum_zig_version` in `build.zig.zon` against
-  `ZIG_FORMULA`, which zmx shares: the compiler is part of zmx's stamp and cache keys, so a jump
-  rebuilds zmx too.
-- `.ghostty-build-stamp` records the revision and patch digest the staged artifacts came from
-  and is what decides a rebuild.
-  Presence alone would serve an xcframework built from a different rev silently, so a `GHOSTTY_REV`
-  change costs everyone exactly one libghostty rebuild and nobody keeps a stale core by accident.
-- Setup stages the xcframework and `zig-out/share/{ghostty,terminfo}`. All are ignored build artifacts.
-- Link the xcframework with `embed: false`; embedding breaks non-Developer-ID signatures.
-
 ## Module and callback boundaries
 
 - `agtermCore` imports no GhosttyKit, AppKit, Metal, or CoreGraphics. Use Double-backed geometry and
   convert in the app target. Darwin Foundation can expose CG types that pass Debug/tests but crash Xcode
   26.5 Release WMO deserialization with an unresolved CoreFoundation cross-reference.
+  Darwin Foundation also re-exports Observation: a file calling `withObservationTracking` without
+  `import Observation` passes on macOS and fails only the Linux core tests build.
 - Put model, persistence, parsing, validation, routing, response shaping, and static catalogs in
   `agtermCore`; keep the app target a side-effect adapter, continuing the #78 hoist series. Control uses `ControlDispatcher` plus
   `ControlActions`, with unmigrated commands returning nil to the app switch. Installers, status sound,
@@ -294,17 +253,12 @@ C-boundary concurrency before changing the bridge.
   a caller outside this repo and narrowing it can break that build.
   GitHub code search excludes forks by default; use `fork:true` or inspect a clone before concluding no
   downstream caller exists. The app target has no downstream consumer.
-- `GhosttyCallbacks` is `@unchecked Sendable`, not `@MainActor`. C closures capture nothing and reach
-  `GhosttyApp.shared`. Copy `char*` before hopping; every main-actor touch uses
-  `DispatchQueue.main.async`.
-- Wakeup coalesces through an `OSAllocatedUnfairLock` into one main-queue `ghostty_app_tick`. Painting is
-  libghostty's own render thread, not an app callback: the embedded apprt cannot emit
-  `GHOSTTY_ACTION_RENDER`, so agterm handles no draw action. Never restore the rejected continuous 120Hz
-  poll or use `assumeIsolated`. See [[libghostty]] before advancing `GHOSTTY_REV`.
-- `close_surface_cb` only recovers the view and dispatches; it never frees synchronously.
 - A libdispatch callback closure written inside a `@MainActor` method inherits main-actor isolation, and
   libdispatch running it on another queue aborts under `dispatch_assert_queue`. Declare such closures
   `@Sendable` explicitly (`HookProcessRunner`'s `DispatchIO` cleanup and write handlers).
+- Xcode 26.3 (Swift 6.2.4) can import `Thread`'s block as `@MainActor` when a WebKit block of the same signature is
+  used (#1145). Swift 6.3 fixes the import, so CI does not catch it. Give the worker a separate `let` typed
+  `@Sendable () -> Void` before passing it to `Thread`. An inline `@Sendable` closure can still inherit the wrong isolation.
 - The session-wide overlay slot holds a caller's program, an HTML page, or a HUD. Raw `overlayActive` answers
   only "the slot is occupied"; a layer asking "does a cover own this session's input" reads
   `Session.coverOverlayVisible`, and one asking about the covering terminal surface reads
@@ -315,23 +269,10 @@ C-boundary concurrency before changing the bridge.
   teardown, and no SIGHUP reaches the process because the pty's session leader is the surviving `login`, so
   it outlives the app in whatever loop it was in. `hud.sh` takes the app's pid through its input file and
   exits on a builtin `kill -0`.
-- A confirmed Live sessions reset (Help item or `zmx.reset`) is the one path that ends CLAIMED daemons at a
-  Live launch: `LiveResetConsumer` consumes the marker before any kill and only narrows it, then the
-  ordinary reap runs. Nothing arms it but the dialog or an explicit `--force` request; `control-api.md`
-  owns the contract.
-- Live-session reap follows the requested restore mode. A requested-live launch preserves claimed daemons
-  when eligibility falls back to fresh shells; a deliberate Fresh shells or Re-run commands launch reaps
-  every detached app daemon in the state directory. Semantic deletion kills the named daemon, while app and
-  reopenable-window close only end attach clients. Keep reap, semantic kill, and leader refresh synchronous:
-  launch ordering, termination finalization, and same-call tree foreground depend on their completion.
-- Live fallback capture and replay are paired across two boundaries. Clean-exit capture reads each zmx-backed
-  pane from the kernel under the exit deadline, never from `zmx list`. A restored factory consumes the pending argv only
-  after `.wrapped` is established, then passes it to zmx as a create-only attach payload. A surviving daemon
-  ignores it; a missing daemon runs it. Never add an app-side daemon preflight or consume on fallback.
 
 ## Cross-surface contracts
 
-- A new user action is incomplete until protocol, dispatcher, CLI, and protocol/end-to-end tests exist.
+- A new user action is incomplete until its protocol, dispatcher, and CLI handling exist.
   Toolbar/footer, menu, and control share the same action/store seam. Call out genuine visual-only exemptions.
 - A state-setting command must expose its result on `ControlSessionNode`, window node, or tree top level.
   Examples include background, unseen, status and overrides, flag, split focus/ratio, overlay size,
@@ -374,35 +315,11 @@ C-boundary concurrency before changing the bridge.
 - Upstream cookbook recipes may intentionally target macOS shells, while Linux-owned scripts and
   adapters must meet the Linux fork's portability and packaging contracts. A shellcheck finding is a CI
   gate, but do not change a recipe's declared shell without validating its authored platform intent.
-
-## Website
-
-- `agterm.com` is the static `site/` directory on Cloudflare Pages with no build step or repository deploy
-  config. Dashboard-owned wiring deploys every master push. Canonical URLs omit `.html` because Pages
-  redirects with 308.
-- Assets are self-hosted: CSS, latin woff2 fonts, WebP screenshots, 1200x630 social card, and favicons.
-  Inline page styles come from a design-tool export whose source archive is on the maintainer's Desktop.
-- Browsers cache `style.css` for 4 hours, so a page change that depends on a `style.css` change bumps the
-  `?v=` on its `<link>` in every page, or cached visitors get new HTML with old CSS.
-- Hero images must match the fixed `1187 / 696` ratio, about 1.70:1; capture dense dashboards at that
-  ratio before WebP conversion; existing shots are 2374x1392. Dense shots (dashboard, agent pair) run
-  230-305k at WebP quality 70, single-window shots 90-205k at 82.
-  The index page's `#shots` grid is the one ordered list of full-window shots: its script pages the grid
-  and rotates the hero through the same figures, so a shot is added or reordered there alone.
-- Auto-fit feature grids can strand orphan cards. Use a fixed column count, explicit spans, and narrow
-  media fallbacks as in `.surfaces-grid`.
-- Demo and screenshot staging shows two or three agent statuses at most, and never notification badges
-  next to statuses; they are alternative mechanisms.
-- A screenshot may show the username, the hostname, the agent's plan and usage, and Claude Code or codex working
-  on agterm itself with nothing private in it. A feature that serves agents is shown with real agents on agterm,
-  other sessions with made-up output; never another project's content, private folder or host names.
-  Start codex with `--no-daemon`: a bare `codex` runs its hooks in the background service, which reports no status.
-- Site and README shots are staged by `agtermUITests/ScreenshotUITests` and captured with
-  `scripts/screenshots.sh [method...]` into `build/screenshots`; the script sets
-  `TEST_RUNNER_AGTERM_SCREENSHOTS=1`, without which the suite skips, and takes over the screen and
-  keyboard. Retake a shot by rerunning its scene.
-  A WKWebView's AX frame can span the whole document, so a scene positions its target relative to
-  `app.windows.firstMatch.frame`; a scroll loop bounded by the web view's own frame can scroll past it.
+- A custom command or recipe ends every outcome the user would wonder about (success, refusal, failure) in a HUD or
+  notification. Its output goes nowhere, so a printed error or an exit status is a silent failure.
+  When the session it reports to may be gone, fall back to a notification that needs no session.
+- A recipe's Limits list only what the recipe causes or cannot do, never general agent behavior.
+  State what the recipe guarantees before a side effect, so the side effect never reads as misrouting.
 
 ## Path-scoped rules
 
@@ -420,10 +337,14 @@ spans intact, and format long catalogs as lists.
 - `notifications.md`: OSC/control notifications, suppression, reveal, badges, status.
 - `ui-tests.md`: launch isolation including FB11763863, AppKit/XCUITest traps, cadence.
 - `tests.md`: shared state, clocks, waits, ptys and stubs that keep any suite from flaking on CI.
-- `libghostty.md`: surfaces, rendering, AppKit, theme, overlays, cursor.
 - `main-loop.md`: pre-GTK-init GDK environment assignments, GTK/GLib deferred-work seam, main-thread hops,
   cancellation, teardown, and Linux keyboard focus ownership across chrome construction, destructive
   rebuilds, popovers, and terminal mode changes.
+- `libghostty.md`: surfaces, rendering, AppKit, theme, overlays, cursor, callbacks, the `GHOSTTY_REV` pin.
 - `app-icon.md`: adaptive Icon Composer build.
 - `ci.md`: jobs, filters, coverage, badge.
 - `release.md`: local signing, notarization, release, Homebrew, changelog.
+- `zmx.md`: the zmx pin, its patch series, the upgrade check, and reading zmx logs.
+- `site.md`: agterm.com deploy, assets, hero images and screenshot staging.
+- `local-builds.md`: read before creating, building in or removing a worktree, launching a Debug instance, or
+  deploying.

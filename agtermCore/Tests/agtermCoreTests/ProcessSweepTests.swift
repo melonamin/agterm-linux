@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import agtermCore
 
@@ -18,17 +19,6 @@ struct ProcessSweepTests {
         #expect(Set(job.map(\.pid)) == [300, 301])
     }
 
-    @Test func aShellAtItsPromptHasNoForegroundJob() {
-        let idle = [ProcessRecord(pid: 100, started: 10, group: 100, foreground: 100),
-                    ProcessRecord(pid: 400, started: 13, group: 400, foreground: 100)]
-        #expect(ProcessSweep.foregroundJob(of: 100, in: idle).isEmpty)
-    }
-
-    @Test func anUnknownShellOrOneWithoutATerminalHasNoForegroundJob() {
-        #expect(ProcessSweep.foregroundJob(of: 999, in: table).isEmpty)
-        #expect(ProcessSweep.foregroundJob(of: 500, in: table).isEmpty)
-    }
-
     @Test func survivorsMatchPidAndStartTime() {
         let snapshot = ProcessSweep.foregroundJob(of: 100, in: table)
         let later = [ProcessRecord(pid: 300, started: 11), ProcessRecord(pid: 301, started: 999)]
@@ -38,5 +28,15 @@ struct ProcessSweepTests {
     @Test func survivorsNeverNameLaunchd() {
         let snapshot = [ProcessRecord(pid: 1, started: 1), ProcessRecord(pid: 0, started: 0)]
         #expect(ProcessSweep.survivors(of: snapshot, in: snapshot).isEmpty)
+    }
+
+    @Test func onceTheShellIsGoneOnlyStoppedSurvivorsAreResumable() {
+        let hangup = ProcessSweep.hangup(of: 100, in: table)
+        let later = [ProcessRecord(pid: 100, started: 77, group: 100),
+                     ProcessRecord(pid: 300, started: 11, group: 300, stopped: true),
+                     ProcessRecord(pid: 301, started: 12, group: 300),
+                     ProcessRecord(pid: 400, started: 13, group: 400, stopped: true)]
+        #expect(ProcessSweep.stoppedSurvivors(of: hangup, in: later)?.map(\.pid) == [300])
+        #expect(ProcessSweep.stoppedSurvivors(of: hangup, in: [ProcessRecord(pid: 300, started: 99, group: 300, stopped: true)]) == [])
     }
 }

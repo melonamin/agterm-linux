@@ -9,7 +9,7 @@ extension AppStore {
     @discardableResult
     public func offerPageCandidate(_ page: UUID, forSession id: UUID, to owner: Int, now: Date = Date()) -> Bool {
         let job = page.uuidString
-        guard let hub = presentationHub, let session = session(withID: id), session.content != .page, takesHeldWork(owner),
+        guard let hub = presentationHub, let session = session(withID: id), session.content != .page, takesHeldAsk(owner),
               mayHandOver(job, to: owner),
               session.remoteOverlays.refusals[job] != PageRefusal(owner: owner, lead: hub.leadReports(of: id)),
               session.remoteOverlays.candidate(job: job)?.owner != owner,
@@ -41,13 +41,16 @@ extension AppStore {
         let token = UUID().uuidString
         let deadline = now.addingTimeInterval(Self.pageClaimWindow)
         if let slot = session.remoteOverlays.slot(job: job), let held = slot.page, var request = held.request {
-            guard slot.owner != owner, presenterShows(request.source, log: request.textLog != nil, owner: owner) else { return nil }
+            guard slot.owner != owner,
+                  hub.presenterShows(request.needs, owner: owner)
+            else { return nil }
             let merged = reoffer(&request, from: slot, token: token, owner: owner)
             let candidate = PageCandidate(owner: owner, token: token, offer: hub.newOffer(toOwner: owner), claimDeadline: deadline)
             return CandidateOffer(candidate: candidate, request: request, merged: merged, hidden: held.effectiveHidden)
         }
         guard let local = localPage(job, in: session), let source = Self.handedSource(local.overlay, imagePixels: local.overlay.imagePixels),
-              presenterShows(source, log: local.overlay.textLog != nil, owner: owner) else { return nil }
+              hub.presenterShows(RemotePageNeeds(source: source, log: local.overlay.textLog != nil, accepts: local.overlay.acceptFiles), owner: owner)
+        else { return nil }
         let identity = local.pane.map { $0 == .right ? session.splitPaneIdentity : session.paneIdentity } ?? nil
         var request = Self.pageRequest(local.overlay, source: source, token: token, backgroundColor: local.backgroundColor,
                                        pane: identity, sizePercent: local.sizePercent,
