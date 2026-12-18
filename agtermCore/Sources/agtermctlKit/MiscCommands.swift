@@ -29,7 +29,7 @@ struct Keymap: ParsableCommand {
             } catch {
                 throw SocketClientError("could not read \(file): \(error.localizedDescription)")
             }
-            let report = Self.report(parseKeymap(text).diagnostics)
+            let report = Self.report(AgtermctlCommandCatalog.keymapDiagnostics(text))
             print(report.text)
             if !report.clean { throw ExitCode(1) }
         }

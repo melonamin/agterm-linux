@@ -1,6 +1,8 @@
 import ArgumentParser
 import Foundation
 import Glibc
+import LinuxIntegrations
+import agtermCore
 import agtermctlKit
 
 struct AgtermctlLinux: ParsableCommand {
@@ -15,4 +17,10 @@ if ProcessInfo.processInfo.environment["AGTERM_STATE_DIR"]?.isEmpty != false,
    let data = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
     setenv("AGTERM_STATE_DIR", data.appendingPathComponent("agterm").path, 1)
 }
-AgtermctlLinux.main()
+private func desktopDiagnostics(_ text: String) -> [KeymapDiagnostic] {
+    resolveLinuxKeymap(parseKeymap(text)).diagnostics
+}
+
+AgtermctlCommandCatalog.$keymapDiagnostics.withValue(desktopDiagnostics) {
+    AgtermctlLinux.main()
+}

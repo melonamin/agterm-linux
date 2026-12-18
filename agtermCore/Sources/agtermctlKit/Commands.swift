@@ -91,6 +91,9 @@ struct SurfaceTargetOptions: ParsableArguments {
 
 /// The shared CLI catalog used by each platform host.
 public enum AgtermctlCommandCatalog {
+    /// The desktop wrapper can apply the same platform bindings it uses when loading the file.
+    @TaskLocal public static var keymapDiagnostics: @Sendable (String) -> [KeymapDiagnostic] = { parseKeymap($0).diagnostics }
+
     public static var subcommands: [ParsableCommand.Type] {
         [Tree.self, Events.self, Workspace.self, Session.self, Surface.self, Dashboard.self, Window.self, Quick.self,
          Sidebar.self, Notify.self, Msg.self, Font.self, Keymap.self, Hooks.self, Browser.self, Config.self, Theme.self,

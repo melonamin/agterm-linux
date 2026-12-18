@@ -1,4 +1,5 @@
 import CGtk
+import LinuxIntegrations
 import Testing
 import agtermCore
 @testable import AgtermLinux

@@ -1,4 +1,5 @@
 import Foundation
+import LinuxIntegrations
 import Testing
 import agtermCore
 @testable import AgtermLinux

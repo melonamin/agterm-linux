@@ -64,10 +64,24 @@ struct SharedCommandProcessTests {
         }
     }
 
+    @Test("offline keymap check applies the desktop host reservations")
+    func checkKeymap() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "map ctrl+, new_session\n".write(to: file, atomically: true, encoding: .utf8)
+        let invalid = try runCLI(["keymap", "check", file.path])
+        #expect(invalid.status == 1)
+        #expect(invalid.output.contains("reserved by the Linux host"))
+        try "map ctrl+shift+y new_session\n".write(to: file, atomically: true, encoding: .utf8)
+        let valid = try runCLI(["keymap", "check", file.path])
+        #expect(valid.status == 0)
+        #expect(valid.output == "ok\n")
+    }
+
     @Test("socket precedence is flag then state directory then Linux XDG application support")
     func socketPrecedence() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "agterm-cli-paths-\(UUID().uuidString)", isDirectory: true)
+            "cli-\(UUID().uuidString.prefix(12))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 

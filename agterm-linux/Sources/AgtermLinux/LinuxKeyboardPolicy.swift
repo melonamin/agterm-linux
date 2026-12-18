@@ -1,3 +1,4 @@
+import LinuxIntegrations
 import agtermCore
 
 enum FontBindingAction {
@@ -37,36 +38,5 @@ enum LinuxChromeTooltip {
         if chord.mods.contains(.shift) { parts.append("Shift") }
         parts.append(chord.key.count == 1 ? chord.key.uppercased() : chord.key.capitalized)
         return parts.joined(separator: "+")
-    }
-}
-
-extension BuiltinAction {
-    var linuxDefaultChord: Chord? {
-        switch self {
-        case .newWindow: return Chord(mods: [.control, .shift], key: "n")
-        case .newWorkspace: return Chord(mods: [.control, .shift], key: "w")
-        case .newSession: return Chord(mods: [.control, .shift], key: "t")
-        case .openDirectory: return Chord(mods: [.control, .shift], key: "o")
-        case .closeSession: return Chord(mods: [.control, .shift], key: "q")
-        case .toggleSplit: return Chord(mods: [.control, .shift], key: "d")
-        case .dashboard: return Chord(mods: [.control, .shift], key: "m")
-        case .toggleScratch: return Chord(mods: [.control, .shift], key: "j")
-        case .toggleSearch: return Chord(mods: [.control, .shift], key: "f")
-        case .toggleSidebar: return Chord(mods: [.control, .shift], key: "s")
-        case .toggleFlag: return Chord(mods: [.control, .shift], key: "g")
-        case .quickTerminal: return Chord(mods: [.control], key: "`")
-        case .sessionPalette: return Chord(mods: [.control], key: "p")
-        case .commandPalette: return Chord(mods: [.control, .shift], key: "p")
-        // Ctrl+Shift+O belongs to Open Directory on Linux. Keep the custom-command palette keyless so
-        // restoring a reserved Open Directory override cannot create a default-vs-default collision.
-        case .customCommandPalette: return nil
-        case .attachRemote: return Chord(mods: [.control, .shift], key: "r")
-        case .attachRemoteAttention: return Chord(mods: [.control, .option, .shift], key: "r")
-        case .sessionBack: return Chord(mods: [.control, .shift], key: "[")
-        case .sessionForward: return Chord(mods: [.control, .shift], key: "]")
-        case .toggleOverlay: return Chord(mods: [.control, .option], key: "j")
-        case .showAttention: return Chord(mods: [.control, .shift], key: "i")
-        default: return nil
-        }
     }
 }
