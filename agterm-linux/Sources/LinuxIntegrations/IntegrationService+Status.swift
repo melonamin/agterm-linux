@@ -469,7 +469,8 @@ private extension IntegrationService {
         do {
             let existing = try IntegrationFilesystem.read(path)
             let merge = try AgentHooksInstall.mergeClaudeSettings(existing: existing,
-                                                                   scriptDir: environment.hooksDirectory.path)
+                                                                   scriptDir: environment.hooksDirectory.path,
+                                                                   writesInterrupt: writesClaudeInterrupt)
             if !merge.changed {
                 return IntegrationItemStatus(kind: .claudeHooks, state: .installed,
                                              path: path.path, detail: "Claude Code hooks are configured.")

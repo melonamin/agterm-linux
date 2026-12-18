@@ -273,7 +273,8 @@ private extension IntegrationService {
         do {
             let existing = try IntegrationFilesystem.read(path)
             let merged = try AgentHooksInstall.mergeClaudeSettings(existing: existing,
-                                                                    scriptDir: environment.hooksDirectory.path)
+                                                                    scriptDir: environment.hooksDirectory.path,
+                                                                   writesInterrupt: writesClaudeInterrupt)
             guard merged.changed else { return }
             let target = IntegrationFilesystem.resolvedWriteTarget(path)
             operations.append(.writeText(

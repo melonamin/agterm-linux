@@ -47,8 +47,8 @@ extension IntegrationService {
         return OpenCodeDetection(version: version, configurationDirectory: version == .v1 ? legacy : v2Directory)
     }
 
-    private func probeOpenCode() -> OpenCodeDetection? {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("agterm-opencode-\(UUID().uuidString)")
+    private func probeVersion(_ tool: String) -> (fields: [String], version: String?)? {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("agterm-\(tool)-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: file.path, contents: nil),
               let handle = try? FileHandle(forWritingTo: file) else { return nil }
         defer { try? handle.close(); try? FileManager.default.removeItem(at: file) }
@@ -57,11 +57,11 @@ extension IntegrationService {
             .map(\.path).joined(separator: ":") + ":/usr/local/bin:/usr/bin:/bin"
         if let value = environment.openCodeConfigDirectory { childEnvironment["OPENCODE_CONFIG_DIR"] = value }
         if let value = environment.xdgConfigHome { childEnvironment["XDG_CONFIG_HOME"] = value }
-        let marker = "agterm-opencode-\(UUID().uuidString)"
+        let marker = "agterm-\(tool)-\(UUID().uuidString)"
         // The POSIX hop reads exported values even when the login shell is fish.
         let command = "/usr/bin/printf '\\n\(marker)\\n%s\\000%s\\000%s\\000%s\\000%s\\000' "
             + "\"$HOME\" \"$PWD\" \"${OPENCODE_CONFIG_DIR+x}\" \"${OPENCODE_CONFIG_DIR-}\" \"${XDG_CONFIG_HOME-}\"; "
-            + "exec /usr/bin/env opencode --version"
+            + "exec /usr/bin/env \(tool) --version"
         let process = Process()
         process.executableURL = URL(fileURLWithPath: childEnvironment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh")
         process.arguments = ["-ilc", "exec /bin/sh -c " + CommandRestore.shellQuotedLine([command])]
@@ -84,11 +84,20 @@ extension IntegrationService {
         guard let boundary = output.range(of: "\n\(marker)\n") else { return nil }
         let fields = output[boundary.upperBound...].split(separator: "\0", maxSplits: 5, omittingEmptySubsequences: false).map(String.init)
         guard fields.count == 6 else { return nil }
+        return (fields, !timedOut && process.terminationStatus == 0 ? fields[5] : nil)
+    }
+
+    var writesClaudeInterrupt: Bool {
+        AgentHooksInstall.claudeReadsUnknownHookEvents(versionOutput: probeVersion("claude")?.version)
+    }
+
+    private func probeOpenCode() -> OpenCodeDetection? {
+        guard let (fields, version) = probeVersion("opencode") else { return nil }
         let path = AgentHooksInstall.OpenCode.configurationDirectory(
             home: fields[0], opencodeConfigDirectory: fields[2].isEmpty ? nil : fields[3],
             xdgConfigHome: fields[4], workingDirectory: fields[1])
         return OpenCodeDetection(
-            version: !timedOut && process.terminationStatus == 0 ? AgentHooksInstall.OpenCode.Version(versionOutput: fields[5]) : nil,
+            version: version.flatMap { AgentHooksInstall.OpenCode.Version(versionOutput: $0) },
             configurationDirectory: path.map { URL(fileURLWithPath: $0) })
     }
 }

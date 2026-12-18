@@ -31,10 +31,11 @@ struct OpenCodeV2IntegrationTests {
     func emptyOverride() throws {
         let fixture = try Fixture()
         try fixture.makeHookResources()
+        try fixture.write("#!/bin/sh\nexit 127\n", to: fixture.bin.appendingPathComponent("opencode"), mode: 0o755)
         try fixture.write("user-owned", to: fixture.home.appendingPathComponent(".config/opencode/plugins/agterm-v2/tui.js"))
         let service = IntegrationService(environment: IntegrationEnvironment(
             homeDirectory: fixture.home, executableURL: fixture.bin.appendingPathComponent("agterm-linux"),
-            pathDirectories: [], resourceRoot: fixture.resources, openCodeConfigDirectory: ""), openCodeVersion: .v2)
+            pathDirectories: [fixture.bin], resourceRoot: fixture.resources, openCodeConfigDirectory: ""), openCodeVersion: .v2)
         #expect(service.openCodeConfigurationDirectory == nil)
         #expect(service.status()[.opencodePlugin]?.state == .unavailable)
         #expect(!service.needsOpenCodeVersionChoice)
@@ -66,9 +67,10 @@ struct OpenCodeV2IntegrationTests {
     func unknownAndOffline() throws {
         let fixture = try Fixture()
         try fixture.makeHookResources()
+        try fixture.write("#!/bin/sh\nexit 127\n", to: fixture.bin.appendingPathComponent("opencode"), mode: 0o755)
         let path = fixture.home.appendingPathComponent(".config/opencode/plugins/agterm-v2/tui.js")
         try fixture.write("// my plugin\n", to: path)
-        let service = fixture.service(path: [])
+        let service = fixture.service(path: [fixture.bin])
         #expect(service.detectedOpenCodeVersion() == nil)
         let plan = try service.planHooks()
         #expect(plan.warnings.contains { $0.contains("major version is unknown") })
