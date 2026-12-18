@@ -57,6 +57,7 @@ final class LinuxHtmlOverlayPage {
     var textPage: LinuxTextPage?
     let manager: OpaquePointer
     private var inputController: OpaquePointer?
+    private var fileDropTarget: OpaquePointer?
     var escapeHeld = false
     var escapePressTime: UInt32 = 0
     private var strip: OpaquePointer?
@@ -143,6 +144,7 @@ final class LinuxHtmlOverlayPage {
         }
         agterm_disconnect_signals(RAW(webView), data)
         if let inputController { agterm_disconnect_signals(RAW(inputController), data) }
+        if let fileDropTarget { agterm_disconnect_signals(RAW(fileDropTarget), data) }
         for button in buttons.values { agterm_disconnect_signals(RAW(button), data) }
         webkit_web_view_stop_loading(cast(webView))
         controller?.moveHtmlRoot(root, into: nil)
@@ -471,6 +473,9 @@ final class LinuxHtmlOverlayPage {
                 unsafeBitCast(onHtmlUserEvent as @convention(c)
                     (OpaquePointer?, OpaquePointer?, gpointer?) -> gboolean, to: GCallback.self), data)
         gtk_widget_add_controller(W(webView), input)
+        if overlay.acceptFiles && overlay.javascript && overlay.source.kind == .file {
+            fileDropTarget = installPageDrop(data)
+        }
         connect(webView, "close", unsafeBitCast(onHtmlClose as @convention(c)
             (OpaquePointer?, gpointer?) -> Void, to: GCallback.self), data)
         connect(webView, "load-changed", unsafeBitCast(onHtmlLoadChanged as @convention(c)
@@ -606,7 +611,9 @@ final class LinuxHtmlOverlayPage {
         let type = gdk_event_get_event_type(event)
         if type == GDK_DRAG_ENTER || type == GDK_DRAG_MOTION || type == GDK_DROP_START,
            let drop = gdk_dnd_event_get_drop(event), hasFileTransfer(gdk_drop_get_formats(drop)) {
-            handlePageDrop(drop, event: event, start: type == GDK_DROP_START)
+            if fileDropTarget != nil, fileWait != nil, onScreen, !fileBusy,
+               pageDropType(gdk_drop_get_formats(drop)) != nil { return 0 }
+            if type == GDK_DROP_START { gdk_drop_finish(drop, GdkDragAction(rawValue: 0)) }
             return 1
         }
         if type == GDK_KEY_RELEASE {
@@ -635,7 +642,7 @@ final class LinuxHtmlOverlayPage {
     }
 }
 
-@MainActor private func htmlPage(_ data: gpointer?) -> LinuxHtmlOverlayPage? {
+@MainActor func htmlPage(_ data: gpointer?) -> LinuxHtmlOverlayPage? {
     guard let data else { return nil }
     return Unmanaged<LinuxHtmlOverlayPage>.fromOpaque(data).takeUnretainedValue()
 }

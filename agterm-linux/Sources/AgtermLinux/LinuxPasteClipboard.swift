@@ -2,7 +2,7 @@ import CGtk
 import Foundation
 import agtermCore
 
-/// GDK reads complete on GTK's main context. Borrowed lists, strings and PNG bytes are copied in the callback.
+/// GDK reads complete on GTK's main context. File URLs, strings and PNG bytes are copied in the callback.
 @MainActor
 enum LinuxPasteClipboard {
     nonisolated static func dropOffer(_ raw: String) -> PasteOffer {
@@ -59,7 +59,8 @@ enum LinuxPasteClipboard {
 
     static func files(_ value: UnsafePointer<GValue>) -> [URL] {
         guard let boxed = g_value_get_boxed(value), let list = gdk_file_list_get_files(OpaquePointer(boxed)) else { return [] }
-        // The returned list and GFiles are borrowed from GdkFileList.
+        // GTK transfers the list nodes to the caller and retains the GFiles.
+        defer { g_slist_free(list) }
         var urls: [URL] = []
         var node: UnsafeMutablePointer<GSList>? = list
         while let current = node {
