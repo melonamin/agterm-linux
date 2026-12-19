@@ -523,7 +523,7 @@ final class AppController {
         if exit == .promoted, survivor == nil, store.session(withID: id) != nil { return rebuildPromotedHiddenSplit(id, zoomTarget: zoomTarget) }
         guard store.session(withID: id) != nil, let survivor, let survivorHost,
               let paned = sessionPanes[id] else {
-            reconcile()   // no split → the store closed the session; reconcile drops its widgets
+            reconcileAfterPaneEnded()   // no split → the store closed the session; reconcile drops its widgets
             return
         }
         // The store already freed the dead primary's ghostty surface; teardown never touches its glArea.
@@ -542,7 +542,7 @@ final class AppController {
         if store.selectedSessionID == id {
             survivor.grabFocus()
         }
-        reconcile()
+        reconcileAfterPaneEnded()
         resumeTerminalZoomAfterPrimaryPanePromotion(zoomTarget)
     }
     /// Swap the split/scratch title-bar toggles to their `.fill` variant when the active session has that
@@ -816,7 +816,7 @@ final class AppController {
             return closePrimaryPane(id, alreadyFinalized: alreadyFinalized)
         }
         store.closeSplitPane(id, alreadyFinalized: alreadyFinalized)
-        reconcile()
+        reconcileAfterPaneEnded()
         if store.selectedSessionID == id {
             sessionFocusTarget(for: id, wantSplit: false)?.grabFocus()
         }

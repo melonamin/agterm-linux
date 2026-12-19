@@ -116,6 +116,7 @@ dbus-run-session -- \
     bash -c '
       openbox --sm-disable >"$1" 2>&1 &
       wm_pid=$!
+      export AGTERM_UI_WM_PID=$wm_pid   # a scenario pauses the WM to make a window activate late
       # D-Bus starts before Xvfb; activated GTK services must use the private display too.
       dbus-update-activation-environment DISPLAY XAUTHORITY XDG_SESSION_TYPE
       # The AT-SPI registry is normally D-Bus-activated on demand. Where the a11y bus is dbus-broker,

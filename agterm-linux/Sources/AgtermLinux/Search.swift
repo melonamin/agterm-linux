@@ -141,12 +141,25 @@ extension AppController {
         gtk_widget_set_visible(W(searchBar), 0)
     }
 
-    /// Whether the window's focus widget sits inside a LIVE search's entry — the one legitimate keyboard
-    /// owner `focusActiveSurface()` cannot resolve, since it is chrome rather than a surface.
+    /// Whether a chrome entry owns the keyboard: the owners `focusActiveSurface()` cannot resolve, since
+    /// they are chrome rather than surfaces.
+    func chromeEntryHoldsKeyboard() -> Bool {
+        searchEntryHoldsKeyboard() || renameEntryHoldsKeyboard()
+    }
+
+    /// Whether the window's focus widget sits inside a LIVE search's entry.
     func searchEntryHoldsKeyboard() -> Bool {
-        guard searchSessionID != nil, let entry = searchEntry,
-              gtk_widget_get_mapped(W(entry)) != 0,
-              let focus = gtk_window_get_focus(WIN(window)) else { return false }
+        guard searchSessionID != nil, let entry = searchEntry else { return false }
+        return focusSits(in: entry)
+    }
+
+    /// Whether the window's focus widget sits inside the open inline rename entry.
+    func renameEntryHoldsKeyboard() -> Bool {
+        renameEntry.map(focusSits(in:)) ?? false
+    }
+
+    private func focusSits(in entry: OpaquePointer) -> Bool {
+        guard gtk_widget_get_mapped(W(entry)) != 0, let focus = gtk_window_get_focus(WIN(window)) else { return false }
         return focus == W(entry) || gtk_widget_is_ancestor(focus, W(entry)) != 0
     }
 
