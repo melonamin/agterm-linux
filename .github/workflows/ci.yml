@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UPSTREAM_BASE_TAG: "v0.47.2"
-  UPSTREAM_BASE_COMMIT: "5ae6af0ede2a272623f19f52f836c84a5180da1f"
+  UPSTREAM_BASE_TAG: "v0.48.0"
+  UPSTREAM_BASE_COMMIT: "e16d1f3aed40d25b5c3fbf3fa7511b73b7888654"
   SWIFTLINT_VERSION: "0.65.0"
   SWIFTLINT_SHA256: "79306a34e5c7cc55a220cd108cbb861dcad5f10138dcdf261e2624ae8b0a486b"
   LINUX_SOURCEKIT_LIB_PATH: "/usr/lib/libsourcekitdInProc.so"
