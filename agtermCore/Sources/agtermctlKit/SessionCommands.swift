@@ -16,9 +16,9 @@ struct Session: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Session commands.",
         subcommands: [New.self, Duplicate.self, Close.self, Undo.self, Detach.self, Reattach.self, Select.self, Go.self, Rename.self, Reveal.self, Move.self, TypeText.self,
-                      Split.self, Swap.self, Lead.self, Scratch.self, Focus.self, Resize.self, Copy.self, Paste.self,
+                      Split.self, Swap.self, Lead.self, Reconnect.self, Scratch.self, Focus.self, Resize.self, Copy.self, Paste.self,
                       SelectAll.self,
-                      Text.self, Status.self, Restore.self, Restart.self, FlagCommand.self, Context.self, Info.self, ProgressCommand.self, Tint.self,
+                      Text.self, Status.self, Restore.self, Restart.self, FlagCommand.self, Snooze.self, Unsnooze.self, Context.self, Info.self, ProgressCommand.self, Tint.self,
                       Seen.self, Search.self, Background.self, Overlay.self, Hud.self, Wait.self,
                       Collapse.self, Expand.self, Convert.self]
     )
@@ -57,11 +57,14 @@ struct Session: ParsableCommand {
 
     struct Select: RequestCommand {
         static let configuration = CommandConfiguration(abstract: "Select a session.")
+        @Flag(name: .long, help: "Leave the folded workspace and parent holding it folded and the sidebar unscrolled.")
+        var noReveal = false
         @OptionGroup var target: TargetOptions
         @OptionGroup var options: ClientOptions
 
         func makeRequest() throws -> ControlRequest {
-            ControlRequest(cmd: .sessionSelect, target: target.target, args: options.withWindow())
+            ControlRequest(cmd: .sessionSelect, target: target.target,
+                           args: options.withWindow(noReveal ? ControlArgs(noReveal: true) : nil))
         }
     }
 
@@ -555,7 +558,7 @@ struct Session: ParsableCommand {
             subcommands: [Open.self, Close.self, Hide.self, Show.self, Toggle.self, Follow.self, Search.self, Changes.self, Files.self, Wrap.self, Expand.self,
                           Resize.self,
                           Reload.self, Navigate.self,
-                          Result.self, Submit.self, Copy.self, Text.self, RunJob.self, PageServe.self, PageAttach.self]
+                          Result.self, Submit.self, Copy.self, Text.self, Page.self, RunJob.self, PageServe.self, PageAttach.self]
         )
 
         static let widthHelp: ArgumentHelp = "Panel content width in points, in place of --size-percent's width (at most 80% of the session)."

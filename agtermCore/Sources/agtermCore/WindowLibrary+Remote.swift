@@ -52,6 +52,7 @@ extension WindowLibrary {
     func loadRemoteStore(for id: UUID) -> AppStore {
         if let existing = stores[id] { return existing }
         let store = makeStore(for: id, persistence: remotePersistence(for: id), remote: true)
+        store.sidebarPanel = remoteViewState(for: id).sidebarPanel?.makePanel()
         stores[id] = store
         openSetVersion += 1
         saveIndex()
@@ -86,7 +87,7 @@ extension WindowLibrary {
                                    detachedSessions: store?.catalogDetachedSessions ?? [],
                                    detachedWorkspaces: store?.catalogDetachedWorkspaces ?? [],
                                    operations: store?.remoteActions?.marks ?? [],
-                                   origin: mac ? "mac" : nil, originWindow: source.originWindow)
+                                   origin: mac ? "mac" : nil, originWindow: source.originWindow, paused: store?.catalogPaused == true)
     }
 
     /// CloseTarget is where a `session.close` id or prefix lands once hidden rows count: a local window's row (closed
@@ -159,22 +160,40 @@ extension WindowLibrary {
     }
 
     /// saveRemoteViewState writes how `id` shows its rows; a failure is logged and leaves the last state on disk.
-    /// A store that has not received its catalog yet writes nothing, keeping the state it will apply.
+    /// A store that has not received its catalog yet writes only its panel, keeping the rest of the state it will apply.
     @discardableResult
     public func saveRemoteViewState(for id: UUID) -> Bool {
-        guard let store = stores[id], store.catalogMirrored, windows.first(where: { $0.id == id })?.isRemote == true else {
+        guard let store = stores[id], windows.first(where: { $0.id == id })?.isRemote == true else { return false }
+        guard let state = store.catalogMirrored ? RemoteWindowViewState.capture(from: store) : panelOnlyViewState(for: id, store: store) else {
             return false
         }
         do {
             try FileManager.default.createDirectory(at: remoteDirectory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(RemoteWindowViewState.capture(from: store)).write(to: viewStateURL(for: id), options: .atomic)
+            try encoder.encode(state).write(to: viewStateURL(for: id), options: .atomic)
             return true
         } catch {
             log("remote window view state for \(id) could not be saved: \(error)")
             return false
         }
+    }
+
+    // before its catalog the store's rows are not the window's yet, so only its panel replaces the saved state; an
+    // unreadable saved state stays for the catalog's first save, and an unchanged panel writes nothing
+    private func panelOnlyViewState(for id: UUID, store: AppStore) -> RemoteWindowViewState? {
+        var state = RemoteWindowViewState()
+        let url = viewStateURL(for: id)
+        if FileManager.default.fileExists(atPath: url.path) {
+            guard let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode(RemoteWindowViewState.self, from: data) else {
+                return nil
+            }
+            state = saved
+        }
+        let panel = store.sidebarPanelSnapshot
+        guard state.sidebarPanel != panel else { return nil }
+        state.sidebarPanel = panel
+        return state
     }
 
     func removeRemoteFiles(_ id: UUID) {
@@ -241,7 +260,8 @@ public struct DetachedResolutionError: Error, Equatable, Sendable {
 /// ControlRemoteWindow is a remote window's read-back: the server it mirrors, the catalog it is bound to, and
 /// its connection, `state` being connecting, connected, disconnected or refused with `reason` for the last two.
 /// `detachedSessions` and `detachedWorkspaces` are what it hides and leaves running, and `operations` the actions
-/// still on their way to its server or whose outcome it could not learn; each is omitted when empty.
+/// still on their way to its server or whose outcome it could not learn; each is omitted when empty. `paused` is true while
+/// it starts no new login after the SSH agent refused one, omitted otherwise.
 public struct ControlRemoteWindow: Codable, Sendable, Equatable {
     public let host: String
     public let catalogID: String?
@@ -254,11 +274,13 @@ public struct ControlRemoteWindow: Codable, Sendable, Equatable {
     public let origin: String?
     /// originWindow is the Mac window this window shows, omitted for agterm-server.
     public let originWindow: String?
+    public let paused: Bool?
 
     public init(host: String, catalogID: UUID?, state: RemoteCatalogMirror.State?, detachedSessions: Set<UUID> = [],
                 detachedWorkspaces: Set<UUID> = [], operations: [RemoteOperationMark] = [], origin: String? = nil,
-                originWindow: UUID? = nil) {
+                originWindow: UUID? = nil, paused: Bool = false) {
         self.host = host
+        self.paused = paused ? true : nil
         self.origin = origin
         self.originWindow = originWindow?.uuidString
         self.catalogID = catalogID?.uuidString

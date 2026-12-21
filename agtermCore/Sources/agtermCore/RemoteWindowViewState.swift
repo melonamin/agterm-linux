@@ -20,10 +20,15 @@ public struct RemoteWindowViewState: Codable, Equatable, Sendable {
         public var context: String?
         /// leads are the attach nonces the window's first attach of each pane reclaims from, by pane identity.
         public var leads: [UUID: String]?
+        /// snooze is this Mac's own snooze of the row; the server never learns of it.
+        public var snooze: SnoozeWire?
+        /// snoozeWaiting is set when the row waited on the user at save: the episode its snooze, or its snoozed
+        /// parent's, resumes from, so the reconnect snapshot replaying that wait does not count as a new one.
+        public var snoozeWaiting: Bool?
 
         public init(focusedPane: UUID? = nil, fontSize: Double? = nil, splitRatio: Double? = nil,
                     background: BackgroundWatermark? = nil, paneBackgrounds: [UUID: BackgroundWatermark]? = nil, collapsed: Bool? = nil,
-                    context: String? = nil, leads: [UUID: String]? = nil) {
+                    context: String? = nil, leads: [UUID: String]? = nil, snooze: SnoozeWire? = nil, snoozeWaiting: Bool? = nil) {
             self.focusedPane = focusedPane
             self.fontSize = fontSize
             self.splitRatio = splitRatio
@@ -32,6 +37,8 @@ public struct RemoteWindowViewState: Codable, Equatable, Sendable {
             self.collapsed = collapsed
             self.context = context
             self.leads = leads
+            self.snooze = snooze
+            self.snoozeWaiting = snoozeWaiting
         }
 
         @MainActor
@@ -44,12 +51,14 @@ public struct RemoteWindowViewState: Codable, Equatable, Sendable {
             let leads = panes.reduce(into: [UUID: String]()) { $0[$1] = ZmxLeadBook.shared.savedLead(pane: $1) }
             self.init(focusedPane: focused, fontSize: session.fontSize, splitRatio: session.splitRatio,
                       background: session.backgroundWatermark, paneBackgrounds: overrides.isEmpty ? nil : overrides,
-                      collapsed: session.isExpanded ? nil : true, context: session.context, leads: leads.isEmpty ? nil : leads)
+                      collapsed: session.isExpanded ? nil : true, context: session.context, leads: leads.isEmpty ? nil : leads,
+                      snooze: session.snooze.map { SnoozeWire(until: $0.until.timeIntervalSince1970, mode: $0.mode.rawValue) },
+                      snoozeWaiting: session.snoozeEpisode ? true : nil)
         }
 
         var isEmpty: Bool {
             focusedPane == nil && fontSize == nil && splitRatio == nil && background == nil && paneBackgrounds == nil
-                && collapsed == nil && context == nil && leads == nil
+                && collapsed == nil && context == nil && leads == nil && snooze == nil && snoozeWaiting == nil
         }
 
         /// apply restores this view on `session`; a focused pane or a pane override the row no longer has is ignored.
@@ -64,6 +73,8 @@ public struct RemoteWindowViewState: Codable, Equatable, Sendable {
                                                       scratch: session.paneBackgrounds.scratch)
             session.isExpanded = collapsed != true
             session.context = context
+            session.snooze = snooze?.snooze
+            session.snoozeEpisode = snoozeWaiting == true
         }
     }
 
@@ -77,6 +88,8 @@ public struct RemoteWindowViewState: Codable, Equatable, Sendable {
     public var focusedWorkspaces: [UUID] = []
     public var workspaceFilter = false
     public var flaggedOrder: [UUID] = []
+    /// sidebarPanel is the window's sidebar panel, this Mac's own; applied once, at store load, before the catalog.
+    public var sidebarPanel: SidebarPanelSnapshot?
 
     public init(selectedSessionID: UUID? = nil, collapsedWorkspaces: [UUID] = [], sessions: [UUID: SessionView] = [:],
                 detachedSessions: [UUID] = [], detachedWorkspaces: [UUID] = [], focusedWorkspaces: [UUID] = [],
@@ -93,7 +106,7 @@ public struct RemoteWindowViewState: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case selectedSessionID, collapsedWorkspaces, sessions, detachedSessions, detachedWorkspaces, focusedWorkspaces,
-             workspaceFilter, flaggedOrder
+             workspaceFilter, flaggedOrder, sidebarPanel
     }
 
     public init(from decoder: Decoder) throws {
@@ -106,6 +119,7 @@ public struct RemoteWindowViewState: Codable, Equatable, Sendable {
         focusedWorkspaces = try container.decodeIfPresent([UUID].self, forKey: .focusedWorkspaces) ?? []
         workspaceFilter = try container.decodeIfPresent(Bool.self, forKey: .workspaceFilter) ?? false
         flaggedOrder = try container.decodeIfPresent([UUID].self, forKey: .flaggedOrder) ?? []
+        sidebarPanel = (try? container.decodeIfPresent(SidebarPanelSnapshot.self, forKey: .sidebarPanel)) ?? nil
     }
 
     /// capture reads the view state of `store`'s rows, and keeps the views of rows its detach hides. A session whose
@@ -121,6 +135,7 @@ public struct RemoteWindowViewState: Codable, Equatable, Sendable {
                                           focusedWorkspaces: store.workspaces.map(\.id).filter(store.focusedWorkspaceIDs.contains)
                                               + store.catalogHiddenFocus.sorted { $0.uuidString < $1.uuidString },
                                           workspaceFilter: store.focusEnabled, flaggedOrder: store.flaggedOrder)
+        state.sidebarPanel = store.sidebarPanelSnapshot
         for session in store.workspaces.flatMap(\.sessions) {
             let view = SessionView(of: session)
             if !view.isEmpty { state.sessions[session.id] = view }

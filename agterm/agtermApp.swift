@@ -93,6 +93,9 @@ struct agtermApp: App {
         LaunchTrace.shared.mark(.initEntry)
         // before NSApplicationMain restores: windows opt out, so state left by an unclean exit restores none and no launch window opens
         UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+        if !HtmlOverlayWebView.canSuppressFocusRequests {
+            AppStore.sidebarPanelUnavailable = HtmlOverlayWebView.focusSuppressionUnavailable
+        }
         #if DEBUG
         // in the environment, ahead of every reader of the variable and of every child that inherits it
         if let adopted = DebugStateDirectory.adopted(environment: ProcessInfo.processInfo.environment,
@@ -205,7 +208,7 @@ struct agtermApp: App {
         _accessibilityObserver = State(initialValue: SystemAccessibilityObserver())
         // re-attempts surface creation on display wake: libghostty refuses to create one while the display
         // sleeps, which leaves a scheduled job's session realized-never and its --command unrun (#416).
-        _wakeObserver = State(initialValue: SystemWakeObserver())
+        _wakeObserver = State(initialValue: SystemWakeObserver { [weak library] in library?.sweepSnoozes() })
         _linkObserver = State(initialValue: RemoteLinkObserver { [weak controlServer] in
             controlServer?.retryRemoteLinksNow()
             settingsModel.remotes.recheck()
@@ -326,7 +329,8 @@ struct agtermApp: App {
                                              services: paneServices)
                         }
                         PaneLead.roleChanged = { [library] view in
-                            (view.session ?? view.scratchOwner).flatMap { library.store(forSession: $0.id) }?.leadRoleChanged()
+                            let store = (view.session ?? view.scratchOwner).flatMap { library.store(forSession: $0.id) }
+                            store?.leadRoleChanged(pane: UUID(uuidString: view.paneToken))
                         }
                         PaneLead.reconnect = { old, cover, reclaim in
                             Self.reattachPane(old, claim: false, cover: cover, reclaim: reclaim, services: paneServices)

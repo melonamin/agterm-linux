@@ -8,6 +8,8 @@ struct PaletteItem: Identifiable {
     let id: String
     let title: String
     let subtitle: String?
+    /// search is a caller-supplied picker row's hidden match text (`ControlPickItem.search`).
+    let search: String?
     /// The right-aligned shortcut hint, nil for items with no shortcut. Rebindable built-ins render the
     /// live keymap (`AppActions.shortcutGlyph`) as macOS menu glyphs (`⌘⇧E`), so they track rebinds; a
     /// custom command shows its raw kitty string (`cmd+shift+e`).
@@ -27,22 +29,27 @@ struct PaletteItem: Identifiable {
     let isEnabled: () -> Bool
     /// read live because toggles retain the cached row.
     let mark: (() -> PaletteMark)?
+    /// actionsMenu builds the row's actions for ⌥Return; nil for a row that has none.
+    let actionsMenu: (() -> NSMenu)?
     let run: () -> Void
 
-    init(id: String? = nil, title: String, subtitle: String? = nil, shortcut: String? = nil,
+    init(id: String? = nil, title: String, subtitle: String? = nil, search: String? = nil, shortcut: String? = nil,
          badge: String? = nil, indicator: @escaping () -> AgentIndicator = { AgentIndicator() },
          isEnabled: @escaping () -> Bool = { true },
          mark: (() -> PaletteMark)? = nil,
+         actionsMenu: (() -> NSMenu)? = nil,
          onSelect: (() -> Void)? = nil,
          run: @escaping () -> Void) {
         self.id = id ?? title
         self.title = title
         self.subtitle = subtitle
+        self.search = search
         self.shortcut = shortcut
         self.badge = badge
         self.indicator = indicator
         self.isEnabled = isEnabled
         self.mark = mark
+        self.actionsMenu = actionsMenu
         self.onSelect = onSelect
         self.run = run
     }
@@ -74,10 +81,11 @@ enum PaletteMode {
     case attention
     case flaggedEditor
     case focusEditor
+    case snoozed
 
     var keepsOpenOnRun: Bool { self == .flaggedEditor || self == .focusEditor }
     /// keepsSourceOrder lists an empty query in the order the feed supplied rather than A→Z.
-    var keepsSourceOrder: Bool { self == .sessions || self == .attention || keepsOpenOnRun }
+    var keepsSourceOrder: Bool { self == .sessions || self == .attention || self == .snoozed || keepsOpenOnRun }
 }
 
 /// Drives the command palettes: `mode` is nil when closed, else the open palette. App-global, set
@@ -129,6 +137,7 @@ struct CommandPalette: View {
     /// The visible, filtered result list. Held in `@State` so the rendered rows and the Enter target are
     /// one array — a computed property could be evaluated out of sync between the list and the handler.
     @State private var filtered: [PaletteItem] = []
+    @State private var selectedRowFrame = CGRect.zero
     @FocusState private var fieldFocused: Bool
 
     /// The chrome text sizes and the panel's scale, read from the non-observable `GhosttyApp` — a palette
@@ -175,6 +184,7 @@ struct CommandPalette: View {
         case .attention: return actions.paletteAttention()
         case .flaggedEditor: return actions.paletteFlaggedEditor()
         case .focusEditor: return actions.paletteFocusEditor()
+        case .snoozed: return actions.paletteSnoozed()
         case .none: return []
         }
     }
@@ -183,16 +193,13 @@ struct CommandPalette: View {
     // tie-break would re-sort A→Z, replacing the intended first row — the one Return runs.
     static func ranked(_ items: [PaletteItem], query: String, keepsSourceOrder: Bool, callerSupplied: Bool) -> [PaletteItem] {
         if query.isEmpty, keepsSourceOrder || callerSupplied { return items }
+        if callerSupplied { return pickRank(query: query, items: items, label: \.title, search: \.search) }
         return fuzzyRank(query: query, items: items) { item in
-            paletteSearchKeys(title: item.title, subtitle: item.subtitle, callerSupplied: callerSupplied)
+            paletteSearchKeys(title: item.title, subtitle: item.subtitle, callerSupplied: false)
         }
     }
 
-    /// Recomputes `filtered`: items whose search keys match (`paletteSearchKeys` — label only for a
-    /// caller-supplied picker, label plus subtitle for a built-in palette), best score first then
-    /// alphabetically by title so equal scores are ordered predictably. An empty query lists a built-in
-    /// palette A→Z, but leaves a caller-supplied picker and every `keepsSourceOrder` mode in source order.
-    /// The query is trimmed of whitespace AND newlines first: `fuzzyScore` splits on both, so a blank query
+    /// the query is trimmed of whitespace AND newlines first: `fuzzyScore` splits on both, so a blank query
     /// that kept a newline would score every row 0 and lose the source order to the tie-break.
     private func updateFiltered() {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -214,12 +221,15 @@ struct CommandPalette: View {
         case .attention: return "Go to a session that needs attention…"
         case .flaggedEditor: return "Flag or unflag sessions…"
         case .focusEditor: return "Add or remove focused workspaces…"
+        case .snoozed: return "Go to a snoozed session…"
         default: return "Run an action…"
         }
     }
 
     private var editorHint: String? {
-        guard explicitItems == nil, let mode = controller.mode, mode.keepsOpenOnRun else { return nil }
+        guard explicitItems == nil, let mode = controller.mode else { return nil }
+        if mode == .snoozed { return "Return opens · ⌥Return actions · Esc closes" }
+        guard mode.keepsOpenOnRun else { return nil }
         let base = "Return toggles · Esc closes · Changes apply immediately"
         guard mode == .focusEditor, let store = actions.store else { return base }
         let filter = store.focusEnabled ? "Filter on" : "Filter off"
@@ -274,6 +284,13 @@ struct CommandPalette: View {
                     .textFieldStyle(.plain)
                     .focused($fieldFocused)
                     .font(.system(size: metrics.base))
+                    // ahead of onSubmit, which would otherwise take the modified Return as a plain one
+                    .onKeyPress(.return, phases: .down) { press in
+                        guard press.modifiers.contains(.option), filtered.indices.contains(selection),
+                              filtered[selection].actionsMenu != nil else { return .ignored }
+                        showActionsMenu()
+                        return .handled
+                    }
                     .onSubmit { runSelected() }
                     .onChange(of: query) { selection = 0; updateFiltered(); previewSelected() }
                     .onKeyPress(.downArrow) { move(1); return .handled }
@@ -345,6 +362,7 @@ struct CommandPalette: View {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(filtered.enumerated()), id: \.element.id) { index, item in
                         PaletteRow(item: item, isSelected: index == selection, metrics: metrics)
+                            .background { if index == selection, item.actionsMenu != nil { selectedRowProbe } }
                             .id(item.id)
                             .onTapGesture {
                                 // an editor stays open after the click, so the next return must hit this row.
@@ -374,6 +392,24 @@ struct CommandPalette: View {
         case "k": -1
         default: nil
         }
+    }
+
+    /// selectedRowProbe records where the selected row sits in the window, so ⌥Return opens its menu under it.
+    private var selectedRowProbe: some View {
+        GeometryReader { geo in
+            Color.clear
+                .onAppear { selectedRowFrame = geo.frame(in: .global) }
+                .onChange(of: geo.frame(in: .global)) { _, frame in selectedRowFrame = frame }
+        }
+    }
+
+    /// showActionsMenu opens the selected row's actions under it; a pick closes the palette, whose rows it changed.
+    private func showActionsMenu() {
+        guard filtered.indices.contains(selection), filtered[selection].isEnabled(),
+              let makeMenu = filtered[selection].actionsMenu, let view = NSApp.keyWindow?.contentView else { return }
+        let frame = selectedRowFrame
+        let point = NSPoint(x: frame.minX + 12, y: view.isFlipped ? frame.maxY : view.bounds.height - frame.maxY)
+        if makeMenu().popUp(positioning: nil, at: point, in: view) { dismiss() }
     }
 
     private func move(_ delta: Int) {

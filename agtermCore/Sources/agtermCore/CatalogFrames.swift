@@ -12,19 +12,22 @@ public struct CatalogVersions: Codable, Equatable, Sendable {
     public var statusSince: Bool?
     /// windows is set by a Mac that serves every window's catalog on one stream; nil predates it.
     public var windows: Bool?
+    /// checkedClose is set by an origin serving `session.close.checked` for its catalog; nil predates it.
+    public var checkedClose: Bool?
 
     public init(server: String, protocolVersion: Int, catalog: Int, live: Bool? = nil, statusSince: Bool? = nil,
-                windows: Bool? = nil) {
+                windows: Bool? = nil, checkedClose: Bool? = nil) {
         self.server = server
         self.protocolVersion = protocolVersion
         self.catalog = catalog
         self.live = live
         self.statusSince = statusSince
         self.windows = windows
+        self.checkedClose = checkedClose
     }
 
     enum CodingKeys: String, CodingKey {
-        case server, protocolVersion = "protocol", catalog, live, statusSince, windows
+        case server, protocolVersion = "protocol", catalog, live, statusSince, windows, checkedClose
     }
 }
 
@@ -98,13 +101,16 @@ public struct CatalogSessionFields: Codable, Equatable, Sendable {
     public var statusSince: Double?
     /// question is the agent question held for the phone list, sent with activity; nil is none.
     public var question: CatalogQuestion?
+    /// snooze is the host's snooze of the session, a cleared value when it has none; nil only from a host predating it.
+    public var snooze: SnoozeWire?
 
     public init(id: UUID, name: String, parent: UUID?, cwd: String, primary: UUID, axis: String?, shown: Bool,
                 lifecycle: CatalogLifecycle, scratch: CatalogScratch? = nil, page: CatalogPage? = nil,
                 customName: String? = nil, flagged: Bool? = nil, tint: String? = nil, tintOn: [String]? = nil,
                 context: String? = nil, status: CatalogStatus? = nil, statusSince: Double? = nil,
-                question: CatalogQuestion? = nil) {
+                question: CatalogQuestion? = nil, snooze: SnoozeWire? = nil) {
         self.id = id
+        self.snooze = snooze
         self.name = name
         self.parent = parent
         self.cwd = cwd

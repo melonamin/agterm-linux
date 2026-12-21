@@ -192,6 +192,8 @@ paths:
   `Contents/Resources/terminfo`. Never set `TERMINFO`; libghostty derives and overwrites it at spawn.
 - Sessions own surfaces. The eager detail deck mounts every session once in a ZStack and toggles only
   opacity, hit testing, and active state. Rehosting through identity changes invalidates Metal drawables.
+- A focused hidden split shows the right pane alone and mounts an unrealized primary unseen behind it, so the
+  primary launches, takes its pacer turn, and a right-pane exit collapses to it (`closeSplitPane` reads `surface`).
 - `dismantleNSView` is a no-op. Every close and pane swap frees through `retireSurface` (scripts/ghostty-patches
   0003); `destroySurface` is the synchronous free. Both run `releaseCallbacksAndFiles` before the free: it reads
   the overlay exit status, deletes the HUD body file, then nils every store-capturing callback to break the
@@ -219,10 +221,14 @@ paths:
   delete therefore calls the store's `launchPaneDrop`, wired to `SpawnPacer.discard`, so the key is
   dropped even when no view exists. A new removal path owes the same call; a drop after a view's teardown
   is harmless.
-- `ghostty_surface_new` returns NULL for as long as the DISPLAY is asleep, with a valid backing size —
-  measured 21 consecutive failures over 40s, then success within ~2s of wake while the screen was still
-  LOCKED. Unlock is irrelevant; display wake is the earliest moment creation can succeed, so retrying
-  during sleep is pure spin. Nothing in the deck re-attempts on its own: every other retry path rides
+- On Ghostty `4dcb09a` (#416), `ghostty_surface_new` returned NULL for as long as the DISPLAY was asleep,
+  with a valid backing size — measured 21 consecutive failures over 40s, then success within ~2s of wake
+  while the screen was still LOCKED. In that measurement unlock was irrelevant and display wake was the
+  earliest moment creation succeeded, so retrying during sleep was pure spin.
+  On `83fb956` (2026-12-17) a Live-mode session created 16 s into display sleep, screen locked, appeared
+  in the activity catalog in the same second with `realized` true and echoed typed input before the wake.
+  Why the two differ is unproven, and hours of display sleep are unmeasured on `83fb956`.
+  Nothing in the deck re-attempts on its own: every other retry path rides
   SwiftUI layout, which does not run for an off-display window, so `updateNSView` never fires. That is why
   a session a scheduled job creates overnight realized no surface and never ran its `--command`, while
   `session.new` had already answered `ok` (#416). `SystemWakeObserver` posts `.agtermScreensDidWake` and

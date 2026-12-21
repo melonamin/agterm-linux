@@ -71,6 +71,9 @@ public final class AppStore {
     /// it reloads state rather than selecting.
     public var selectedSessionID: UUID? {
         didSet {
+            // any selection, of the same session too, ends a `reveals: false` open; a reload or another Mac's change
+            // selects nothing, so it keeps it
+            if !restoringSelection { unrevealedSelection = nil }
             guard selectedSessionID != oldValue else { return }
             freshWorkspaceID = nil
             if !restoringSelection {
@@ -78,11 +81,20 @@ public final class AppStore {
                 for id in [oldValue, selectedSessionID].compactMap({ $0 }) { session(withID: id)?.lastSelectedAt = now }
             }
             emitSessionSelected(previous: oldValue)
+            // undo and reopen bypass selectSession; a reload, another Mac's change and the server's
+            // headless store move no selection anyone is looking at
+            if !restoringSelection && !headless { clearAutoResetIndicator(oldValue) }
         }
     }
 
-    /// restoringSelection is true while `restore(from:)` runs: a reload is not a selection.
+    /// restoringSelection is true while `restore(from:)` or `preservingSelection` runs: a reload or another Mac's
+    /// change is not a selection here.
     var restoringSelection = false
+    /// statusBatchNeedsSave is nil outside `batchStatusChanges`; inside, whether a saved completion changed.
+    @ObservationIgnored var statusBatchNeedsSave: Bool?
+
+    /// unrevealedSelection is the session an `openSession(reveals: false)` selected, with its `parentMoves` then.
+    var unrevealedSelection: (session: UUID, parentMoves: Int)?
 
     /// Transient sidebar multi-selection, not persisted — `selectedSessionID` stays the durable active target.
     var sidebarSelectionRaw: [UUID] = []
@@ -94,6 +106,11 @@ public final class AppStore {
     /// Which view this window's sidebar renders: the tree or the flagged working set. Per-window state
     /// in `Snapshot`, flipped via `setSidebarMode(_:)` (bottom bar, View menu, palette, `sidebar.mode`).
     public var sidebarMode: SidebarMode = .tree
+
+    /// sidebarPanel is this window's page docked above the sidebar footer, nil with none (`AppStore+Sidebar`).
+    public internal(set) var sidebarPanel: SidebarPanel?
+    /// sidebarPanelReleased is set once the window's teardown freed the panel's page; the view then builds no page.
+    public internal(set) var sidebarPanelReleased = false
 
     /// flaggedOrder is the flagged working set's saved order, which the flat and plain layouts render;
     /// `Session.flagged` stays the membership. An id parked in a pending close keeps its slot.
@@ -154,6 +171,21 @@ public final class AppStore {
     @ObservationIgnored var progressTickAt: Date?
     @ObservationIgnored var progressNow: () -> Date = Date.init
 
+    /// snoozeClock is the time the snooze predicates compare against, advanced by `sweepSnoozes`; observed so a
+    /// return time that passes redraws every view reading visibility, mirrored rows included.
+    var snoozeClock = Date()
+    /// snoozeHeldSessionID keeps the selected session visible when something other than the user hid it (an episode
+    /// ending, a close, a move), until the user leaves it; local to this viewer, never sent to the origin.
+    var snoozeHeldSessionID: UUID?
+    /// snoozeWakeDefault is the mode a snooze takes when the request names none (`AppSettings.snoozeWakeMode`).
+    @ObservationIgnored public var snoozeWakeDefault: SnoozeWakeMode = .quiet
+    /// onSnoozeHeld runs for each session whose delivery a change newly held, so the host clears its delivered banners.
+    @ObservationIgnored public var onSnoozeHeld: ((UUID) -> Void)?
+    @ObservationIgnored let snoozeTicker = Debouncer()
+    @ObservationIgnored var snoozeNow: () -> Date = Date.init
+    /// snoozeEpisodeKept is set while a dropped stream withdraws the status it showed, which ends no wait.
+    @ObservationIgnored var snoozeEpisodeKept = false
+
     @ObservationIgnored var pendingCloseRecords: [UUID: PendingCloseRecord] = [:]
     @ObservationIgnored var pendingCloseOrder: [UUID] = []
     /// The armed grace finalizer per pending close, held as the `MainTimer` cancel closure it returned:
@@ -168,6 +200,9 @@ public final class AppStore {
     /// catalogState is a remote window's connection to its server, nil for a local window. Observed: the window
     /// strip draws it.
     public internal(set) var catalogState: RemoteCatalogMirror.State?
+    /// catalogPaused is set while a remote window's pool holds new logins after the SSH agent refused one. Observed: the
+    /// window strip and the rows' notices draw it.
+    public internal(set) var catalogPaused = false
     /// remoteActions sends a remote window's structural actions to its server; nil for a local window, whose actions
     /// change this store directly.
     @ObservationIgnored public weak var remoteActions: RemoteCatalogActions?
@@ -217,12 +252,13 @@ public final class AppStore {
     @ObservationIgnored let paneFinalizer: (([UUID]) -> Void)?
     /// heldElsewhere reports what the library's other windows hold of this one's panes; nil outside a library.
     @ObservationIgnored var heldElsewhere: (() -> HeldElsewhere)?
-    /// daemonProbe reports a pane's Live daemon from the kernel. The app sets it only for a Live launch; without it
-    /// a pane with no realized surface takes no mail and a hidden split dies with the primary.
+    /// daemonProbe reports a pane's Live daemon from the kernel. The app sets it only for a Live launch, and the server
+    /// from its process table; without it no completion is saved, and on the app a pane with no realized surface takes
+    /// no mail and a hidden split dies with the primary.
     @ObservationIgnored let daemonProbe: ((UUID) -> DaemonProbe)?
-    /// daemonGenerations holds the leader pid first seen for a Live pane taking mail with no realized surface.
-    /// A different pid later means another daemon took the identity, so the earlier mail is dropped.
-    @ObservationIgnored var daemonGenerations: [UUID: Int32] = [:]
+    /// daemonGenerations holds the leader shell first seen for a Live pane taking mail with no realized surface.
+    /// A different shell later means another daemon took the identity, so the earlier mail is dropped.
+    @ObservationIgnored var daemonGenerations: [UUID: DaemonShell] = [:]
 
     /// Told the pane identities of every session or split leaving the visible model, hard or soft, which
     /// can happen before any view was built for them. The launch spawn pacer discards those keys, or an
@@ -329,15 +365,16 @@ public final class AppStore {
         if freshWorkspaceID == workspaceID { freshWorkspaceID = nil }
     }
 
-    /// Makes `workspaceID` the current one and selects its first session when it has one. Both halves are
+    /// Makes `workspaceID` the current one and selects its first session a snooze does not hide. Both halves are
     /// needed: the first session may already BE the selection, and a same-value write leaves the target
-    /// alone; an empty workspace has nothing to select at all, and reporting success while targeting
+    /// alone; an empty or all-snoozed workspace has nothing to select at all, and reporting success while targeting
     /// somewhere else is what made `workspace.select --target <empty>` a lie. Nil for an unknown id or the root,
     /// which is not a workspace. Backs `workspace.select` and `navigateWorkspace`.
     @discardableResult
     public func selectWorkspace(_ workspaceID: UUID, recordsHistory: Bool = true) -> WorkspaceStep? {
         guard let workspace = namedWorkspaceIndex(of: workspaceID).map({ workspaces[$0] }) else { return nil }
-        if let first = workspace.sessions.first {
+        let hidden = snoozeHiddenIDs()
+        if let first = workspace.sessions.first(where: { !hidden.contains($0.id) }) {
             let indicator = selectSession(first.id, recordsHistory: recordsHistory)
             freshWorkspaceID = nil
             return WorkspaceStep(workspaceID: workspaceID, indicator: indicator)
@@ -416,7 +453,8 @@ public final class AppStore {
         return workspace(named: needle) ?? addWorkspace(name: needle, revealNewWorkspace: revealNewWorkspace)
     }
 
-    /// Creates a session in the given workspace and selects it when `select` (the default); `select: false`
+    /// Creates a session in the given workspace and selects it when `select` (the default) and its parent, if any, is not
+    /// snoozed; `select: false`
     /// appends it in the background, leaving selection/focus/recency untouched (`session.new --no-select`).
     /// `name` seeds `customName` (trimmed; blank = the auto basename, matching `renameSession`). `at` nil
     /// appends, else inserts at the clamped index (`0...count`), backing `--after`/`--before`. Nil if no
@@ -438,6 +476,7 @@ public final class AppStore {
         session.commandWait = wait
         session.tint = tint
         session.parentID = parentID
+        let select = select && !hasSnoozedParent(session)
         let parentIndex = parentID.flatMap { id in workspaces[wsIndex].sessions.firstIndex { $0.id == id } }
         if let index = index ?? parentIndex.map({ Self.groupEnd(from: $0, in: workspaces[wsIndex].sessions) }) {
             let destination = insertionIndex(for: session, near: index, in: workspaces[wsIndex].sessions)
@@ -461,8 +500,8 @@ public final class AppStore {
     /// current selection; nil always deselects. Backs the sidebar's `List(selection:)`, so a click persists
     /// (debounced) rather than waiting for the next structural mutation, and clears the visited session's
     /// unseen badge. An `autoReset` indicator (the one-time `completed` flash) must not persist once you leave
-    /// it, so it resets to idle on BOTH the session moved to and the one moved from; a non-`autoReset` one
-    /// (active/blocked) is untouched. Returns the destination's pre-reset indicator to reveal its tagged pane.
+    /// it, so it resets to idle on the session moved to here, and `selectedSessionID`'s observer resets the one
+    /// moved from; a non-`autoReset` one (active/blocked) is untouched. Returns the destination's pre-reset indicator to reveal its tagged pane.
     @discardableResult
     public func selectSession(_ sessionID: UUID?, sidebarSelection selectionIDs: [UUID]? = nil,
                               recordsHistory: Bool = true) -> AgentIndicator? {
@@ -479,7 +518,6 @@ public final class AppStore {
         disableFocusIfSelectionOutsideSet(sessionID)
         if let sessionID { markSeen(sessionID) }
         clearAutoResetIndicator(sessionID)
-        if previous != sessionID { clearAutoResetIndicator(previous) }
         recordRecency()
         scheduleSave()
         return destinationIndicator
@@ -536,7 +574,7 @@ public final class AppStore {
     private func closeSessionGroup(_ sessionID: UUID, companions: [Session], alreadyFinalized: UUID?) -> UUID? {
         // a parent closes with its companions; one Recent Closed entry carries the whole group
         // recorded before the companions close, which takes a page companion's page with it
-        let recorded = companions.filter(\.isPersistable).map(sessionSnapshot)
+        let recorded = companions.filter(\.isPersistable).map { sessionSnapshot($0) }
         for companion in companions.reversed() {
             _ = closeSession(companion.id, alreadyFinalized: alreadyFinalized, recordsRecent: false)
         }
@@ -579,6 +617,7 @@ public final class AppStore {
             recordRecency()
         } else {
             pruneSidebarSelection()
+            holdSnoozeHiddenSelection()
         }
         dropFromFlaggedOrder([sessionID])
         save()

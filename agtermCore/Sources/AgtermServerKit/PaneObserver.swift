@@ -72,6 +72,11 @@ final class PaneObserver {
         for (session, gone) in missing { gone.forEach { session.daemonBackedPanes.remove($0) } }
         for (session, gone) in missing { settle(session, gone: gone) }
         settleScratches(listed, listedAt: listedAt)
+        store.settleRestoredCompletions { pane in
+            guard let record = listed[ZmxSupport.daemonName(for: pane)] else { return .absent }
+            guard record.clients != nil, let shell = record.leaderPID.flatMap({ panes.daemonShell($0) }) else { return .unknown }
+            return .running(leader: shell)
+        }
         onApplied?()
     }
 
@@ -193,7 +198,7 @@ enum ProcForeground {
     static func argv(leader: Int32) -> [String]? {
         #if os(Linux)
         let group = ProcCwd.foregroundGroup(of: leader) ?? leader
-        guard let data = FileManager.default.contents(atPath: "/proc/\(group)/cmdline") else { return nil }
+        guard let data = ProcFile.data(atPath: "/proc/\(group)/cmdline") else { return nil }
         return parseCmdline(data)
         #else
         return nil

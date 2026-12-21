@@ -48,7 +48,7 @@ extension ControlServer {
 
     var macCatalogVersions: CatalogVersions {
         CatalogVersions(server: identity.version, protocolVersion: PresentationCodec.version, catalog: CatalogCodec.version,
-                        live: originLiveActive(), statusSince: true, windows: true)
+                        live: originLiveActive(), statusSince: true, windows: true, checkedClose: true)
     }
 
     var originHostName: String { Host.current().localizedName ?? "this Mac" }
@@ -240,7 +240,7 @@ extension ControlServer {
         switch request.cmd {
         case .sessionUndo:
             let id = request.target.flatMap(UUID.init(uuidString:))
-            guard let id, await store.preservingSelection({ store.undoPendingClose(id, recordsHistory: false) }) else {
+            guard let id, await store.preservingSelection({ store.undoPendingClose(id, recordsHistory: false, wakes: false) }) else {
                 return ControlResponse(ok: false, error: AppStore.closeNoLongerUndoable)
             }
             return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))

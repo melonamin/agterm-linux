@@ -63,8 +63,12 @@ extension WindowContentView {
         let sessions = store.workspaces.flatMap(\.sessions)
         TerminalDeck {
             if store.activeSession == nil {
-                Text("No session selected")
-                    .foregroundStyle(.secondary)
+                if store.allSessionsSnoozeHidden {
+                    allSnoozedNote
+                } else {
+                    Text("No session selected")
+                        .foregroundStyle(.secondary)
+                }
             }
             ForEach(sessions, id: \.id) { session in
                 let isActive = session.id == store.selectedSessionID
@@ -118,9 +122,12 @@ extension WindowContentView {
             Group {
                 if session.isSplit {
                     shownSplit(session, gates: gates, deckInteractive: deckInteractive)
-                } else if session.splitFocused, session.splitSurface != nil {
-                    // split hidden while the right pane had focus: show that pane maximized.
-                    deckPane(session, pane: .right, focused: true, gates: gates)
+                } else if session.focusedPane == .right {
+                    // a focused hidden split may have no surface yet, and only this mount realizes it
+                    ZStack {
+                        unrealizedPrimaryBehindSplit(session)
+                        deckPane(session, pane: .right, focused: true, gates: gates)
+                    }
                 } else {
                     deckPane(session, pane: .left, focused: true, gates: gates)
                 }
@@ -213,6 +220,20 @@ extension WindowContentView {
                 deckPane(session, pane: .right, focused: session.splitFocused, gates: gates)
             }
             .id("\(session.id.uuidString)-hsplit")
+        }
+    }
+
+    // mounted unseen so the launch pacer moves past an unrealized primary while its hidden split is shown
+    @ViewBuilder private func unrealizedPrimaryBehindSplit(_ session: Session) -> some View {
+        if session.content == .terminal, session.surface?.isRealized != true,
+           deckHostsSurface(session: session, surface: .primary) {
+            DeckPaneInset {
+                TerminalView(session: session, surfaceKeyPath: \.surface, makeSurface: makeSurface,
+                             isActive: false, deckVisible: false, viewOnly: true, onScreen: false)
+                    .id(primarySurfaceID(session))
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
         }
     }
 

@@ -67,19 +67,23 @@ public final class PresentationHub {
 
         @MainActor func decodable(_ body: PresentationFrame.Body) -> PresentationFrame.Body {
             let accepted = PresentationHub.acceptedShapes(kinds)
-            guard accepted.count < StatusShape.allCases.count else { return body }
+            let restored = kinds.contains(PresentationHub.statusRestoredKind)
+            guard accepted.count < StatusShape.allCases.count || !restored else { return body }
             switch body {
             case .status(let status):
-                return .status(status.map { Self.withShape(in: accepted, $0) })
+                return .status(status.flatMap { Self.decodable($0, shapes: accepted, restored: restored) })
             case .snapshot(var snapshot):
-                snapshot.status = snapshot.status.map { Self.withShape(in: accepted, $0) }
+                snapshot.status = snapshot.status.flatMap { Self.decodable($0, shapes: accepted, restored: restored) }
                 return .snapshot(snapshot)
             default:
                 return body
             }
         }
 
-        private static func withShape(in accepted: Set<StatusShape>, _ status: PresentationStatus) -> PresentationStatus {
+        // a viewer that cannot tell a restored completion would announce it as new, running its hooks again
+        private static func decodable(_ status: PresentationStatus, shapes accepted: Set<StatusShape>,
+                                      restored: Bool) -> PresentationStatus? {
+            if status.restored == true, !restored { return nil }
             guard let shape = status.shape, !accepted.contains(shape) else { return status }
             var status = status
             status.shape = nil
@@ -93,7 +97,8 @@ public final class PresentationHub {
                                         statusCheckmarkKind, linkClickKind, linkSnapshotKind, pendingSnapshotKind, jobTokenKind, pageForwardKind,
                                         pageTextKind, pageFilesKind, pageExpandKind, pageAcceptKind, statusClearKind, restartRespawnKind, presenterVacantKind,
                                         leadReportKind, offerIdentityKind, endedKind, companionsKind, progressKind,
-                                        jobProgressKind, leadDeviceKind, viewReportKind, heldQuestionKind, nameKind]
+                                        jobProgressKind, leadDeviceKind, viewReportKind, heldQuestionKind, nameKind, pickSearchKind,
+                                        statusRestoredKind]
                                         + pageKinds + pickKinds
     /// nameKind is the capability of taking the session's manual name and of sending `rename`, answered by
     /// `rename.result`.
@@ -108,7 +113,7 @@ public final class PresentationHub {
     public static let phoneKinds = ["status", statusClearKind, "context", "layout", askFormKind, askOtherKind, pendingSnapshotKind,
                                     leadReportKind, offerIdentityKind, endedKind, asksOnlyKind, pageContentKind, pageDocumentKind,
                                     pagePdfKind, pageLinksKind, pageTextKind, pageFilesKind, pageExpandKind, pageForwardKind,
-                                    pageAcceptKind, appearanceKind] + pageKinds
+                                    pageAcceptKind, appearanceKind, statusRestoredKind] + pageKinds
     /// appearanceKind is a phone's capability of drawing the origin's terminal look; a Mac viewer keeps its own.
     public static let appearanceKind = "appearance"
     /// asksOnlyKind is a viewer's word that no overlay or pick goes to it; it still takes the pages its kinds show.
@@ -124,6 +129,9 @@ public final class PresentationHub {
                                    "page.state"]
     /// pickKinds are the presentation kinds a presenter must speak to be handed a session-bound pick.
     public static let pickKinds = ["pick.request", "pick.resolve", "pick.rejected", "pick.dismiss"]
+    /// pickSearchKind advertises matching pick items' hidden `search` text; an older presenter drops the field and
+    /// would offer a different row for the same query.
+    public static let pickSearchKind = "pick.search"
     /// restartRespawnKind is an origin's capability of publishing a restarted pane's respawn, which carries every viewer's
     /// attach across the restart.
     public static let restartRespawnKind = "restart.respawn"
@@ -184,6 +192,9 @@ public final class PresentationHub {
     public static let statusShapesKind = "status.shapes"
     /// statusCheckmarkKind advertises `StatusShape.checkmark`, added after `status.shapes` shipped.
     public static let statusCheckmarkKind = "status.checkmark"
+    /// statusRestoredKind advertises a viewer that shows `PresentationStatus.restored` without a status event; one without
+    /// it is sent idle in its place.
+    public static let statusRestoredKind = "status.restored"
 
     /// acceptedShapes is the shape set a viewer advertising `kinds` decodes; a shape outside it is cleared, and
     /// that viewer draws its own Settings shape instead.
@@ -535,6 +546,10 @@ public final class PresentationHub {
     /// supports is whether viewer `owner` is connected and listed `kind` in its hello.
     public func supports(_ kind: String, owner: Int) -> Bool {
         subscribers[SubscriberID(generation: owner)]?.kinds.contains(kind) == true
+    }
+
+    func supports(pick: PendingPick, owner: Int) -> Bool {
+        supports("pick.request", owner: owner) && (!pick.usesSearch || supports(Self.pickSearchKind, owner: owner))
     }
 
     /// device is the device viewer `owner` named in its hello, nil for a Mac or a viewer no longer connected.

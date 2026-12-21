@@ -4,8 +4,10 @@ import SwiftUI
 struct HostsView: View {
     let model: HostsModel
     @State private var adding = false
+    @State private var settings = false
     @State private var path: [Route] = []
     @State private var failure: String?
+    @AppStorage(PhoneLook.key) private var look = PhoneLook.system
 
     /// Route is a screen pushed over the host list.
     enum Route: Hashable {
@@ -38,8 +40,18 @@ struct HostsView: View {
                 }
             }
             .navigationTitle("Hosts")
+            .toolbarTitleDisplayMode(.inlineLarge)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Settings", systemImage: "gearshape") { settings = true }
+                        .accessibilityIdentifier("hosts-settings")
+                }
+            }
             .sheet(isPresented: $adding) {
                 AddHostView(model: model) { adding = false }
+            }
+            .sheet(isPresented: $settings) {
+                SettingsView { settings = false }
             }
             .navigationDestination(for: Route.self) { destination($0) }
             .onChange(of: path) { _, path in
@@ -54,12 +66,19 @@ struct HostsView: View {
                 model.opening = nil
                 guard model.store.hosts.contains(where: { $0.id == id }) else { return }
                 adding = false
+                settings = false
                 // the alert's pane follows within a moment, and a host push still animating then takes it back when it ends
                 var instant = Transaction()
                 instant.disablesAnimations = true
                 withTransaction(instant) { path = [.host(id)] }
             }
         }
+        .preferredColorScheme(scheme)
+    }
+
+    private var scheme: ColorScheme? {
+        if case .pane(_, let pane) = path.last, let dark = pane.screen.hostDark { return dark ? .dark : .light }
+        return look.scheme
     }
 
     @ViewBuilder

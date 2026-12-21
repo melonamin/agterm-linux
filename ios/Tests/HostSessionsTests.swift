@@ -24,7 +24,7 @@ struct HostSessionsTests {
                         hostKey: String(openSSHPublicKey: server.hostKey.publicKey), kind: kind)
         try store.add(host)
         let link = HostLink(host: host, keys: keys, timing: LinkTiming(sleep: sleep.sleep))
-        let sessions = HostSessions(hostID: host.id, link: link, store: store, folds: folds, sleep: sleep.sleep, alerts: alerts)
+        let sessions = HostSessions(hostID: host.id, link: link, store: store, defaults: folds, sleep: sleep.sleep, alerts: alerts)
         link.onConnected = { sessions.connected() }
         return (sessions, link)
     }
@@ -79,14 +79,14 @@ struct HostSessionsTests {
         link.suspend()
     }
 
-    @Test func anAnswerTravelsOnStandardInputAndItsCommandNamesOnlyThePane() async throws {
-        let server = try TestSSHServer(accept: [keys.publicKey]) { _ in .exit(stdout: #"{"ok":true}"#, status: 0) }
+    @Test(.timeLimit(.minutes(1))) func anAnswerTravelsOnStandardInputAndItsCommandNamesOnlyThePane() async throws {
+        let server = try TestSSHServer(accept: [keys.publicKey]) { _ in .exitAfterInput(stdout: #"{"ok":true}"#, status: 0) }
         defer { server.stop() }
         let host = Host(name: "studio", address: "127.0.0.1", port: server.port, user: "me",
                         hostKey: String(openSSHPublicKey: server.hostKey.publicKey), kind: .mac)
         try store.add(host)
         let link = HostLink(host: host, keys: keys, timing: LinkTiming(sleep: sleep.sleep))
-        let sessions = HostSessions(hostID: host.id, link: link, store: store, folds: folds, sleep: sleep.sleep, alerts: .none)
+        let sessions = HostSessions(hostID: host.id, link: link, store: store, defaults: folds, sleep: sleep.sleep, alerts: .none)
         link.start()
         #expect(await eventually { link.state == .connected })
         let pane = UUID()
@@ -99,6 +99,132 @@ struct HostSessionsTests {
                 && command.contains(pane.uuidString))
         #expect(!command.contains("mine") && !command.contains("q1") && !command.contains("send"))
         #expect(try JSONDecoder().decode(PresentationAskAnswer.self, from: server.seen.stdin) == answer)
+        link.suspend()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aSnoozedSessionOpensOnlyAfterItsHostEndsTheSnooze() async throws {
+        let server = try TestSSHServer(accept: [keys.publicKey]) { command in
+            if command.contains("version") { return .exit(stdout: Self.macVersion, status: 0) }
+            if command.contains("unsnooze") { return .exit(stdout: #"{"ok":false,"error":"no such session"}"#, status: 1) }
+            return .stream
+        }
+        defer { server.stop() }
+        let (sessions, link) = try served(server, kind: .mac)
+        let window = Self.windows(1)[0]
+        let held = Make.session("held", snooze: SnoozeWire(until: Date().timeIntervalSince1970 + 3600, mode: SnoozeWakeMode.quiet.rawValue))
+        link.start()
+        await list(server, [window])
+        await answer(server, window, [Make.workspace("w", [held])])
+        #expect(await eventually { sessions.catalogs.allSatisfy(\.fresh) })
+        var opened = false
+
+        sessions.reach(held.id, window: window.id) { opened = true }
+
+        #expect(await eventually { sessions.notice == "no such session" })
+        #expect(!opened && !sessions.waking)
+        #expect(server.seen.commands.contains { $0.contains("unsnooze") && $0.contains(held.id.uuidString) })
+        link.suspend()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aCreatedSessionOpensOnceItsCatalogShowsItLiveAndTheMacKeepsItsSelection() async throws {
+        let made = UUID()
+        let server = try TestSSHServer(accept: [keys.publicKey]) { command in
+            if command.contains("version") { return .exit(stdout: Self.macVersion, status: 0) }
+            if command.contains("--parent") { return .exit(stdout: #"{"ok":true,"result":{"id":"\#(made.uuidString)"}}"#, status: 0) }
+            return .stream
+        }
+        defer { server.stop() }
+        let (sessions, link) = try served(server, kind: .mac)
+        let window = Self.windows(1)[0]
+        let parent = Make.session("parent")
+        let workspace = Make.workspace("w", [parent])
+        link.start()
+        await list(server, [window])
+        await answer(server, window, [workspace])
+        #expect(await eventually { sessions.catalogs.allSatisfy(\.fresh) })
+
+        async let created = sessions.create(.companion(parent.id), window: window.id)
+        #expect(await eventually { server.seen.commands.contains { $0.contains("--parent") } })
+        let pane = CatalogPane(identity: UUID(), daemon: "d", endpoint: ControlZmxEndpoint(executable: "/opt/zmx", socketDirectory: "/tmp/zmx"))
+        server.emit(Make.text([
+            .window(window.id, .delta(epoch: "e1", rev: 2, change: .sessionAdded(Make.session("child", id: made, parent: parent.id),
+                                                                              workspace: workspace.id, index: 1))),
+            .window(window.id, .delta(epoch: "e1", rev: 3, change: .paneAdded(pane, session: made))),
+        ]))
+
+        #expect(await created == .created(made, window: window.id))
+        let command = try #require(server.seen.commands.first { $0.contains("--parent") })
+        #expect(command.contains("--window") && command.contains(window.id.uuidString) && command.contains("--no-select"))
+        link.suspend()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aCompanionCreatedUnderASnoozedParentStaysUnopenedAndKeepsTheSnooze() async throws {
+        let made = UUID()
+        let server = try TestSSHServer(accept: [keys.publicKey]) { command in
+            if command.contains("version") { return .exit(stdout: Self.macVersion, status: 0) }
+            if command.contains("--parent") { return .exit(stdout: #"{"ok":true,"result":{"id":"\#(made.uuidString)"}}"#, status: 0) }
+            return .stream
+        }
+        defer { server.stop() }
+        let (sessions, link) = try served(server, kind: .mac)
+        let window = Self.windows(1)[0]
+        let snooze = SnoozeWire(until: Date().timeIntervalSince1970 + 3600, mode: SnoozeWakeMode.quiet.rawValue)
+        let parent = Make.session("parent", snooze: snooze)
+        let workspace = Make.workspace("w", [parent])
+        link.start()
+        await list(server, [window])
+        await answer(server, window, [workspace])
+        #expect(await eventually { sessions.catalogs.allSatisfy(\.fresh) })
+
+        async let created = sessions.create(.companion(parent.id), window: window.id)
+        #expect(await eventually { server.seen.commands.contains { $0.contains("--parent") } })
+        let pane = CatalogPane(identity: UUID(), daemon: "d", endpoint: ControlZmxEndpoint(executable: "/opt/zmx", socketDirectory: "/tmp/zmx"))
+        server.emit(Make.text([
+            .window(window.id, .delta(epoch: "e1", rev: 2, change: .sessionAdded(Make.session("child", id: made, parent: parent.id),
+                                                                              workspace: workspace.id, index: 1))),
+            .window(window.id, .delta(epoch: "e1", rev: 3, change: .paneAdded(pane, session: made))),
+        ]))
+
+        #expect(await created == .createdSnoozed)
+        #expect(!server.seen.commands.contains { $0.contains("unsnooze") })
+        link.suspend()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aCloseSendsExactlyTheCompanionsTheUserConfirmedEvenWhenThereAreNone() async throws {
+        let server = try TestSSHServer(accept: [keys.publicKey]) { command in
+            if command.contains("version") { return .exit(stdout: Self.macVersion, status: 0) }
+            if command.contains("--expect-companions") { return .exit(stdout: #"{"ok":true}"#, status: 0) }
+            return .stream
+        }
+        defer { server.stop() }
+        let (sessions, link) = try served(server, kind: .mac)
+        let window = Self.windows(1)[0]
+        let alone = Make.session("alone")
+        let parent = Make.session("parent")
+        let companion = Make.session("companion", parent: parent.id)
+        let versions = CatalogVersions(server: "1", protocolVersion: 1, catalog: CatalogCodec.version, checkedClose: true)
+        let snapshot = CatalogSnapshot(epoch: "e1", rev: 1, catalogID: UUID(), versions: versions,
+                                       workspaces: [Make.workspace("w", [alone, parent, companion])])
+        link.start()
+        await list(server, [window])
+        #expect(await eventually { asks(server, window) == 1 })
+        server.emit(Make.text([.window(window.id, Make.hello()), .window(window.id, .snapshot(snapshot))]))
+        #expect(await eventually { sessions.catalogs.allSatisfy(\.fresh) })
+
+        let lone = try #require(sessions.closing(alone.id, window: window.id))
+        #expect(await sessions.close(lone) == .done)
+        let group = try #require(sessions.closing(parent.id, window: window.id))
+        let unseen = Make.session("unseen", parent: parent.id)
+        let added = CatalogChange.sessionAdded(unseen, workspace: snapshot.workspaces[0].id, index: 3)
+        server.emit(Make.text([.window(window.id, .delta(epoch: "e1", rev: 2, change: added))]))
+        #expect(await eventually { sessions.closing(parent.id, window: window.id)?.companions.count == 2 })
+        #expect(await sessions.close(group) == .done)
+
+        let closes = server.seen.commands.filter { $0.contains("--expect-companions") }
+        #expect(closes.count == 2)
+        #expect(closes.first?.contains(#"--expect-companions'\'' '\'''\'' '\''--json"#) == true)
+        #expect(closes.last?.contains("--expect-companions=\(companion.id.uuidString)'\\''") == true)
+        #expect(closes.last?.contains(unseen.id.uuidString) == false)
         link.suspend()
     }
 

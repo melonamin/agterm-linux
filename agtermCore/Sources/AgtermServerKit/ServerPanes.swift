@@ -7,6 +7,12 @@ enum AttachIntent {
     @TaskLocal static var pending = false
 }
 
+/// CatalogIntent marks a request a catalog viewer sent with an operation id, a Mac's server window, as opposed to a
+/// command run on this host or the phone's.
+enum CatalogIntent {
+    @TaskLocal static var operation = false
+}
+
 /// ServerPanes starts and ends the zmx daemons behind the server's panes. A pane joins
 /// `Session.daemonBackedPanes` only once its daemon was created.
 @MainActor
@@ -164,6 +170,11 @@ final class ServerPanes {
     /// cannot be read.
     func daemonShells() -> [String: Int32]? {
         daemonLeaders(configuration.zmxSocketDirectory, configuration.zmxPath)
+    }
+
+    /// daemonShell is the shell `leader` names, nil once it is gone or its start cannot be read.
+    func daemonShell(_ leader: Int32) -> DaemonShell? {
+        processes.record(of: leader).map { DaemonShell(pid: leader, started: $0.started) }
     }
 
     /// hangups reads each named daemon's foreground job before a kill ends its shell; empty when the daemons' shells

@@ -267,7 +267,7 @@
               a left or right pane of a session attached from another host, that host's id for the pane; its daemon is
               <code>agterm-</code> and that id lowercased without hyphens; omitted otherwise), its
               <code>pendingMessages</code> (messages waiting in the pane's <a href="#msg">msg</a> mailbox, omitted at
-              zero), its <code>device</code> (<code>iphone</code> while a phone leads the pane, omitted for a Mac and
+              zero), its <code>device</code> (<code>iphone</code> or <code>android</code> while a phone leads the pane, omitted for a Mac and
               while this Mac leads it), its <code>remote</code> (on an origin session, true when the pane's next overlay
               opens on an attached Mac; an iPhone leading the pane takes its next <code>ask</code> without it, see
               <a href="#remote">remote sessions</a>), and its <code>lead</code>: <code>leader</code>,
@@ -314,7 +314,12 @@
               either style handed over for a remote session; omitted when none is pending; <code>pane</code> is omitted
               for session-wide placement, <code>remote</code> is true on an origin while the Mac presenting the session
               draws it, and <code>replica</code> is true on that Mac for its copy), <code>scratch</code>,
-              <code>flagged</code>, <code>parent</code> (a companion's parent session id, the read side of
+              <code>flagged</code>, <code>snoozeEffectiveUntil</code> (when a snoozed session returns, epoch seconds:
+              the later of its own time and its snoozed parent's), <code>snoozedUntil</code> (its own snooze's time,
+              omitted on a companion hidden only by its parent), <code>snoozeWake</code> and
+              <code>snoozeShowing</code> (its wake mode and whether it shows while blocked; all omitted when not
+              snoozed, the read side of <code class="nowrap">session snooze</code>),
+              <code>parent</code> (a companion's parent session id, the read side of
               <code class="nowrap">session new --parent</code>; omitted for a top-level session),
               <code>collapsed</code> (<code>true</code> only for a parent whose companions are folded, the read side of
               <code class="nowrap">session collapse</code>/<code class="nowrap">expand</code>; omitted otherwise),
@@ -328,7 +333,7 @@
               when untinted), <code>status</code>, <code>statusPane</code>, <code>statusBlink</code>,
               <code>statusColor</code>, <code>statusShape</code>, <code>statusChangedAt</code> (when the status was last
               set, in epoch seconds on the same clock as an event's <code>ts</code>; omitted before any set, refreshed
-              by every set including idle and repeated values, and never persisted), <code>lastSelectedAt</code> (when
+              by every set including idle and repeated values, and retained for a restored or promoted completion), <code>lastSelectedAt</code> (when
               the session last became or stopped being its window's selected session, in epoch seconds; persisted,
               omitted when no selection has been recorded, including a session restored from a build that did not record
               it), <code>foreground</code> / <code>splitForeground</code> (each pane's live foreground argv, omitted at
@@ -355,7 +360,9 @@
               origin too old to stream, or a page row from another Mac, which reads
               <code>followsCompanions</code> instead) or <code>failed</code> with the reason in <code>error</code>, and
               <code>mode</code> is <code>presenter</code> when this row's stream holds the presenter role or
-              <code>mirror</code> when it does not; it reports the stream, not the panes' ssh connections),
+              <code>mirror</code> when it does not; <code>paused</code> is <code>true</code> while the stream waits for
+              <code>session reconnect</code> after the SSH agent refused its login, omitted otherwise; it reports the
+              stream, not the panes' ssh connections),
               <code>presenters</code> (on an origin session: <code>viewers</code>, how many streams show it, one per
               attached row and not per Mac, a page root attached from another Mac included, <code>mirrors</code>, those
               without the presenter role, and <code>presenter</code>, true when one holds it; omitted when none does; an
@@ -364,7 +371,7 @@
               origin too old to send one and while the stream is down), <code>remoteOverlays</code> (on an origin
               session: its reserved overlay slots, held by a presenting Mac or a phone or waiting for one, each
               <code>{pane?, sizePercent?, pageID?, device?}</code>, <code>pageID</code> for a page,
-              <code>device</code> (<code>iphone</code>) when a phone holds it, while the session stays uncovered here;
+              <code>device</code> (<code>iphone</code> or <code>android</code>) when a phone holds it, while the session stays uncovered here;
               omitted when there are no reservations), <code>progress</code> (each terminal's OSC 9;4 report or
               <code>session progress</code> write as <code>{pane, state, percent?}</code>, <code>pane</code> one of
               <code>left</code>, <code>right</code>, <code>scratch</code>, <code>overlay</code>,
@@ -398,7 +405,9 @@
             <p class="note">
               <strong>Top level:</strong>
               <code>idleMs</code> (ms since last user input; live, so <code>tree</code>-only),
-              <code>autoFollowMs</code>, <code>attentionIncludesActive</code> (whether attention navigation also stops
+              <code>autoFollowMs</code>, <code>snoozeWakeMode</code> (<code>never</code>, <code>while-blocked</code>
+              or <code>on-blocked</code>: the wake mode a new snooze takes, a Settings choice with no command),
+              <code>attentionIncludesActive</code> (whether attention navigation also stops
               on active sessions; a Settings toggle with no command),
               <code>attentionNavigationAcrossWindows</code> (whether the GUI attention keys walk every open window; a
               Settings toggle with no command), <code>sidebarVisible</code>, <code>sidebarMode</code>,
@@ -418,7 +427,11 @@
               of <code class="nowrap">session flag move</code>; omitted when nothing is flagged),
               <code>sidebarWidth</code> (the sidebar divider position in points, the read side of
               <code class="nowrap">sidebar width</code>, reported here and not on
-              <code class="nowrap">window list</code>), <code>workspaceFilter</code> (whether the workspace focus filter
+              <code class="nowrap">window list</code>), <code>sidebarPanel</code> (the window's sidebar panel:
+              <code>id</code>, <code>file</code>, <code>cwd</code>, <code>javascript</code> and <code>collapsed</code>
+              (each present only when true), the requested <code>height</code>, the page's <code>title</code>, <code>state</code>
+              (<code>loading</code>, <code>loaded</code> or <code>failed</code>) and <code>error</code>; omitted when
+              the window has none), <code>workspaceFilter</code> (whether the workspace focus filter
               is applied — the flag half of the focus set, the read side of
               <code class="nowrap">workspace filter</code>), <code>quickVisible</code>, and
               <code>pickPending</code> (the pending native picker's id, omitted when none is open),
@@ -484,7 +497,11 @@
               state, nor does a switch between <code>set</code> and <code>indeterminate</code>; read
               <code>tree</code> for those. A clear carries no exit status. The reason is <code>remove</code> (the
               program asked to remove the bar or reset the terminal, or <code>session progress clear</code> ran),
-              <code>expired</code> (15 seconds without a report), <code>exited</code>, <code>closed</code>,
+              <code>expired</code> (15 seconds without a report), <code>exited</code> (the pane stayed after its program
+              or its attach process ended: a <code>--wait</code> hold, a remote pane, a companion parent's restart, an
+              agterm-server session kept as Ended because the server lost its last pane's program, a remote scratch),
+              <code>closed</code> (the pane or overlay went away, which is also how a pane's own shell exit reports on
+              a Mac or an agterm-server host: a split side, a sole pane, a promotion),
               <code>replaced</code> (a restart or reattach gave the pane a new terminal, or a page took over from a
               program overlay), <code>link-lost</code> (a remote pane's connection dropped) or
               <code>disabled</code> (<code>progress-style = false</code>). The human line reads
@@ -829,7 +846,7 @@
               <code class="nowrap">session new --parent</code>. <code>--no-select</code> creates it without selecting
               it. A pipeline or shell job is copied as its foreground process only. Name, status, flag, overlays,
               scratch and background are not copied. The GUI twin is <strong>Duplicate as Companion</strong> in the
-              session row's context menu and the Session menu, an action-palette row, and the keyless
+              session row's context menu and the File menu, an action-palette row, and the keyless
               <code>duplicate_companion</code> keymap action. Read back via the new node's <code>parent</code>,
               <code>foreground</code>, <code>splitForeground</code>, <code>splitAxis</code> and <code>splitRatio</code>.
             </p>
@@ -841,15 +858,17 @@
             <p>
               Convert to Companion: a fresh login shell opens in the target's slot and focused directory, and the target
               moves under it as a companion, still running, with its own companions after it. The target keeps its id,
-              name, flag, status and panes, and ends selected. <code>--companion</code> is required.
+              name, flag, status and panes, and ends selected, woken first when a snooze holds its alerts; a Mac's server
+              window converting a session whose phone snooze holds its alerts leaves it snoozed and the selection alone.
+              <code>--companion</code> is required.
               <strong>Returns</strong>
               <code>result.id</code> (the converted session) and <code>result.parent</code> (the fresh session); the
               human output prints the fresh session's id.
             </p>
             <p class="note">
               A companion target is refused <code>already a companion</code>. On a session attached from another host,
-              that host converts it and its new parent attaches here at the row's place, with the row under it. The GUI
-              twin is <strong>Convert to Companion</strong> in the session row's context menu and the Session menu, an
+              that host converts it, ending a snooze there that holds its alerts, and its new parent attaches here at the row's place, with the row under it. The GUI
+              twin is <strong>Convert to Companion</strong> in the session row's context menu and the File menu, an
               action-palette row, and the keyless <code>convert_companion</code> keymap action. Read back via both
               nodes' <code>parent</code>.
             </p>
@@ -956,7 +975,7 @@
               companions, a fresh login shell starts in that pane's last directory instead of the session closing (a
               parent created with <code>--command</code> comes back as a plain shell). A shell that exits within 2
               seconds of such a restart closes the group instead, so a broken shell cannot restart forever. The GUI twin
-              is <strong>New Companion</strong> in the session row's context menu and the Session menu, an
+              is <strong>New Companion</strong> in the session row's context menu and the File menu, an
               action-palette row, and the keyless <code>new_companion</code> keymap action. Read back via the session
               node's <code>parent</code> field.
             </p>
@@ -1063,19 +1082,20 @@
             <div class="sig">agtermctl session close --window W --target UUID --expect-companions UUIDS</div>
             <div class="wire">session.close.checked</div>
             <p>
-              In the macOS app, close one local session and its companions immediately if their current UUIDs match the
-              exact set supplied. Pass full UUIDs separated by commas, or <code>''</code> for none. Order does not
+              Close one session and its companions immediately if their current UUIDs match the exact set supplied, in
+              the macOS app for a local session and on agterm-server for any of its sessions. Pass full UUIDs separated by commas, or <code>''</code> for none. Order does not
               matter. A mismatch or a companion pending undo in the group leaves the group intact. Duplicate UUIDs for
               members in the selected window also cause a refusal. Use <code>--window</code> with the local window's
-              full UUID. This form excludes <code>--undoable</code>, <code>--terminate</code>, and catalog operation
+              full UUID, or on agterm-server its catalog id, the <code>id</code> <code>window list</code> reports. This form excludes <code>--undoable</code>, <code>--terminate</code>, and catalog operation
               options.
             </p>
             <p class="note">
               Wire requests require <code>target</code> and <code>args.expectCompanions</code> (an array of UUID
-              strings, empty for none). The local window's full UUID is required in <code>args.window</code>. The reply
-              carries <code>result.id</code>, <code>result.closed</code>, and when applicable
+              strings, empty for none). <code>args.window</code> takes the window's full UUID: a local window on a Mac,
+              the catalog id on agterm-server. The reply carries <code>result.id</code>, <code>result.closed</code>, and when applicable
               <code>result.affected</code> and <code>result.recentID</code>, as for an immediate single-target close.
-              Older apps and remote pages reject the command.
+              Older apps and servers and remote pages reject the command. A catalog snapshot from a host serving it carries
+              <code>versions.checkedClose: true</code>.
             </p>
           </div>
 
@@ -1091,12 +1111,23 @@
           </div>
 
           <div class="cmd">
-            <div class="sig">agtermctl session select [--target T] [--window W]</div>
+            <div class="sig">agtermctl session select [--no-reveal] [--target T] [--window W]</div>
             <div class="wire">session.select</div>
             <p>
-              Select the target session. Selecting one outside the marked workspaces suspends the focus filter to reveal
+              Select the target session. One whose alerts a snooze holds wakes first, with the snoozed parent hiding it;
+              one showing while blocked keeps its snooze. Selecting one outside the marked workspaces suspends the focus
+              filter to reveal
               it, keeping the marked set — re-applying it costs one
               <code class="nowrap">workspace filter on</code>.
+            </p>
+            <p>
+              Selecting another session opens the folded workspace or parent holding it and scrolls to it. If you fold
+              the active session away by hand, selecting it again leaves it folded.
+              <code>--no-reveal</code> (wire <code>noReveal</code>) skips that for this selection, also after the sidebar
+              is hidden and shown or changes mode, until another selection or a change of its parent. A plain
+              <code class="nowrap">session select</code> of the same session ends it and opens the fold. While the
+              session is folded away, no session is highlighted. It changes neither the filter suspension nor the snooze wake. An app predating it ignores
+              it and reveals. <strong>Read back</strong> the selection through <code>tree</code>'s <code>active</code>.
             </p>
           </div>
 
@@ -1416,7 +1447,11 @@
               <code>--command</code> on the left pane. A row attached from another host is restarted there and this pane
               follows the new shell; an agterm there too old for it refuses. On a confirmed restart of a pane this
               window lays out, from either kind of remote row, this Mac takes the pane's lead. The scratch terminal is
-              refused. A pane id that does not resolve is an error even beside <code>--pane</code>. <code>LINE</code> is
+              refused. A pane id that does not resolve is an error even beside <code>--pane</code>. On this Mac, a pane whose terminal
+              has started but not yet attached to its shell, as right after <code>session new</code>, is waited for up
+              to 10 seconds before anything ends; past that the reply is an error and nothing changes, and a terminal
+              started against a shell from before 0.32.0 cannot report its attachment, so it is refused until Reset
+              Live Sessions recreates that shell. <code>LINE</code> is
               one shell line of at most 4096 bytes. The pane's status and any ask, HUD or pane overlay anchored to it
               are cleared; its restore pin is kept. A background or disowned job of the old shell is not ended. An error
               naming the old shell's pid means its daemon kill was confirmed. If the old foreground job survives SIGKILL
@@ -1444,6 +1479,24 @@
               A pane that already leads answers ok. One whose terminal reports no lead answers
               <code>pane has no lead to take</code>, and a scratch outside Live sessions
               <code>the scratch terminal has no lead</code>. Read each pane's <code>lead</code> from <code>tree</code>.
+            </p>
+          </div>
+
+          <div class="cmd">
+            <div class="sig">agtermctl session reconnect [--target T] [--window W]</div>
+            <div class="wire">session.reconnect</div>
+            <p>
+              Start a session's stream to the Mac or agterm-server it was attached from now, without waiting for the
+              next retry. It is the only way, besides reattaching, to restart a stream that stopped retrying after the
+              SSH agent refused its login. A stream that is connecting or up answers ok and is left alone. In a remote
+              window that stopped opening connections after a refusal it is refused and names
+              <code>window remote reconnect</code>.
+            </p>
+            <p class="note">
+              A session with no stream, a local one or one whose origin predates the stream, answers
+              <code>session has no stream to its origin to reconnect</code>. Read the stream from <code>tree</code>'s
+              <code>presentation.state</code>; <code>presentation.paused</code> is <code>true</code> while it waits for
+              this command.
             </p>
           </div>
 
@@ -1522,6 +1575,9 @@
               completion flash); <code>--if-idle</code> applies the status only while the session is idle and otherwise
               leaves it untouched and still succeeds, which is how a background subagent's <code>active</code> avoids
               overwriting the main agent's status.
+              An uncleared completion on a primary or split pane returns silently when its window reopens, agterm
+              relaunches or its agterm-server restarts, but only on a pane whose program kept running, as in Live
+              sessions mode or on an agterm-server.
             </p>
             <p class="note">
               <code>--sound</code> plays a one-shot sound: <code>default</code> or a system sound name
@@ -1573,7 +1629,9 @@
               <code>blocked</code>). It returns at once when the current status already matches, otherwise on the first
               later status event that does, so a <code>completed</code> that auto-reset clears right after is still
               seen. A status set before the wait started also matches: after reusing a session, wait for
-              <code>active</code> first, or the previous run's <code>completed</code> answers immediately.
+              <code>active</code> first, or the previous run's <code>completed</code> answers immediately. A
+              <code>completed</code> agterm restores after a restart sends no status event; the wait reads it from the
+              tree.
             </p>
             <p class="note">
               Prints the matched status, or <code>{"id":"…","status":"…"}</code> with <code>--json</code>. Exit 0 on a
@@ -1605,6 +1663,43 @@
               read back as <code>active</code> on the session node. <code>on</code> moves it the other way when the
               flagged view is up with nothing flagged: the first flag puts a row on screen and selects it, unless
               nothing was selected to begin with. <code>clear</code> leaves nothing to move to, so it never does.
+            </p>
+          </div>
+
+          <div class="cmd">
+            <div class="sig">
+              agtermctl session snooze [--for 1h|4h|8h|1d|2d|1w] [--wake never|while-blocked|on-blocked] [--target T]
+              [--window W]
+            </div>
+            <div class="wire">session.snooze</div>
+            <p>
+              Hide a session and its companions from the sidebar until a return time, holding its banners, sounds,
+              badges and phone alerts. At least one of <code>--for</code> and <code>--wake</code> is required.
+              <code>--for</code> snoozes or replaces the time, counted from now (1d is 24
+              hours); with no <code>--wake</code> a new snooze takes the Settings default and an existing one keeps its
+              mode. <code>--wake</code> alone changes the mode of a session's own snooze and is refused on one that has none,
+              a companion hidden only by its parent included: target the parent.
+              <code>never</code> stays quiet, <code>while-blocked</code> shows the session while it is blocked or holds
+              a question, <code>on-blocked</code> ends the snooze then. On the wire the time is <code>until</code>,
+              absolute epoch seconds, finite and in the future. A session shown from another Mac or a server window
+              is snoozed in this window only. Read back via the node's <code>snoozeEffectiveUntil</code>,
+              <code>snoozedUntil</code>, <code>snoozeWake</code> and <code>snoozeShowing</code>.
+              <code class="nowrap">session select</code>, <code class="nowrap">dashboard</code> with ids, and
+              <code class="nowrap">session search</code> and <code class="nowrap">session type --select</code> when they
+              select the session wake a session whose alerts are held. A <code>--follow</code>
+              elsewhere skips a session hidden by a snooze or under a snoozed parent, leaving the selection where it is,
+              and still answers ok.
+            </p>
+          </div>
+
+          <div class="cmd">
+            <div class="sig">agtermctl session unsnooze [--target T] [--window W]</div>
+            <div class="wire">session.unsnooze</div>
+            <p>
+              End a session's snooze now; it returns in its place without taking the selection. On a companion its
+              snoozed parent hides, the parent's snooze ends too, bringing back the companions hidden only by it. A session that
+              is not snoozed answers ok and nothing changes. Read back as the absent
+              <code>snoozeEffectiveUntil</code>.
             </p>
           </div>
 
@@ -1796,15 +1891,17 @@
             </p>
             <p class="note">
               The override is written now and consumed on the <em>next</em> launch — it never touches the running
-              session — and it is <em>sticky</em>: it fires again on every restart until cleared. It wins over the
+              session — and it is <em>sticky</em>: it stays set until cleared. It wins over the
               session's own <code class="nowrap">session new --command</code> as well as the captured foreground — a
               pinned line (or <code>--none</code>) suppresses it, so a restored command session no longer takes the exec
-              path or its <code>--wait</code> close-on-exit behavior. The pin runs only in <code>rerun</code> mode. In
-              fresh-shell or live mode, a command or <code>--none</code> still saves policy for a future rerun launch
+              path, nor in rerun mode its <code>--wait</code> close-on-exit behavior. The pin runs in <code>rerun</code> mode, and in
+              <code>live</code> mode when the pane's live shell is gone, as after a Mac restart; a shell that survived
+              reconnects without running it.
+              In fresh-shell mode, a command or <code>--none</code> still saves policy for a future rerun or live launch
               and returns a note naming the active mode; <code>--clear</code> works in every mode. A pin never opts one
               session out of live mode. Deliberate pins bypass <code>restore-denylist.conf</code>, since it names its
               command deliberately. A split hidden at quit keeps its identity and pin; showing it after restart creates
-              the pane and applies the saved rerun policy. It exists for non-idempotent commands like
+              the pane and applies the saved policy. It exists for non-idempotent commands like
               <code class="nowrap">claude --resume … --fork-session</code>: a <code>SessionStart</code> hook can rewrite
               it to the live session id on every start so the next restart reattaches instead of forking.
             </p>
@@ -2498,6 +2595,38 @@
               empty string.
             </p>
           </div>
+
+          <div class="cmd">
+            <div class="sig">
+              agtermctl session overlay page [--text] [--pane left|right] [--target T] [--window W] [--json]
+            </div>
+            <div class="wire">session.overlay.page</div>
+            <p>
+              <strong>Returns</strong>
+              <code>result.document</code> for the <code>--html</code> or <code>--url</code> page in the slot:
+              <code>page</code>, the address of the document read (a file page's path, as <code>tree</code> shows it),
+              <code>title</code>, omitted when empty, and <code>html</code>, the document's <code>outerHTML</code>, or
+              with <code>--text</code> (wire <code>args.visibleText</code>) <code>text</code>, the body's rendered
+              <code>innerText</code>. All three come from one read of the main frame as it is now, scripts' changes
+              included, so <code>page</code> names the document read. Plain output
+              prints only the body, with control characters other than newline, tab and carriage return shown as
+              <code>�</code> when it goes to a terminal, so the page cannot send it escape sequences; a pipe or a file
+              gets it unchanged. <code>--json</code> adds the address and title. Hidden pages and pages on unselected
+              sessions are read the same way.
+            </p>
+            <p class="note">
+              A page is read only on the Mac that renders it, with that Mac's logins: one shown on another Mac or on the
+              phone is refused with <code>page content can only be read on the device showing it</code> (run the command
+              on that Mac), and agterm-server and a page's bridge refuse the command. Errors
+              <code class="nowrap">no overlay</code>, <code class="nowrap">the overlay is not an html page</code>,
+              <code>session.overlay.page reads only --html and --url pages</code> for markdown, text, image, PDF and
+              clicked documents, <code class="nowrap">page not loaded</code> while a load runs,
+              <code class="nowrap">page failed to load: ERROR</code>,
+              <code>page is N bytes, over the 4194304-byte limit; try --text</code> (never truncated),
+              <code class="nowrap">the page did not answer</code> after 5 seconds, and
+              <code class="nowrap">the page could not be read</code> when the read itself fails.
+            </p>
+          </div>
         </section>
 
         <!-- HUD -->
@@ -2951,14 +3080,16 @@
             <p>
               Read choices from stdin and open the target window's native picker. Nonblank input lines become items
               whose id equals the label. Input whose first non-whitespace byte is
-              <code>[</code> is a JSON array of <code>{id,label,subtitle?}</code> objects. An item may also carry a
+              <code>[</code> is a JSON array of <code>{id,label,subtitle?,search?}</code> objects. An item may also carry a
               trailing status glyph through <code>status</code>, <code>statusColor</code> and <code>statusShape</code>,
               the values <code>session status</code> takes; an invalid one is refused and <code>idle</code> draws none.
               Item ids must be unique, labels must not be empty, and the list is capped at 1,000 items. The list may be
               empty only with <code>--allow-custom</code>, which turns the picker into a plain text prompt.
             </p>
             <p class="note">
-              Typing matches item labels only; a subtitle is displayed but never searched. An empty query lists the
+              Typing matches item labels; a subtitle is displayed but never searched. An item's optional
+              <code>search</code> string is never displayed: each typed word matches the label as usual or appears
+              in it as plain text, and rows matched through it rank after label matches. An empty query lists the
               items in the order the caller supplied them, so without
               <code>--select</code> the first item is the one Return runs on open.
             </p>
@@ -2979,7 +3110,9 @@
             <p class="note">
               <code>--session S</code> binds the picker to a session, so it shows wherever that session is presented, a
               remote window included; the session row reports it as <code>pick</code> in <code>tree</code>. On
-              agterm-server a pane's own session is used when <code>--session</code> is omitted.
+              agterm-server a pane's own session is used when <code>--session</code> is omitted. A picker whose items
+              carry <code>search</code> text opens on another Mac only when that Mac's agterm can match it, and
+              otherwise stays here or waits.
               <code>--timeout SECONDS</code> cancels the picker unanswered after that long, at most 86400; otherwise
               <code>timeout must be more than 0 and at most 86400 seconds</code>.
             </p>
@@ -3388,6 +3521,48 @@
               column count, so fitting an exact number of columns means measuring the grid and correcting.
             </p>
           </div>
+
+          <div class="cmd">
+            <div class="sig">
+              agtermctl sidebar panel open --html FILE [--js] [--cwd DIR] [--height N] [--window W | --all-windows]
+            </div>
+            <div class="wire">sidebar.panel.open</div>
+            <p>
+              Show an HTML file in a panel at the bottom of the window's sidebar, above its footer, replacing the panel
+              the window had. <code>--js</code>, <code>--cwd</code> and the page's bridge work as for
+              <code class="nowrap">session overlay open --html</code>, and the same grant checks apply; for the bridge's
+              targeting, see <a href="/docs#sidebar-panel">Sidebar panel</a>. <code>--height</code> is the panel's height in points, a
+              positive whole number (default 180), shown at most 40% of the sidebar.
+              <code>--all-windows</code> opens an independent copy in every window open now and prints how many; it
+              cannot be combined with <code>--window</code>. A single open prints <code>ok</code> and returns the page id as
+              <code>pageID</code> in <code>--json</code>. The panel never takes keyboard focus, is saved with its window,
+              and is read back from the tree's top-level <code>sidebarPanel</code>. Refused on agterm-server, and where
+              this macOS cannot keep the panel from taking focus.
+            </p>
+          </div>
+
+          <div class="cmd">
+            <div class="sig">agtermctl sidebar panel reload [--window W]</div>
+            <div class="wire">sidebar.panel.reload</div>
+            <p>Load the panel's file again. Answers <code>no sidebar panel</code> when the window has none, and is refused
+              where this macOS cannot keep the panel from taking focus.</p>
+          </div>
+
+          <div class="cmd">
+            <div class="sig">agtermctl sidebar panel close [--window W]</div>
+            <div class="wire">sidebar.panel.close</div>
+            <p>Close the window's panel and stop its page. Answers <code>no sidebar panel</code> when there is none.</p>
+          </div>
+
+          <div class="cmd">
+            <div class="sig">agtermctl sidebar panel collapse|expand [--window W]</div>
+            <div class="wire">sidebar.panel.collapse, sidebar.panel.expand</div>
+            <p>
+              Fold the panel to its header, or show it again without reloading; the page keeps running while folded.
+              Idempotent. Answers <code>no sidebar panel</code> when the window has none. Read back from
+              <code>sidebarPanel.collapsed</code>.
+            </p>
+          </div>
         </section>
 
         <!-- NOTIFY -->
@@ -3410,7 +3585,8 @@
               banners off the command still succeeds and still raises the badge, but nothing reaches macOS — so it
               answers
               <code>ok</code> with an advisory <code>result.text</code> instead of a bare <code>ok</code>. A delivered
-              notification carries none, so treat its presence as "no banner appeared". Read back:
+              notification carries none, so treat its presence as "no banner appeared". A snoozed session answers
+              the same way with its own <code>result.text</code>: the badge is held and nothing is delivered on this host. Read back:
               <code>unseen</code> on the tree node.
             </p>
             <p class="note">
@@ -3558,13 +3734,15 @@
           </div>
 
           <div class="cmd">
-            <div class="sig">agtermctl keymap run &lt;name&gt; [--target T] [--window W]</div>
-            <div class="wire">keymap.run</div>
+            <div class="sig">agtermctl keymap run &lt;name&gt; [--target T] [--window W] [--pane-id ID]</div>
+            <div class="wire">keymap.run, keymap.run.pane</div>
             <p>
               Start one of your custom commands by its exact name, as <code>keymap list</code> prints it. It runs as it
               does from the command palette, with the target session's focused pane, primary or split and never its
               scratch or an overlay, supplying the working directory, the selection and the context tokens; the default
-              target is the active session.
+              target is the active session. <code>--pane-id</code> runs it in the left or right pane with that
+              <code>AGTERM_PANE_ID</code> instead, sent as <code>keymap.run.pane</code> with <code>args.paneID</code> so an
+              app without it refuses the request; an unknown id is an error.
             </p>
             <p class="note">
               The reply means the command started and carries the session in <code>result.id</code>. The command is
@@ -4267,7 +4445,8 @@
               the last two; omitted for a closed window), <code>detachedSessions</code> and
               <code>detachedWorkspaces</code> (ids hidden here and still running on the server),
               <code>origin</code> (<code>mac</code> for a Mac's window) with <code>originWindow</code> (the Mac's window
-              id), both omitted for agterm-server, and <code>operations</code>, each
+              id), both omitted for agterm-server, <code>paused</code> (<code>true</code> while the window opens no new
+              connections after the SSH agent refused a login, omitted otherwise), and <code>operations</code>, each
               <code>{id, action, session?, workspace?, state}</code> for an action still on its way or whose outcome was
               lost. Each list is omitted when empty. Its session rows add <code>ended</code> (the server lost the
               primary and split panes; a scratch may still run), <code>pending</code> (<code>pending</code> or
@@ -4282,6 +4461,15 @@
             <p>
               Drop a remote window's marks for actions whose outcome it could not learn. It neither undoes nor resends
               them. ID defaults to <code>active</code>.
+            </p>
+          </div>
+          <div class="cmd">
+            <div class="sig">agtermctl window remote reconnect [ID]</div>
+            <div class="wire">window.remote.reconnect</div>
+            <p>
+              Let a remote window open new connections again after the SSH agent refused a login, and connect at once
+              the sidebar and the session streams that wait for one. It is the Retry button in the window's connection
+              strip. ID defaults to <code>active</code>; a window that is not remote is refused.
             </p>
           </div>
           <div class="cmd">
@@ -4378,8 +4566,8 @@
             >, page sessions and page companions, <code>pick</code> and <code>ask</code>,
             <code>msg send|read|ack</code> between its own panes, <code>events</code> (so
             <code>session wait</code> works on the host), <code>session info</code>, <code>session progress</code>,
-            <code>session seen</code>, <code>session flag</code>, <code>session tint</code>,
-            <code>workspace flag</code>, <code>workspace tint</code>, <code>session duplicate</code>,
+            <code>session seen</code>, <code>session flag</code>, <code>session snooze|unsnooze</code>,
+            <code>session tint</code>, <code>workspace flag</code>, <code>workspace tint</code>, <code>session duplicate</code>,
             <code>session terminate</code>, <code>session undo</code>, <code>recent list|open|clear</code>,
             <code>surface cursor</code>, <code>zmx tree</code>, <code>zmx list</code>, <code>zmx screen</code>,
             <code>zmx kill</code>, <code>zmx prune</code> and the catalog commands, plus the bridges a presenting Mac
@@ -4391,8 +4579,9 @@
               >session reveal</code
             >), its relaunch (<code>restore</code>, <code>session restore</code>, <code>zmx reset</code>),
             <code>zmx attach</code> and <code>session new --remote</code>, which make a Mac viewer, and
-            <code>hooks list|reload</code>, since the server runs no event hooks yet. One that drives a window on the
-            Mac adds <code>: it drives a window on the Mac showing it</code>. It has one window, the catalog:
+            <code>hooks list|reload</code>, since the server runs no event hooks yet, and
+            <code>session overlay page</code>, since a page renders on the Mac showing it. One that drives a window on
+            the Mac adds <code>: it drives a window on the Mac showing it</code>. It has one window, the catalog:
             <code>--window</code> takes that id or <code>active</code>. <code>ask open --style gui</code> needs
             <code>--target</code>, while a terminal ask uses the active session; a pick needs a session, from
             <code>--session</code> or the calling pane's own. An overlay or page opened with no Mac presenting the
@@ -4413,7 +4602,6 @@
             <code>session overlay result --page</code> read it, after that window closed too. A Mac too old for page
             rows is sent none, and a companion of a page row shows there as a top-level row. <code>version</code> adds
             <code>headless: true</code> and <code>versions</code> <code>{server, protocol, catalog}</code>.
-            <code>session close --expect-companions</code> requires a local Mac session group.
           </p>
         </section>
 

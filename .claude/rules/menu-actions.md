@@ -253,7 +253,9 @@ paths:
 - If MRU is empty, narrowed modes use `nearestInScopeTarget` over flattened sidebar order; the flat and plain
   flagged lists first walk the saved `flaggedOrder` from the closed id's slot (`nearestInSavedFlaggedOrder`),
   so every caller passes the closed id; unfiltered tree uses the sole `reselectionTarget` caller. Do not choose the first flagged row because it destroys locality.
-  Closing the last flagged session widens to the whole tree rather than leaving no terminal.
+  Closing the last flagged session widens to the whole tree rather than leaving no terminal. Every scope leaves out
+  snoozed sessions the sidebar hides, so the walk goes through the scope whenever one is hidden, and a window whose
+  remaining sessions are all hidden is left with no selection; ⌘W there does nothing.
 - Workspace removal uses `workspaceRemovalTarget`: most recent visible, then first visible, then positional.
   Preserve `softCloseSessions.removedBeforeActive` for fallback index adjustment. The named
   close/reopen/filter tests in `AppStoreCloseReselectionTests` pin these scopes.
@@ -291,9 +293,10 @@ paths:
   commands then stay enabled without an active session, so an empty window can step out. A target in
   another window goes through `selectAttention` one main-queue tick later, as the attention palette does;
   a same-window target selects at once. `session.go` never crosses windows.
-- `revealActiveBlockedPane` focuses right only when the split surface exists, explicitly chooses primary
-  for left/nil, and shows/focuses scratch. Promotion retags right to left. Idle/active never change pane or
-  dismiss scratch. Navigation, palettes, sidebar, Dock menu, titlebar attention, and auto-follow share it.
+- `revealActiveBlockedPane` focuses right only while the split exists, realized or not,
+  explicitly chooses primary for left/nil, and shows/focuses scratch. Promotion retags right to left.
+  Idle/active never change pane or dismiss scratch.
+  Navigation, palettes, sidebar, Dock menu, titlebar attention, and auto-follow share it.
 - Sidebar selection expansion/scroll makes the target visible. Spatial navigation is distinct from MRU
   Ctrl-Tab and fuzzy Ctrl-P.
 - Back/Forward (`session_back`/`session_forward`, Command-[ / Command-]) walk the store's in-memory
@@ -312,12 +315,20 @@ paths:
 - `PaletteController`/`CommandPalette` consume `paletteActions`, `paletteSessions`, and host-free
   `fuzzyScore`/`paletteSearchKeys`. Store the visible results in state on query/mode changes so rendering
   and Enter target cannot diverge; sort by score then title. Built-in palettes match label plus subtitle;
-  caller-supplied pickers match the label only, so subtitle consequence text cannot filter a safe row out
-  and leave a destructive one preselected. Ctrl-P opens sessions; Ctrl-Shift-P opens actions.
-- An empty query skips ranking in four cases: attention mode, ⌃P sessions, the two membership editors, and a
-  caller-supplied picker. All keep their source order, because every row scores 0 and the tie-break would
+  caller-supplied pickers never match the subtitle, so its consequence text cannot filter a safe row out
+  and leave a destructive one preselected; they rank through `pickRank`, label plus hidden `search` text. Ctrl-P opens sessions; Ctrl-Shift-P opens actions.
+- An empty query skips ranking in five cases: attention mode, ⌃P sessions, Go to Snoozed… (soonest return first),
+  the two membership editors, and a caller-supplied picker. All keep their source order, because every row scores 0 and the tie-break would
   re-sort A→Z and replace the row Return runs. ⌃P's source order is `AppStore.listOrdered`: A→Z by label,
   each parent followed by its companions. Every other palette lists everything A→Z.
+- Go to Snoozed… (`PaletteMode.snoozed`) lists every open window's snoozed sessions; Return opens, waking a hidden one
+  (a showing session keeps its snooze), ⌥Return
+  opens the actions menu for the highlighted row, rechecked by id and owning window when it runs, and is consumed
+  before the field's `onSubmit`. Navigate ▸ Snoozed (N), the titlebar popover and the palette share one actions set
+  (`AppActions+Snooze`): Unsnooze, Snooze for ▸, Wake Mode ▸, named for the parent on a companion its parent hides.
+  The Navigate submenu offers the actions only; the popover opens on click.
+  The six presets and `go_to_snoozed` are keyless `BuiltinAction`s enabled through `PaletteContext.hasActiveSession`
+  and `hasSnoozed`.
 - Flat session lists title a companion `parent › child` through `AppStore.listLabel(for:)`: ⌃P, ⌃Tab, the
   attention palette, both titlebar popovers, the Dock menu, dashboard captions, the flagged editor and every
   flagged layout. The sidebar tree, rename and Copy Name keep the bare `displayName`. The Attach Remote picker

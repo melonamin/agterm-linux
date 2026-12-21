@@ -233,7 +233,7 @@ final class GhosttyApp {
         }
         app = createdApp
         config = cfg
-        readProgressStyle(cfg)
+        progressStyle = Self.readProgressStyle(cfg)
         // boot: no surface yet, so the NSApp read is the only side source and nothing rendered can disagree.
         resolveThemeColors(from: cfg, inputs: configInputs, isDark: Self.currentIsDark())
         // no poll timer (like Ghostty.app/conterm): ticks come from libghostty wakeups, coalesced in
@@ -382,7 +382,7 @@ final class GhosttyApp {
     }
 
     /// The SF Symbol for a status glyph, honoring a per-call shape OVERRIDE from `session.status --shape` (on
-    /// the ephemeral `AgentIndicator`). Precedence — override, else this status's Settings shape, else the
+    /// the `AgentIndicator`). Precedence — override, else this status's Settings shape, else the
     /// plain circle — lives in host-free `AgentStatus.symbolName(override:configured:)`; this supplies only the
     /// mirrored Settings value. Shared by the sidebar `StatusIconView` and SwiftUI `StatusGlyph` against drift.
     func statusSymbolName(for status: AgentStatus, override shape: StatusShape?) -> String {
@@ -420,7 +420,7 @@ final class GhosttyApp {
     }
 
     /// The tint for a status glyph, honoring a per-call `#rrggbb` OVERRIDE from `session.status --color` (set
-    /// on the ephemeral `AgentIndicator`); a valid override wins, nil or malformed falls back to the
+    /// on the `AgentIndicator`); a valid override wins, nil or malformed falls back to the
     /// Settings-configured `statusColor(for:)`.
     func statusColor(for status: AgentStatus, override hex: String?) -> NSColor {
         NSColor(agtermHex: hex) ?? statusColor(for: status)
@@ -494,7 +494,7 @@ final class GhosttyApp {
         let derivedConfig = callbacks.takeDerivedAppConfig()
         for surface in surfaces { surface.applyConfig(newConfig) }
         config = newConfig
-        readProgressStyle(newConfig)
+        progressStyle = Self.readProgressStyle(newConfig)
         // refresh the chrome colors BEFORE the watermark re-assert below: a default-tinted `.text` watermark
         // re-renders its PNG from `terminalForegroundColor`, so a stale foreground lags one reload behind a
         // theme change. The selection colors re-side from the passed-in `isDark`, never re-read from a view.
@@ -712,10 +712,10 @@ final class GhosttyApp {
     /// so the host drops them while it is false.
     private(set) var progressStyle = true
 
-    private func readProgressStyle(_ cfg: ghostty_config_t) {
+    static func readProgressStyle(_ cfg: ghostty_config_t) -> Bool {
         let key = "progress-style"
         var value = true
-        progressStyle = key.withCString { ghostty_config_get(cfg, &value, $0, UInt(key.utf8.count)) } ? value : true
+        return key.withCString { ghostty_config_get(cfg, &value, $0, UInt(key.utf8.count)) } ? value : true
     }
 
     /// The static `title` of the user's config, nil when unset. libghostty drops EVERY OSC title while that

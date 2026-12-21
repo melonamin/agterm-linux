@@ -92,16 +92,28 @@ extension AppStore {
         return nil
     }
 
-    private func publishStatus(of session: Session) {
+    func publishStatus(of session: Session) {
         presentationHub?.publish(.status(presentationStatus(of: session)), session: session.id)
     }
 
     /// Sets a session's agent status indicator, the single mutation point for `session.status`. Stamps
     /// `statusChangedAt` on every set, idle and repeated values included. Idle also ends every pane's retained
     /// activity, so a direct clear cannot leave cancelled work to reappear. A transition into blocked re-arms
-    /// idle auto-follow. No-op for an unknown id; never persisted.
+    /// idle auto-follow. Saves when a restorable completion is set or cleared.
     public func setAgentIndicator(_ indicator: AgentIndicator, forSession id: UUID) {
+        writeAgentIndicator(indicator, forSession: id, announce: true)
+    }
+
+    /// writeAgentIndicator is `setAgentIndicator` with the status event optional: a viewer applies an origin's restored
+    /// completion without one, since its hooks already ran for that turn.
+    func writeAgentIndicator(_ indicator: AgentIndicator, forSession id: UUID, announce: Bool) {
         guard let session = session(withID: id) else { return }
+        let savedCompletion = session.completionSnapshot
+        defer {
+            if session.completionSnapshot != savedCompletion { saveStatusChange() }
+        }
+        session.unsettledCompletion = nil
+        session.statusRestored = false
         // any write through here is a local one until `applyRemoteStatus` says otherwise right after it
         session.remotePresentation?.statusBridged = false
         let previous = session.agentIndicator
@@ -115,16 +127,25 @@ extension AppStore {
         // surface down with it), so `!hasSplit` still covers every genuinely splitless session.
         indicator.statusPane = indicator.normalizedPane(hasSplit: session.hasSplit)
         session.agentIndicator = indicator
+        session.completionLeader = indicator.status == .completed ? daemonShell(session, indicator.statusPane ?? .left) : nil
+        noteSnoozeEpisode(session)
         if indicator.status == .idle { session.paneActivity.removeAll() }
         let now = Date()
         session.statusChangedAt = now
         if previous.status != indicator.status { session.statusSince = now }
         // a re-asserted blocked-over-blocked is not a new episode and stays muted (Session.autoFollowConsumed).
         if !wasBlocked, indicator.status == .blocked { session.autoFollowConsumed = false }
+        // a block arriving while delivery is held was never offered, so its return does not pull the selection to it
+        if indicator.status == .blocked, snoozeHoldsDelivery(session) { session.autoFollowConsumed = true }
         if indicator.status != .blocked { phonePush?.unblocked(id) }
         // ahead of the unchanged guard: a repeated write restamps `statusChangedAt`, which a viewer orders by
         publishStatus(of: session)
         guard previous != indicator else { return }
+        // a silent write still changes what `tree` reads back, which `session wait` follows
+        guard announce else {
+            scheduleTreeChanged()
+            return
+        }
         emitControlEvent(
             .status,
             workspace: workspace(forSession: id)?.id,
@@ -139,6 +160,15 @@ extension AppStore {
                 previous: previous.status.rawValue
             )
         )
+    }
+
+    /// daemonShell is the shell of `role`'s own daemon, read now: a surface marked as a client may not have started
+    /// its daemon yet, and one that is no client runs a plain shell while a daemon may keep its pane identity.
+    private func daemonShell(_ session: Session, _ role: StatusPane) -> DaemonShell? {
+        guard session.remoteHost == nil, role != .scratch, let pane = session.paneIdentity(for: role) else { return nil }
+        if let surface = role == .left ? session.surface : session.splitSurface, !surface.backedByZmx { return nil }
+        guard case .running(let leader) = daemonProbe?(pane) else { return nil }
+        return leader
     }
 
     /// clearStatus ends a session's status by hand or by selection. By hand clears every pane's activity; a selection
@@ -206,22 +236,48 @@ extension AppStore {
     /// Status or hook write clears it. No `autoReset`, or merely visiting the session would undo the mark; a
     /// non-idle session is skipped so a live `active` or `blocked` is never overwritten.
     public func markForAttention(_ sessionIDs: [UUID]) {
-        for id in sessionIDs where session(withID: id)?.agentIndicator.status == .idle {
-            setAgentIndicator(AgentIndicator(status: .completed), forSession: id)
+        batchStatusChanges {
+            for id in sessionIDs where session(withID: id)?.agentIndicator.status == .idle {
+                setAgentIndicator(AgentIndicator(status: .completed), forSession: id)
+            }
         }
     }
 
+    /// clearStatuses is `clearStatus` by hand on several sessions, saved once.
+    public func clearStatuses(_ sessionIDs: [UUID]) {
+        batchStatusChanges {
+            for id in sessionIDs { clearStatus(id) }
+        }
+    }
+
+    /// batchStatusChanges runs `changes` with one save at the end for every saved completion they set or clear.
+    private func batchStatusChanges(_ changes: () -> Void) {
+        guard statusBatchNeedsSave == nil else { changes(); return }
+        statusBatchNeedsSave = false
+        changes()
+        let needsSave = statusBatchNeedsSave == true
+        statusBatchNeedsSave = nil
+        if needsSave { save() }
+    }
+
+    private func saveStatusChange() {
+        if statusBatchNeedsSave == nil { save() } else { statusBatchNeedsSave = true }
+    }
+
     /// The window's non-idle sessions across ALL workspaces, ignoring the focus/flagged sidebar filter
-    /// (unlike `navigableSessions`) so they stay visible with the sidebar hidden. Ordered by `attentionPrecedes`.
+    /// (unlike `navigableSessions`) so they stay visible with the sidebar hidden, less those a snooze holds.
+    /// Ordered by `attentionPrecedes`.
     public var attentionSessions: [Session] {
-        workspaces.flatMap(\.sessions)
-            .filter { $0.agentIndicator.status != .idle }
+        let held = snoozeHeldIDs()
+        return workspaces.flatMap(\.sessions)
+            .filter { $0.agentIndicator.status != .idle && !held.contains($0.id) }
             .sorted(by: Self.attentionPrecedes)
     }
 
     /// Whether attention navigation lands on `session`: `needsAttention`, or `active` under
-    /// `attentionIncludesActive`. Shared with `WindowLibrary.attentionStep`.
+    /// `attentionIncludesActive`, unless a snooze holds its delivery. Shared with `WindowLibrary.attentionStep`.
     func stopsAttentionNavigation(_ session: Session) -> Bool {
+        guard !snoozeHoldsDelivery(session) else { return false }
         let status = session.agentIndicator.status
         return status.needsAttention || (attentionIncludesActive && status == .active)
     }

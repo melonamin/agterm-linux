@@ -2,21 +2,25 @@ import SwiftUI
 import UIKit
 
 /// TerminalView shows a pane's terminal with local scroll and selection, and holds the keyboard while `keyboard` is set.
-/// A tap on it calls `showKeyboard`. `grid` is told the grid that fits the laid-out pane. The view ignores the keyboard's safe area, so the keyboard covers
-/// the pane instead of resizing it; the host moves the drawing so the cursor row stays above the keyboard.
+/// A tap on it calls `showKeyboard`. `grid` reports what fits above the keyboard and key row, even when `fixed` keeps the host's grid.
 struct TerminalView: View {
     let screen: TerminalScreen
     let keyboard: Bool
-    /// covered is whether a card, page or sheet is over the terminal, which allows no scroll glide.
+    /// covered is whether a card, page, sheet or compose is over the terminal, which allows no scroll glide and no keys.
     var covered = false
+    var hidesCursor = false
+    /// bottomCover is how far up from its bottom an editor over the terminal hides it; the cursor row stays above it.
+    var bottomCover: CGFloat = 0
     var showKeyboard: () -> Void = {}
     /// zoomable answers, at each pinch step, whether the pane may take a new size now.
     var zoomable: () -> Bool = { false }
+    /// fixed is a pty size kept from the host, which the view pans and zooms over instead of fitting.
+    var fixed: KeptGrid?
     let grid: (_ cols: Int, _ rows: Int) -> Void
 
     var body: some View {
-        TerminalHostView(screen: screen, open: screen.open, keyboard: keyboard, covered: covered, showKeyboard: showKeyboard, zoomable: zoomable,
-                         grid: grid)
+        TerminalHostView(screen: screen, open: screen.open, keyboard: keyboard, covered: covered, hidesCursor: hidesCursor, bottomCover: bottomCover,
+                         showKeyboard: showKeyboard, zoomable: zoomable, fixed: fixed, grid: grid)
             .ignoresSafeArea(.keyboard)
     }
 }
@@ -26,8 +30,11 @@ private struct TerminalHostView: UIViewRepresentable {
     let open: Bool
     let keyboard: Bool
     let covered: Bool
+    let hidesCursor: Bool
+    let bottomCover: CGFloat
     let showKeyboard: () -> Void
     let zoomable: () -> Bool
+    let fixed: KeptGrid?
     let grid: (_ cols: Int, _ rows: Int) -> Void
 
     func makeUIView(context: Context) -> TerminalHost {
@@ -39,9 +46,13 @@ private struct TerminalHostView: UIViewRepresentable {
         host.grid = grid
         host.tapped = showKeyboard
         host.zoomable = zoomable
+        if host.canvas.terminal !== screen.terminal { host.stopGlide() }
         host.canvas.terminal = screen.terminal
         host.inputOpen = open
         host.covered = covered
+        host.canvas.hidesCursor = hidesCursor
+        host.bottomCover = bottomCover
+        host.fixed = fixed
         DispatchQueue.main.async {
             guard keyboard != host.keys.isFirstResponder else { return }
             host.stopGlide()
@@ -53,9 +64,12 @@ private struct TerminalHostView: UIViewRepresentable {
 /// TerminalHost lays out the canvas, scrolls it by drag, selects by long press with Copy, asks for the keyboard on a tap,
 /// changes the font size by pinch, and tracks the keyboard so the canvas knows how much of it stays visible.
 @MainActor
-final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate {
+final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate, UIGestureRecognizerDelegate {
     let canvas: TerminalCanvas
     let keys = KeyInputView()
+    // clips the moving drawing at the last row, so the slack the grid leaves below it never shows a row it cannot select
+    private let viewport = UIView()
+    private var bottom = CGFloat.infinity
     var grid: (Int, Int) -> Void = { _, _ in }
     /// tapped runs on a tap that has no selection to clear.
     var tapped: () -> Void = {}
@@ -72,10 +86,36 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
             if inputOpen != oldValue { stopGlide() }
         }
     }
-    var covered = false {
-        didSet { if covered { stopGlide() } }
+    var bottomCover: CGFloat = 0 {
+        didSet {
+            guard bottomCover != oldValue else { return }
+            if bottomCover > 0 { canvas.follows = true }
+            uncover()
+        }
     }
+    private var keyboardFrame: CGRect?
+    var covered = false {
+        didSet {
+            guard covered != oldValue else { return }
+            if covered {
+                stopGlide()
+                // a drag begun before the cover would go on scrolling the program through it
+                pan.isEnabled = false
+                pan.isEnabled = true
+            }
+            // the keyboard moves to a cover's own editor a runloop later, and a key held through that reaches the pane
+            keys.input = covered ? nil : screen?.input
+        }
+    }
+    var fixed: KeptGrid? {
+        didSet { if fixed != oldValue { fixedChanged() } }
+    }
+    // the fixed grid's first fit waits for a laid-out size
+    private var needsFit = false
+    /// leastZoom is the size that fits the fixed grid in the laid-out view, the floor a pinch zooms out to.
+    private var leastZoom = TerminalFontSize.range.lowerBound
     private var dragged: CGFloat = 0
+    private var dragRoute: ScrollRoute?
     // a touch that stopped a glide does not also count as a tap, as in a scroll view
     private var braked = false
     private var glide: ScrollMomentum?
@@ -85,6 +125,7 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
     // taken as the menu opens: output arriving while it is up can scroll the selected rows away
     private var copied: String?
     private lazy var menu = UIEditMenuInteraction(delegate: self)
+    private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
 
     init(defaults: UserDefaults = .standard, pasteboard: UIPasteboard = .general) {
         self.defaults = defaults
@@ -92,14 +133,27 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
         canvas = TerminalCanvas(size: TerminalFontSize.stored(in: defaults))
         super.init(frame: .zero)
         backgroundColor = .clear
-        addSubview(canvas)
+        viewport.clipsToBounds = true
+        viewport.addSubview(canvas)
+        addSubview(viewport)
         addSubview(keys)
+        canvas.framed = { [weak self] background, bottom in
+            self?.layer.backgroundColor = background
+            self?.bottom = bottom
+            self?.clip()
+            if self?.slides == false { self?.show(0) }
+        }
         keys.latchChanged = { [weak self] in self?.stopGlide() }
         addInteraction(menu)
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(scrolled(_:)))
         pan.maximumNumberOfTouches = 1
         addGestureRecognizer(pan)
-        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
+        let move = UIPanGestureRecognizer(target: self, action: #selector(moved(_:)))
+        move.minimumNumberOfTouches = 2
+        move.delegate = self
+        addGestureRecognizer(move)
         addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(selected(_:))))
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap)))
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved(_:)), name: UIResponder.keyboardWillChangeFrameNotification,
@@ -115,9 +169,12 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
         guard self.screen !== screen else { return }
         stopGlide()
         self.screen = screen
-        keys.input = screen.input
+        keys.input = covered ? nil : screen.input
         screen.redraw = { [weak self] in self?.canvas.setNeedsDisplay() }
-        screen.onInput = { [weak self] in self?.stopGlide() }
+        screen.onInput = { [weak self] in
+            self?.stopGlide()
+            self?.canvas.follows = true
+        }
     }
 
     override func didMoveToWindow() {
@@ -127,34 +184,152 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         braked = glide != nil
-        stopGlide()
+        // a settle with no glide behind it runs on, so a drag can take the text from where it is drawn
+        if braked {
+            let shown = canvas.transform.ty
+            stopGlide()
+            if slides { settle(shown) }
+        }
         super.touchesBegan(touches, with: event)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        canvas.frame = bounds
-        let fit = TerminalGrid.fit(bounds.size, cell: canvas.cell)
+        if let fixed, bounds.width > 0, bounds.height > 0 {
+            leastZoom = TerminalGrid.fitSize(cols: fixed.grid.cols, rows: fixed.grid.rows, in: bounds.size,
+                                             range: 2...TerminalFontSize.range.upperBound, cell: TerminalCanvas.cell(size:))
+            let size = needsFit ? leastZoom : min(max(canvas.size, leastZoom), TerminalFontSize.range.upperBound)
+            // a glide measured its stop in rows of the old size
+            if size != canvas.size { stopGlide() }
+            canvas.size = size
+            needsFit = false
+        }
+        canvas.place(in: bounds.size)
+        uncover()
+        clip()
+        // the phone-size fallback is the stored text size's fit, never the view's zoom
+        let fit = TerminalGrid.fit(bounds.size, cell: fixed == nil ? canvas.cell : TerminalCanvas.cell(size: TerminalFontSize.stored(in: defaults)))
         guard bounds.width > 0, bounds.height > 0, fitted.map({ $0 != fit }) ?? true else { return }
         fitted = fit
         grid(fit.cols, fit.rows)
     }
 
-    @objc private func keyboardMoved(_ note: Notification) {
-        guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let screen = window?.screen else { return }
-        // the frame is in the screen's coordinates, not the window's
-        let overlap = bounds.intersection(convert(end, from: screen.coordinateSpace)).height
-        canvas.visibleHeight = overlap > 0 ? bounds.height - overlap : nil
+    private func clip() {
+        let frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, bottom))
+        if viewport.frame != frame { viewport.frame = frame }
     }
 
-    @objc private func scrolled(_ pan: UIPanGestureRecognizer) {
+    @objc private func keyboardMoved(_ note: Notification) {
+        guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        // a hidden keyboard's frame lies off screen, and kept it would read as a cover after a rotation
+        keyboardFrame = window?.screen.bounds.intersects(end) == true ? end : nil
+        if keyboardCover > 0 { canvas.follows = true }
+        uncover()
+    }
+
+    // measured against the current bounds, since the host can resize after the keyboard notification; the frame is in
+    // the screen's coordinates, not the window's
+    private var keyboardCover: CGFloat {
+        guard let keyboardFrame, let screen = window?.screen else { return 0 }
+        return bounds.intersection(convert(keyboardFrame, from: screen.coordinateSpace)).height
+    }
+
+    private func uncover() {
+        let hidden = max(keyboardCover, bottomCover)
+        canvas.visibleHeight = hidden > 0 ? bounds.height - hidden : nil
+    }
+
+    private func fixedChanged() {
+        stopGlide()
+        menu.dismissMenu()
+        copied = nil
+        canvas.selection = nil
+        canvas.pans = fixed != nil
+        canvas.follows = false
+        canvas.origin = .zero
+        needsFit = fixed != nil
+        if fixed == nil { canvas.size = TerminalFontSize.stored(in: defaults) }
+        setNeedsLayout()
+    }
+
+    @objc private func moved(_ pan: UIPanGestureRecognizer) {
+        guard canvas.pans, !covered, canvas.selection == nil else { return }
+        let step = pan.translation(in: self)
+        pan.setTranslation(.zero, in: self)
+        canvas.follows = false
+        canvas.origin = CGPoint(x: canvas.origin.x - step.x, y: canvas.origin.y - step.y)
+        canvas.setNeedsDisplay()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // only pinch and the two-finger pan have this delegate, so they run together and nothing else does
+        other.delegate === self
+    }
+
+    @objc func scrolled(_ pan: UIPanGestureRecognizer) {
         guard canvas.selection == nil, canvas.terminal != nil else { return }
-        if pan.state == .began { dragged = 0 }
+        let dropped = pan.state == .cancelled || pan.state == .failed
+        if dropped || !slides { show(0) }
+        if dropped { return }
+        let route = screen?.input.scrollRoute
+        // following the cursor would move a kept grid back over every row this drag scrolls
+        if route == .local { canvas.follows = false }
+        if pan.state == .began {
+            dragged = slides ? -(canvas.layer.presentation()?.affineTransform().ty ?? 0) : 0
+            dragRoute = route
+        }
+        // distance and speed gathered on one route would reach another: a slice as a whole row, a flick as arrow keys
+        if route != dragRoute {
+            dragRoute = route
+            pan.setTranslation(.zero, in: self)
+            dragged = 0
+            if pan.state == .ended { return show(0) }
+        }
         let cell = canvas.point(at: pan.location(in: canvas))
         let rows = Int((pan.translation(in: self).y - dragged) / canvas.cell.height)
         dragged += CGFloat(rows) * canvas.cell.height
         if rows != 0 { scroll(rows, at: cell) }
-        if pan.state == .ended { glide(velocity: pan.velocity(in: self).y, at: cell) }
+        let rest = pan.translation(in: self).y - dragged
+        let shown = slide(rest)
+        dragged += rest - (shown ?? rest)
+        guard pan.state == .ended else { return }
+        glide(velocity: pan.velocity(in: self).y, at: cell, carry: shown ?? 0)
+        if glide == nil { settle(shown ?? 0) }
+    }
+
+    /// slide moves the drawing by `rest`, the part of a row a local drag has not scrolled yet, and answers how much of it
+    /// shows: 0 toward an edge with no row beyond it, nil when the drag scrolls whole rows only.
+    private func slide(_ rest: CGFloat) -> CGFloat? {
+        guard slides, let terminal = canvas.terminal else {
+            show(0)
+            return nil
+        }
+        let history = terminal.history
+        let shown = rest > 0 && history.above || rest < 0 && history.below ? rest : 0
+        show(shown)
+        return shown
+    }
+
+    // a program's route takes whole rows, and so does the shift that keeps the cursor above the keyboard
+    private var slides: Bool {
+        SmoothScroll.on(in: defaults) && !covered && canvas.shift == 0 && screen?.input.scrollRoute == .local
+    }
+
+    private func show(_ offset: CGFloat) {
+        canvas.layer.removeAllAnimations()
+        canvas.transform = CGAffineTransform(translationX: 0, y: offset)
+    }
+
+    /// settle ends a slide on the nearest whole row: the row is scrolled at once and only the drawing eases into place.
+    private func settle(_ offset: CGFloat) {
+        guard offset != 0 else { return }
+        let row: CGFloat = abs(offset) * 2 >= canvas.cell.height ? (offset > 0 ? 1 : -1) : 0
+        if row != 0 {
+            canvas.terminal?.scroll(-Int(row))
+            canvas.setNeedsDisplay()
+        }
+        show(offset - row * canvas.cell.height)
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.canvas.transform = .identity }
     }
 
     private func scroll(_ rows: Int, at cell: TerminalSelection.Point) {
@@ -164,11 +339,12 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
     }
 
     /// glide keeps a released drag moving at `velocity` points per second, slowing as a scroll view does.
-    func glide(velocity: CGFloat, at cell: TerminalSelection.Point) {
+    func glide(velocity: CGFloat, at cell: TerminalSelection.Point, carry: CGFloat = 0) {
         stopGlide()
         guard !covered, let screen, let momentum = ScrollMomentum(velocity: velocity, rowHeight: canvas.cell.height, route: screen.input.scrollRoute,
-                                                        cell: cell) else { return }
+                                                        cell: cell, carry: carry, lands: slides) else { return }
         glide = momentum
+        show(carry)
         glideTerminal = canvas.terminal
         guard window != nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(ticked(_:)))
@@ -177,8 +353,8 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
     }
 
     @objc private func ticked(_ link: CADisplayLink) {
-        let seconds = lastTick.map { link.timestamp - $0 } ?? link.duration
-        lastTick = link.timestamp
+        let seconds = link.targetTimestamp - (lastTick ?? link.timestamp)
+        lastTick = link.targetTimestamp
         tick(seconds)
     }
 
@@ -186,14 +362,30 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
     /// step shell history.
     func tick(_ seconds: TimeInterval) {
         guard var momentum = glide, let screen, canvas.selection == nil, canvas.terminal === glideTerminal,
-              screen.input.scrollRoute == momentum.route, let rows = momentum.advance(seconds, rowHeight: canvas.cell.height) else {
+              screen.input.scrollRoute == momentum.route else {
             return stopGlide()
         }
-        glide = momentum
+        guard let rows = momentum.advance(seconds, rowHeight: canvas.cell.height) else {
+            let shown = canvas.transform.ty
+            stopGlide()
+            return settle(shown)
+        }
         if rows != 0 { scroll(rows, at: momentum.cell) }
+        let shown = slide(momentum.carry)
+        // a glide pinned at a history edge moves nothing and would hold the next tap for seconds
+        if momentum.lands, shown == 0, momentum.carry != 0 { return stopGlide() }
+        if shown == nil, momentum.route == .local, let history = canvas.terminal?.history,
+           !(momentum.older ? history.above : history.below) {
+            return stopGlide()
+        }
+        if let shown { momentum.carry = shown } else { momentum.stopLanding() }
+        glide = momentum
     }
 
     @objc func stopGlide() {
+        // a drag still under the finger goes on from here, so the slice it moved is not scrolled again on its next move
+        dragged = pan.translation(in: self).y
+        show(0)
         glide = nil
         glideLink?.invalidate()
         glideLink = nil
@@ -201,6 +393,7 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
     }
 
     @objc func pinched(_ pinch: UIPinchGestureRecognizer) {
+        if fixed != nil { return zoomView(pinch) }
         switch pinch.state {
         case .began:
             pinchStart = canvas.size
@@ -213,6 +406,28 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
             pinchStart = nil
         default:
             break
+        }
+    }
+
+    /// zoomView scales a kept host grid around the fingers; the zoom is the view's own and never stored.
+    private func zoomView(_ pinch: UIPinchGestureRecognizer) {
+        switch pinch.state {
+        case .began:
+            pinchStart = canvas.size
+        case .changed:
+            guard let start = pinchStart, !covered, canvas.selection == nil else { return }
+            let size = (min(max(start * pinch.scale, leastZoom), TerminalFontSize.range.upperBound) * 4).rounded() / 4
+            guard size != canvas.size else { return }
+            let focus = pinch.location(in: self)
+            let before = canvas.cell
+            let cells = CGPoint(x: (focus.x + canvas.origin.x) / before.width, y: (focus.y + canvas.origin.y) / before.height)
+            canvas.size = size
+            canvas.origin = CGPoint(x: cells.x * canvas.cell.width - focus.x, y: cells.y * canvas.cell.height - focus.y)
+            canvas.follows = false
+            // the canvas's margins are a row of the new size
+            canvas.place(in: bounds.size)
+        default:
+            pinchStart = nil
         }
     }
 
@@ -266,31 +481,71 @@ final class TerminalHost: UIView, @preconcurrency UIEditMenuInteractionDelegate 
     }
 }
 
-/// ScrollMomentum is the glide after a drag: the release velocity decaying at a scroll view's normal rate, handed out as
-/// whole rows.
+/// KeptGrid is a host's pty size the view keeps for one pane, so another pane of the split starts its own view.
+struct KeptGrid: Equatable {
+    let grid: PtyGrid
+    let pane: UUID
+}
+
+/// ScrollMomentum is the glide after a drag: the release velocity decaying as a scroll view's does, handed out as whole
+/// rows. carry is the distance moved but not yet handed out. A glide that lands comes to rest on a whole row of its own.
 struct ScrollMomentum {
     let route: ScrollRoute
     let cell: TerminalSelection.Point
+    var carry: CGFloat
     private var velocity: CGFloat
-    private var carry: CGFloat = 0
+    // the log of the per millisecond velocity factor
+    private var decay = log(Self.rate)
+    // the distance left to the row a landing glide rests on
+    private var rest: CGFloat?
     private static let rate = UIScrollView.DecelerationRate.normal.rawValue
-    // rows per second below which the glide ends rather than crawl a row at a time
+    // rows per second below which a glide that does not land ends rather than crawl a row at a time
     private static let stopSpeed: CGFloat = 3
 
-    init?(velocity: CGFloat, rowHeight: CGFloat, route: ScrollRoute, cell: TerminalSelection.Point) {
+    init?(velocity: CGFloat, rowHeight: CGFloat, route: ScrollRoute, cell: TerminalSelection.Point, carry: CGFloat = 0,
+          lands: Bool = false) {
         guard abs(velocity) >= Self.stopSpeed * rowHeight else { return nil }
         self.velocity = velocity
+        self.carry = carry
         self.route = route
         self.cell = cell
+        guard lands else { return }
+        // the row nearest where a scroll view would stop: rounding shifts it by at most half a row, less than the
+        // shortest coast, so the glide never turns back
+        let coast = velocity / (-1000 * decay)
+        let rest = ((carry + coast) / rowHeight).rounded() * rowHeight - carry
+        self.rest = rest
+        decay = -velocity / (1000 * rest)
     }
 
-    /// advance moves `seconds` along and returns the rows passed, nil once the glide has stopped. The rate is a per
-    /// millisecond factor, so the distance is the integral of `velocity * rate^ms`.
+    var lands: Bool { rest != nil }
+    /// older is a glide toward the start of history.
+    var older: Bool { velocity > 0 }
+
+    /// stopLanding leaves the glide to end below the stop speed at a scroll view's rate.
+    mutating func stopLanding() {
+        guard rest != nil else { return }
+        rest = nil
+        decay = log(Self.rate)
+    }
+
+    /// advance moves `seconds` along and returns the rows passed, nil once the glide has stopped. The distance is the
+    /// integral of `velocity * e^(decay * ms)`.
     mutating func advance(_ seconds: TimeInterval, rowHeight: CGFloat) -> Int? {
-        guard abs(velocity) >= Self.stopSpeed * rowHeight else { return nil }
-        let decay = pow(Self.rate, CGFloat(seconds * 1000))
-        carry += velocity * (decay - 1) / (1000 * log(Self.rate))
-        velocity *= decay
+        guard rest.map({ $0 != 0 }) ?? (abs(velocity) >= Self.stopSpeed * rowHeight) else { return nil }
+        let factor = exp(decay * CGFloat(seconds * 1000))
+        var step = velocity * (factor - 1) / (1000 * decay)
+        velocity *= factor
+        if let left = rest {
+            // cap the exponential tail so it stops consuming taps
+            if abs(left - step) < 0.5 { step = left }
+            rest = left - step
+        }
+        carry += step
+        guard rest != 0 else {
+            defer { carry = 0 }
+            return Int((carry / rowHeight).rounded())
+        }
         let rows = Int(carry / rowHeight)
         carry -= CGFloat(rows) * rowHeight
         return rows
@@ -299,7 +554,7 @@ struct ScrollMomentum {
 
 /// KeyInputView takes the keyboard and hands every key to the input as its own write.
 @MainActor
-final class KeyInputView: UIView, UIKeyInput {
+final class KeyInputView: UIView, UITextInput {
     var input: TerminalInput? {
         didSet {
             oldValue?.latchChanged = {}
@@ -321,6 +576,8 @@ final class KeyInputView: UIView, UIKeyInput {
     var smartDashesType: UITextSmartDashesType = .no
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
     var keyboardType: UIKeyboardType = .default
+    weak var inputDelegate: UITextInputDelegate?
+    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
 
     // a hardware Escape never arrives as a press while a text input is first responder
     override var keyCommands: [UIKeyCommand]? {
@@ -368,11 +625,100 @@ final class KeyInputView: UIView, UIKeyInput {
     }
 }
 
-/// KeyRow is two rows of the keys the software keyboard lacks, every key one tap: esc, tab, ^C, ctrl, shift-tab and
-/// paste over the keyboard toggle, the arrows and return. A held arrow repeats (`KeyRepeat`).
+// the keyboard repeats a held Backspace only for a text input, so the view poses as one holding a single placeholder
+// character, caret after it; nothing is composed or selected there
+extension KeyInputView {
+    var selectedTextRange: UITextRange? {
+        get { PlaceholderRange(1, 1) }
+        set {} // swiftlint:disable:this unused_setter_value
+    }
+    var markedTextRange: UITextRange? { nil }
+    var markedTextStyle: [NSAttributedString.Key: Any]? {
+        get { nil }
+        set {} // swiftlint:disable:this unused_setter_value
+    }
+    var beginningOfDocument: UITextPosition { PlaceholderPosition(0) }
+    var endOfDocument: UITextPosition { PlaceholderPosition(1) }
+
+    func setMarkedText(_ markedText: String?, selectedRange: NSRange) {}
+    func unmarkText() {}
+    // the placeholder stands for nothing in the pane, so a replaced range deletes nothing there
+    func replace(_ range: UITextRange, withText text: String) {
+        guard !text.isEmpty else { return }
+        insertText(text)
+    }
+    func text(in range: UITextRange) -> String? { range.isEmpty ? "" : " " }
+
+    func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
+        guard let from = fromPosition as? PlaceholderPosition, let to = toPosition as? PlaceholderPosition else { return nil }
+        return PlaceholderRange(min(from.offset, to.offset), max(from.offset, to.offset))
+    }
+
+    func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
+        guard let position = position as? PlaceholderPosition, (0...1).contains(position.offset + offset) else { return nil }
+        return PlaceholderPosition(position.offset + offset)
+    }
+
+    func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
+        self.position(from: position, offset: direction == .left || direction == .up ? -offset : offset)
+    }
+
+    func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
+        let lhs = (position as? PlaceholderPosition)?.offset ?? 0, rhs = (other as? PlaceholderPosition)?.offset ?? 0
+        if lhs == rhs { return .orderedSame }
+        return lhs < rhs ? .orderedAscending : .orderedDescending
+    }
+
+    func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int {
+        ((toPosition as? PlaceholderPosition)?.offset ?? 0) - ((from as? PlaceholderPosition)?.offset ?? 0)
+    }
+
+    func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? {
+        direction == .left || direction == .up ? range.start : range.end
+    }
+
+    func characterRange(byExtending position: UITextPosition, in direction: UITextLayoutDirection) -> UITextRange? {
+        PlaceholderRange(0, 1)
+    }
+
+    func baseWritingDirection(for position: UITextPosition, in direction: UITextStorageDirection) -> NSWritingDirection {
+        .leftToRight
+    }
+
+    func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
+    func firstRect(for range: UITextRange) -> CGRect { .zero }
+    func caretRect(for position: UITextPosition) -> CGRect { .zero }
+    func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
+    func closestPosition(to point: CGPoint) -> UITextPosition? { endOfDocument }
+    func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { range.end }
+    func characterRange(at point: CGPoint) -> UITextRange? { nil }
+}
+
+private final class PlaceholderPosition: UITextPosition {
+    let offset: Int
+    init(_ offset: Int) { self.offset = offset }
+}
+
+private final class PlaceholderRange: UITextRange {
+    private let lo: PlaceholderPosition
+    private let hi: PlaceholderPosition
+    init(_ lo: Int, _ hi: Int) {
+        self.lo = PlaceholderPosition(lo)
+        self.hi = PlaceholderPosition(hi)
+    }
+    override var start: UITextPosition { lo }
+    override var end: UITextPosition { hi }
+    override var isEmpty: Bool { lo.offset == hi.offset }
+}
+
+/// KeyRow is two rows of the keys the software keyboard lacks, every key one tap: esc, tab, ^C, ctrl, shift-tab, paste
+/// and compose over the keyboard toggle, the arrows and a two-cell return. A held arrow repeats (`KeyRepeat`).
 struct KeyRow: View {
     let screen: TerminalScreen
     @Binding var keyboard: Bool
+    let compose: () -> Void
+    /// covered is compose open over the pane, which takes every key until it closes.
+    var covered = false
     @State private var repeater: KeyRepeat?
     @State private var pasteRefused = false
 
@@ -394,6 +740,7 @@ struct KeyRow: View {
                     screen.onInput()
                     if let text = UIPasteboard.general.string, screen.input.paste(text) == .refused { pasteRefused = true }
                 }
+                button("compose", system: "square.and.pencil", action: compose)
             }
             GridRow {
                 button("keyboard", system: keyboard ? "keyboard.chevron.compact.down" : "keyboard") { keyboard.toggle() }
@@ -402,14 +749,16 @@ struct KeyRow: View {
                 ArrowKey(key: .down, name: "down", repeater: repeater, send: { screen.input.key($0) })
                 ArrowKey(key: .right, name: "right", repeater: repeater, send: { screen.input.key($0) })
                 button("return", system: "return") { screen.input.key(.enter) }
+                    .gridCellColumns(2)
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .disabled(!screen.open)
+        .disabled(!screen.open || covered)
         .onAppear { repeater = repeater ?? KeyRepeat(send: { [screen] in screen.input.key($0) }, isOpen: { [screen] in screen.open }) }
         .onDisappear { repeater?.stop() }
         .onChange(of: screen.open) { if !screen.open { repeater?.stop() } }
+        .onChange(of: covered) { if covered { repeater?.stop() } }
         .alert("Not pasted", isPresented: $pasteRefused) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -464,7 +813,7 @@ private struct ArrowKey: View {
     }
 }
 
-/// KeyFace is the look every key in the row shares: an equal share of the row's width, the tint on a filled rounded key.
+/// KeyFace is the look every key in the row shares: the full width of its grid cells, the tint on a filled rounded key.
 private struct KeyFace<Content: View>: View {
     let pressed: Bool
     @ViewBuilder let content: Content

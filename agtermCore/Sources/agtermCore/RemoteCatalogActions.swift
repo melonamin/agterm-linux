@@ -395,6 +395,7 @@ public final class RemoteCatalogActions {
     @ObservationIgnored public let mirror: RemoteCatalogMirror
     @ObservationIgnored private let automaticLookups: Bool
     @ObservationIgnored private let runner: RemoteCatalogClient.Runner
+    @ObservationIgnored private let restartRunner: RemoteCatalogClient.Runner
     @ObservationIgnored private let pool: SshConnectionPool?
     private var entries: [String: Entry] = [:] {
         didSet { onChange?() }
@@ -415,11 +416,14 @@ public final class RemoteCatalogActions {
     @ObservationIgnored private var lookupAgain = false
     @ObservationIgnored private var lookupRound = false
 
+    /// `restartRunner` sends a pane restart, whose reply waits on the far pane's attach, its kill and its new shell;
+    /// nil sends it through `runner`.
     public init(mirror: RemoteCatalogMirror, runner: @escaping RemoteCatalogClient.Runner, pool: SshConnectionPool? = nil,
-                automaticLookups: Bool = true) {
+                restartRunner: RemoteCatalogClient.Runner? = nil, automaticLookups: Bool = true) {
         self.automaticLookups = automaticLookups
         self.mirror = mirror
         self.runner = runner
+        self.restartRunner = restartRunner ?? runner
         self.pool = pool
         mirror.onCatalogMoved = { [weak self] snapshot in self?.catalogMoved(snapshot: snapshot) }
     }
@@ -492,7 +496,8 @@ public final class RemoteCatalogActions {
                   completion: { response = $0 })
         while let (words, operands, done) = pending {
             pending = nil
-            done(await run(words, operands: operands))
+            let send = if case .restart = prepared.operation { restartRunner } else { runner }
+            done(await run(words, operands: operands, with: send))
         }
         return response ?? ControlResponse(ok: false, error: "no remote response")
     }
@@ -758,7 +763,7 @@ public final class RemoteCatalogActions {
 
     // MARK: transport
 
-    private func run(_ words: [String], operands: [String]) async -> Outcome {
+    private func run(_ words: [String], operands: [String], with send: RemoteCatalogClient.Runner? = nil) async -> Outcome {
         let words = words + (mirror.originWindow.map { ["--window", $0.uuidString] } ?? [])
         let slot = pool?.leaseOnce()
         defer { slot.map { pool?.release($0.user) } }
@@ -766,7 +771,7 @@ public final class RemoteCatalogActions {
         guard let argv = try? RemoteSession.controlCommand(host: host, arguments: words, operands: operands, controlPath: slot?.path) else {
             return .notSent
         }
-        let result = await runner(argv)
+        let result = await (send ?? runner)(argv)
         return Self.outcome(RemoteCommandResult(status: result.status, stdout: result.stdout, stderr: ""))
     }
 

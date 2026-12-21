@@ -78,6 +78,7 @@ struct WindowContentView: View {
     /// The terminal theme's foreground, used for the chrome text (title bar text + buttons, sidebar bottom
     /// bar) so non-terminal text tracks the theme.
     @State var chromeText: Color = WindowContentView.resolvedChromeText()
+    @State private var sidebarColumnHeight: CGFloat = 0
     @State var splitDividerColor: NSColor = GhosttyApp.shared.splitDividerColor
     /// When true the title bar shows the attention bell.
     @State var attentionButtonEnabled: Bool = WindowContentView.resolvedAttentionButtonEnabled()
@@ -92,6 +93,8 @@ struct WindowContentView: View {
     /// The attention popover's measured row-stack height, 0 until its preference lands; the popover sizes to
     /// it up to a cap so a long cross-window list scrolls instead of running off the screen.
     @State var attentionRowsHeight: Double = 0
+    @State var snoozedPopoverShown = false
+    @State var snoozedRowsHeight: Double = 0
     /// Whether the custom-commands popover (the mouse form of the ⌃⇧O palette) is shown, anchored on its
     /// title-bar button. Non-private so the `+CustomCommands` extension's button/rows can toggle it.
     @State var customCommandsShown = false
@@ -338,7 +341,16 @@ struct WindowContentView: View {
             WorkspaceSidebar(store: store, actions: actions)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
-        .safeAreaInset(edge: .bottom) { bottomBar }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                if let panel = store.sidebarPanel, !store.sidebarPanelReleased {
+                    SidebarPanelView(store: store, panel: panel, maxHeight: sidebarColumnHeight * SidebarPanel.maxShare,
+                                     tint: chromeText)
+                }
+                bottomBar
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sidebarColumnHeight = $0 }
         // sits behind the transparent outline + bottom bar so the column reads as one surface, behind the
         // content (never tints row text) and over the window background (composes with translucency/blur).
         .background(sidebarTintWash)
@@ -427,7 +439,11 @@ struct WindowContentView: View {
     @ViewBuilder private var remoteConnectionLayer: some View {
         if let state = store.catalogState, let host = library.windows.first(where: { $0.id == windowID })?.source?.host {
             VStack(spacing: 6) {
-                if let notice = state.windowNotice(host: host) {
+                if store.catalogPaused, !state.isRefused {
+                    RemoteConnectionStrip(notice: RemoteCatalogMirror.pausedNotice(host: host), symbol: "exclamationmark.icloud",
+                                          action: ("Retry", { actions.retryRemoteWindow(windowID) }),
+                                          chromeText: chromeText, terminalColor: terminalColor)
+                } else if let notice = state.windowNotice(host: host) {
                     RemoteConnectionStrip(notice: notice, symbol: state.isRefused ? "exclamationmark.icloud" : "icloud.slash",
                                           chromeText: chromeText, terminalColor: terminalColor)
                 }
@@ -624,7 +640,7 @@ struct WindowContentView: View {
                 terminalAreaInset: terminalAreaInset,
                 items: pending.items.enumerated().map { index, item in
                     let indicator = item.indicator
-                    return PaletteItem(id: item.id, title: item.label, subtitle: item.subtitle,
+                    return PaletteItem(id: item.id, title: item.label, subtitle: item.subtitle, search: item.search,
                                        indicator: { indicator },
                                        run: {
                         pick.resolve(ControlPickResult(
@@ -642,7 +658,11 @@ struct WindowContentView: View {
                 onCustom: { query in
                     pick.resolve(ControlPickResult(result: .custom, query: query))
                 },
-                onDismiss: { pick.cancel() }
+                onDismiss: {
+                    // resolving a row can mount a queued pick in the slot before the palette dismisses
+                    guard pick.pending?.id == pending.id else { return }
+                    pick.cancel()
+                }
             )
             .id(pending.id)
         }

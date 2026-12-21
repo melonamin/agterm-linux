@@ -25,6 +25,17 @@ paths:
   When banners are off, return
   `ControlNotify.bannersOffNote` in `result.text`; plain `ok` cannot distinguish suppression from failure.
   This follows the `session.restore` note precedent; there is no runtime settings command.
+- A snoozed session's delivery is held while `AppStore.snoozeHoldsDelivery` says so (snoozed and not showing; context
+  visibility and the selected-until-left hold never release it). Every delivery point counts first and asks it before
+  banner, bounce, sound or push: `NotificationManager.snoozeHolds` (logged at `.notice`), the control
+  `notify` arm and agterm-server's, which return `ControlNotify.snoozedNote`, the phone push and held-question paths in
+  `AppStore+AgentAsk`, auto-follow's blocked consume, and a presenting viewer's sound (`playRemoteSound`). An origin
+  publishes a control notify to its subscribed viewers and a status sound to the presenting viewer before its own gate,
+  and each viewer gates delivery on its own snooze. Raw status, unseen counts and events keep updating, and nothing replays at return.
+  Badge sums filter per session before summing (`countedUnseen`, one `snoozeHeldIDs` pass per count): both trees'
+  badges, `WindowLibrary.totalUnseenCount`, and the folded marks `companionsByStatus` and
+  `companionsNeedingAttention`. Snoozing drops a pending deferred push (`PhonePush.suppress`), so an unsnooze never sends
+  a late one.
 - Suppress only when `TerminalNotification.shouldDeliver` sees both an active app and the firing surface
   as the key window's first responder. Do not use `AppActions.focusedSurface()`: its active-session
   fallback mistakes sidebar focus for viewing the pane.
@@ -114,8 +125,28 @@ paths:
   `SystemAccessibilityObserver` translates the workspace notification to
   `.agtermAccessibilityDisplayOptionsChanged`, and the sidebar reapplies visible glyphs. Dashboard pills
   gate their SwiftUI repeat with `accessibilityReduceMotion`. Retain `blink` so both resume when re-enabled.
-- `completed --auto-reset` clears both the session entered and the session left in
-  `AppStore.selectSession`; hooks cannot infer agterm selection.
+- `completed --auto-reset` clears the session entered in `AppStore.selectSession` and the session left in
+  `selectedSessionID`'s observer, so a new session, an undo or a reopen clears it too; hooks cannot infer
+  agterm selection. `restoringSelection` (a reload, or another Mac's change under `preservingSelection`)
+  and a `headless` store (agterm-server, whose selection nobody looks at) skip the departure clear.
+- Window and server snapshots keep a primary or split pane's shown completion by pane UUID and the shell of the
+  daemon it ran in when written, by pid and `ProcessRecord.started` (`Session.completionLeader`, read from
+  `daemonProbe`), until cleared; a shell whose start cannot be read is unknown, so a reused pid never matches.
+  No probe, no running daemon, or a mounted surface that is no zmx client saves none.
+  It returns, without a status event or sound, only while that daemon still runs the pane: another shell under the
+  same identity (a restart, a respawn, a hidden pane whose shell ended before its first attach) never takes it.
+  A restore holds it in `Session.unsettledCompletion` until `settleRestoredCompletions` compares the leader, and
+  `paneAttached`, on a pane's role report, clears a shown one whose attach found another leader.
+  A settled one keeps `Session.statusRestored` until the next write. It is announced only as `tree.changed`, which
+  `session wait` re-reads, and sent as `PresentationStatus.restored` to a viewer listing `status.restored`, which
+  shows it without a status event and keeps the flag; an older viewer gets idle in its place.
+  Promoting its split re-tags any completion in place (`promoteSplit`), keeping its time and leader.
+  The app settles once after the launch reap, or at once for a window reopened later; an unreadable socket counts
+  as gone, since nothing settles it again. The server settles on every listing; a record it cannot read
+  (`clients` nil) waits for a later listing.
+  A confirmed kill of a pane with no surface (`daemonKilled`) clears it, and a dropped one is saved away.
+  A clear whose save fails leaves the old snapshot on disk (`snapshotUnsaved`) until a later save succeeds: a crash
+  in between brings the completion back while the same shell still runs.
 - Clear Status is the first row-menu item when non-idle and also appears in the menu bar and palette.
   Row menus target their node; global surfaces call `clearActiveSessionStatus`; all set an empty indicator.
 - Mark for Attention is the row-menu item for idle targets, with no menu bar, palette or keymap form.

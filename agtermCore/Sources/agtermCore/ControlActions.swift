@@ -35,6 +35,8 @@ public protocol ControlActions {
     /// Folds or unfolds a parent's companions in the sidebar tree.
     func setSessionExpansion(_ target: String?, window: String?, expanded: Bool) -> ControlResponse
     func selectSession(_ target: String?, window: String?) -> ControlResponse
+    /// selectSession with `reveal: false` leaves the folded owners of the session folded and the sidebar unscrolled.
+    func selectSession(_ target: String?, window: String?, reveal: Bool) -> ControlResponse
     func goSession(window: String?, direction: SessionNavigation) -> ControlResponse
     func closeSession(_ target: String?, window: String?) -> ControlResponse
     func closeSessions(_ targets: [String], window: String?) -> ControlResponse
@@ -72,6 +74,11 @@ public protocol ControlActions {
     /// Flags or unflags every session of the target workspace as one value; `toggle` unflags only when all are.
     func setWorkspaceFlag(_ target: String?, window: String?, mode: ControlToggleMode) -> ControlResponse
     func setSessionFlag(_ target: String?, window: String?, mode: String?) -> ControlResponse
+    /// snoozeSession snoozes the target until `until`, replacing its time, or with `until` nil changes a snoozed
+    /// target's mode to `wake`; a new snooze without `wake` takes the host's default mode.
+    func snoozeSession(_ target: String?, window: String?, until: Date?, wake: SnoozeWakeMode?) -> ControlResponse
+    /// unsnoozeSession clears the target's snooze, and its parent's when that hides it.
+    func unsnoozeSession(_ target: String?, window: String?) -> ControlResponse
     /// moveFlaggedSession moves the flagged target just before or after the flagged `anchor` in its window's
     /// saved flagged order.
     func moveFlaggedSession(_ target: String?, window: String?, anchor: String,
@@ -139,6 +146,8 @@ public protocol ControlActions {
     /// runCustomCommand starts the one custom command named `name` against the addressed session. Ok
     /// means the process started, not that it finished or succeeded.
     func runCustomCommand(name: String, target: String?, window: String?) -> ControlResponse
+    /// runCustomCommand with `paneID` runs in that pane instead of the focused one.
+    func runCustomCommand(name: String, target: String?, window: String?, paneID: String?) -> ControlResponse
     /// `hooks.reload` / `hooks.list`, app-global like the keymap pair.
     func reloadHooks() -> ControlResponse
     func listHooks() -> ControlResponse
@@ -173,6 +182,10 @@ public protocol ControlActions {
     func expandSidebar(window: String?) -> ControlResponse
     func collapseSidebar(window: String?) -> ControlResponse
     func setSidebarWidth(_ points: Double, window: String?) -> ControlResponse
+    func openSidebarPanel(_ options: ControlSidebarPanelOpenOptions, window: String?) -> ControlResponse
+    func closeSidebarPanel(window: String?) -> ControlResponse
+    func reloadSidebarPanel(window: String?) -> ControlResponse
+    func setSidebarPanelCollapsed(_ collapsed: Bool, window: String?) -> ControlResponse
     func setQuickTerminal(mode: String?) -> ControlResponse
     func typeQuick(text: String) async -> ControlResponse
     func readQuickText(all: Bool, lines: Int?) async -> ControlResponse
@@ -235,6 +248,10 @@ public protocol ControlActions {
     /// buffer is its drawn screen, so this reads what is rendered, not what the program would print.
     func readSessionOverlayText(_ target: String?, window: String?,
                                 options: ControlSessionOverlayTextOptions) -> ControlResponse
+    /// readSessionOverlayPage returns the document the HTML overlay in the addressed slot shows: its address, title and
+    /// HTML, or with `visibleText` its rendered text.
+    func readSessionOverlayPage(_ target: String?, window: String?, pane: OverlayPane?,
+                                visibleText: Bool) async -> ControlResponse
     /// Post a message panel over the session, occupying the same overlay slot a program overlay uses. The
     /// dispatcher validated the text, color, percent, and position; the host measures the terminal font,
     /// renders the message to a file, and drives the store.
@@ -326,8 +343,14 @@ public protocol ControlActions {
     func reattachSession(_ target: String, window: String?) -> ControlResponse
     func detachWorkspace(_ target: String?, window: String?) -> ControlResponse
     func reattachWorkspace(_ target: String, window: String?) -> ControlResponse
+    /// reconnectSession launches an attached row's stream to its origin now, the way out of an agent-refusal
+    /// pause; a stream with a link is left alone, and a row with no running stream is refused.
+    func reconnectSession(_ target: String?, window: String?) -> ControlResponse
     /// dismissRemoteUnknown drops window `window`'s marks for actions with an unknown outcome.
     func dismissRemoteUnknown(window: String?) -> ControlResponse
+    /// reconnectRemoteWindow lifts window `window`'s pause on new logins and connects its stream, rows and panes that
+    /// wait for one now; a window that is not remote is refused.
+    func reconnectRemoteWindow(window: String?) -> ControlResponse
     /// heldQuestions is the book of agent questions this host holds for the phone list; nil holds none.
     var heldQuestions: HeldQuestions? { get }
 

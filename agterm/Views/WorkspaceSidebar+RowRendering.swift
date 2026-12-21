@@ -104,7 +104,7 @@ extension WorkspaceSidebar.Coordinator {
             // the row's value carries its name, so the companion role goes in the label
             field.setAccessibilityLabel(session?.parentID != nil ? "companion" : nil)
             cell.setCompanionMarker(foldedAttention(forSession: node.id))
-            applyBadge(toCell: cell, count: effectiveUnseen(session?.unseenCount ?? 0))
+            applyBadge(toCell: cell, count: effectiveUnseen(session.map(store.countedUnseen(of:)) ?? 0))
             cell.statusIcon.apply(effectiveIndicator(forSession: node.id))
             cell.setProgress(rowProgress(for: session))
             // the split-rectangle icon (matching the toolbar split button) shows in BOTH modes so a split
@@ -165,7 +165,7 @@ extension WorkspaceSidebar.Coordinator {
     }
 
     /// presentationNotice is the line a remote row shows while it has ended or its stream is not up.
-    func presentationNotice(for session: Session) -> String? { session.remoteRowNotice }
+    func presentationNotice(for session: Session) -> String? { store.remoteRowNotice(for: session) }
 
     /// Shows the unseen-notification `count` capsule on the row (hidden, zero-width when 0, so the
     /// name reclaims the space). The `notify-badge` accessibility hook lives on `BadgeView`.

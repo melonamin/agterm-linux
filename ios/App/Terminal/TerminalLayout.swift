@@ -1,7 +1,6 @@
 import CoreGraphics
 
-/// TerminalGrid sizes the pane from its laid-out area. The keyboard never counts: it covers the pane and the view moves
-/// so the cursor row shows, while the grid, and with it the program's layout, stays the same.
+/// TerminalGrid sizes the pane from its laid-out area, which the keyboard and the key row shrink.
 enum TerminalGrid {
     static func fit(_ size: CGSize, cell: CGSize) -> (cols: Int, rows: Int) {
         guard cell.width > 0, cell.height > 0 else { return (2, 2) }
@@ -12,6 +11,26 @@ enum TerminalGrid {
     static func shift(cursorRow: Int?, cell: CGSize, visible: CGFloat) -> CGFloat {
         guard let cursorRow else { return 0 }
         return max(0, CGFloat(cursorRow + 1) * cell.height - visible)
+    }
+
+    /// fitSize is the largest font size in `range` at which a `cols` by `rows` grid fits `size`, else the smallest.
+    static func fitSize(cols: Int, rows: Int, in size: CGSize, range: ClosedRange<CGFloat>, cell: (CGFloat) -> CGSize) -> CGFloat {
+        let fits = stride(from: range.upperBound, to: range.lowerBound, by: -0.5).first { candidate in
+            let box = cell(candidate)
+            return CGFloat(cols) * box.width <= size.width && CGFloat(rows) * box.height <= size.height
+        }
+        return fits ?? range.lowerBound
+    }
+
+    /// following moves `origin` the least that shows `cell` within `visible`, then keeps it within `content`.
+    static func following(_ origin: CGPoint, cell: CGRect?, content: CGSize, visible: CGSize) -> CGPoint {
+        var next = origin
+        if let cell {
+            next.x = min(max(next.x, cell.maxX - visible.width), cell.minX)
+            next.y = min(max(next.y, cell.maxY - visible.height), cell.minY)
+        }
+        return CGPoint(x: min(max(0, next.x), max(0, content.width - visible.width)),
+                       y: min(max(0, next.y), max(0, content.height - visible.height)))
     }
 }
 

@@ -77,7 +77,9 @@ extension AppStore {
             AgentIndicator(status: $0.status, blink: $0.blink, autoReset: $0.autoReset ?? false, color: $0.color,
                            shape: $0.shape, statusPane: owner?.pane)
         } ?? AgentIndicator()
-        setAgentIndicator(indicator, forSession: id)
+        writeAgentIndicator(indicator, forSession: id, announce: status?.restored != true)
+        // set after the write, which already published, so `presentationStatus` stamps `restored` on later snapshots
+        session.statusRestored = status?.restored == true
         // the origin's word replaces any local pane activity, which a later local clear would otherwise bring back
         session.paneActivity.removeAll()
         session.remotePresentation?.activePanes = status.map(\.activePanes) ?? []
@@ -105,7 +107,17 @@ extension AppStore {
         if state.connection != connection { session.remoteConnectionRevision += 1 }
         if connection == .connected { armRemoteSeen(forSession: id) }
         guard state.connection == .connected, connection != .connected else { return }
+        // the glyph goes with the stream, but the wait it showed goes on; the reconnect snapshot decides
+        snoozeEpisodeKept = true
         withdrawRemoteReplicas(of: session)
+        snoozeEpisodeKept = false
+    }
+
+    /// setRemoteStreamPaused records whether `id`'s stream waits for an explicit retry.
+    public func setRemoteStreamPaused(_ paused: Bool, forSession id: UUID) {
+        guard let session = session(withID: id), let state = session.remotePresentation, state.streamPaused != paused else { return }
+        session.remotePresentation?.streamPaused = paused
+        session.remoteConnectionRevision += 1
     }
 
     /// sendToOrigin hands `body` to the origin of a session this Mac presents or leads a pane of; false when it does
@@ -211,6 +223,8 @@ extension AppStore {
         closeBridgedHud(forSession: id)
         // the origin takes a handed-over ask back when the stream goes, so the replica must not answer it
         if session.askReplica { session.releaseAsk() }
+        // an ended session also ends a wait an earlier dropped stream kept; a dropped stream skips this
+        noteSnoozeEpisode(session)
         SessionPickBook.shared.dropReplicas(forSession: id)
         orphanReplicaOverlays(of: session)
         closeReplicaPages(of: session)
@@ -235,7 +249,7 @@ extension AppStore {
         }
         session.setOverlayReplica(OverlayReplica(job: overlay.job), pane: pane)
         session.onReplicaOverlayClosed = closed
-        if overlay.follow { selectSession(id, recordsHistory: false) }
+        if overlay.follow { followSession(id) }
         return true
     }
 
@@ -346,12 +360,13 @@ extension AppStore {
     /// The `tree` read-back of this Mac's stream to `session`'s origin, nil for a local session.
     func presentationNode(of session: Session) -> ControlPresentationNode? {
         guard let state = session.remotePresentation else { return nil }
+        let paused: Bool? = state.streamPaused ? true : nil
         switch state.connection {
-        case .connecting: return ControlPresentationNode(state: "connecting", mode: state.mode.rawValue)
-        case .connected: return ControlPresentationNode(state: "connected", mode: state.mode.rawValue)
-        case .unsupported: return ControlPresentationNode(state: "unsupported", mode: state.mode.rawValue)
+        case .connecting: return ControlPresentationNode(state: "connecting", mode: state.mode.rawValue, paused: paused)
+        case .connected: return ControlPresentationNode(state: "connected", mode: state.mode.rawValue, paused: paused)
+        case .unsupported: return ControlPresentationNode(state: "unsupported", mode: state.mode.rawValue, paused: paused)
         case .failed(let reason):
-            return ControlPresentationNode(state: "failed", mode: state.mode.rawValue, error: reason)
+            return ControlPresentationNode(state: "failed", mode: state.mode.rawValue, error: reason, paused: paused)
         }
     }
 
@@ -403,11 +418,25 @@ extension Session {
         return remotePresentation?.connection
     }
 
+    /// remoteStreamPaused is `RemotePresentationState.streamPaused`, read so a change redraws.
+    var remoteStreamPaused: Bool {
+        _ = remoteConnectionRevision
+        return remotePresentation?.streamPaused == true
+    }
+
     /// remoteRowNotice is the line under a remote row: an ended session names its host, others say what their
     /// presentation stream is doing, nil when there is nothing to say.
     public var remoteRowNotice: String? {
         guard let host = remoteHost, remotePresentation?.originEnded != true else { return nil }
         if ended { return "Ended on \(host)" }
+        if remoteStreamPaused {
+            return "The SSH agent refused to sign the login to \(host), so agterm stopped retrying. "
+                + "Choose Retry Connection from the session's menu to try again."
+        }
+        // a page row's failure can come from its page channel, which Retry Connection does not reopen
+        if content != .terminal, case .failed(let reason) = remoteConnection {
+            return "Lost the connection to \(host) (\(reason)), retrying. Close and reattach the session to retry now."
+        }
         return remoteConnection?.rowNotice(host: host)
     }
 
@@ -424,5 +453,15 @@ extension Session {
         guard mirroredName != nil, let label = remotePresentation?.binding.origin?.sessionName,
               customName != nil, customName == TerminalText.sanitized(label).trimmedOrNil else { return }
         customName = nil
+    }
+}
+
+extension AppStore {
+    /// remoteRowNotice is `session`'s notice, except that a row of a remote window whose new logins are paused says so
+    /// while its stream is down: its own Retry Connection cannot start that login.
+    public func remoteRowNotice(for session: Session) -> String? {
+        guard catalogPaused, let host = session.remoteHost, session.remotePresentation?.binding.catalogOwned == true,
+              !session.ended, case .failed = session.remoteConnection else { return session.remoteRowNotice }
+        return RemoteCatalogMirror.pausedNotice(host: host)
     }
 }

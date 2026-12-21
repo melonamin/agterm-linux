@@ -7,6 +7,8 @@ struct AgtermiOSApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = HostsModel(store: HostStore.live())
     @Environment(\.scenePhase) private var phase
+    @AppStorage(KeepAwake.key) private var keepAwake = false
+    @AppStorage(PhoneLook.key) private var look = PhoneLook.system
 
     var body: some Scene {
         WindowGroup {
@@ -18,6 +20,10 @@ struct AgtermiOSApp: App {
             if phase == .active { SystemAppearance.shared.refresh() }
             model.scene(phase)
         }
+        .onChange(of: keepAwake && phase == .active, initial: true) { _, awake in
+            UIApplication.shared.isIdleTimerDisabled = awake
+        }
+        .onChange(of: look) { SystemAppearance.shared.refresh() }
     }
 }
 

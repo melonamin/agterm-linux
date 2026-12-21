@@ -125,9 +125,10 @@ final class ControlServer {
     /// restartFollows is each pane's restart still waiting for its new shell; a later restart's confirmed kill
     /// replaces it.
     var restartFollows: [UUID: RestartFollow] = [:]
-    /// restartWaits bounds a restart's waits for its new shell: before the reply, and before its viewers are told,
-    /// counted from the launch.
-    var restartWaits = (shell: Duration.seconds(10), follow: Duration.seconds(60), poll: Duration.milliseconds(100))
+    /// restartWaits bounds a restart's waits: `attach` for the old pane's shell and attach before the kill, `shell` and
+    /// `follow` for its new shell before the reply and before its viewers are told, counted from the launch.
+    var restartWaits = (attach: Duration.seconds(10), shell: Duration.seconds(10), follow: Duration.seconds(60),
+                        poll: Duration.milliseconds(100))
     /// restartLeader reads the named daemon's shell pid from the kernel; nil only without a zmx client.
     var restartLeader: (@Sendable (String) -> pid_t?)?
     /// restartArgv reads a restart's new shell pid's argv, which is zmx's creator argv until the command runs.
@@ -822,24 +823,25 @@ final class ControlServer {
                 .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionRestart, .sessionScratch, .sessionFocus,
                 .sessionResize, .surfaceZoom,
                 .surfaceCursor,
-                .sessionStatus, .sessionFlag, .sessionContext, .sessionInfo, .sessionProgress, .sessionTint, .workspaceTint, .sessionSeen,
-                .sessionRestore, .notify,
-                .fontInc, .fontDec, .fontReset, .keymapReload, .keymapList, .keymapRun, .hooksReload, .hooksList, .browserClear,
+                .sessionStatus, .sessionFlag, .sessionSnooze, .sessionUnsnooze, .sessionContext, .sessionInfo, .sessionProgress, .sessionTint,
+                .workspaceTint, .sessionSeen, .sessionRestore, .notify,
+                .fontInc, .fontDec, .fontReset, .keymapReload, .keymapList, .keymapRun, .keymapRunPane, .hooksReload, .hooksList, .browserClear,
                 .browserLinks,
                 .configReload, .themeSet, .themeList,
                 .sidebar, .sidebarMode, .sidebarFlaggedLayout, .sidebarDensity, .sidebarWorkspaceWeight, .sidebarExpand,
-                .sidebarCollapse, .sidebarWidth, .sessionType, .sessionCopy,
+                .sidebarCollapse, .sidebarWidth, .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload,
+                .sidebarPanelCollapse, .sidebarPanelExpand, .sessionType, .sessionCopy,
                 .sessionPaste, .sessionPasteText, .sessionSelectAll,
                 .sessionSearch, .sessionOverlayOpen, .sessionOverlayClose, .sessionOverlayResize,
                 .sessionOverlayReload, .sessionOverlayNavigate,
-                .sessionOverlayResult, .sessionOverlaySubmit, .sessionOverlayCopy, .sessionOverlayText,
+                .sessionOverlayResult, .sessionOverlaySubmit, .sessionOverlayCopy, .sessionOverlayText, .sessionOverlayPage,
                 .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle, .sessionOverlayFollow, .sessionOverlaySearch,
                 .sessionOverlayChanges, .sessionOverlayFiles, .sessionOverlayWrap, .sessionOverlayExpand,
                 .sessionBackground, .sessionText, .quick, .quickType, .quickText,
                 .windowNew, .windowList, .windowSelect, .windowGo,
                 .windowClose, .windowRename, .windowDelete, .windowResize, .windowMove, .windowZoom,
-                .windowFullscreen, .windowMinimize, .windowRemoteOpen, .windowRemoteDismiss,
-                .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach,
+                .windowFullscreen, .windowMinimize, .windowRemoteOpen, .windowRemoteDismiss, .windowRemoteReconnect,
+                .sessionDetach, .sessionReattach, .sessionReconnect, .workspaceDetach, .workspaceReattach,
                 .restoreClear, .restoreCapture, .restoreMode, .zmxList, .zmxPrune, .zmxKill, .zmxKillPane, .zmxReset, .zmxTree,
                 .zmxAttach, .zmxAttachGroup, .zmxPresent, .zmxScreen, .catalogSubscribe, .catalogOp, .sessionOverlayJobRun, .sessionOverlayPageServe, .dashboard, .version, .updateCheck, .remoteList,
                 .recentList, .recentOpen, .recentClear, .sessionRemoteNew, .questionAnswer, .questionPresence:

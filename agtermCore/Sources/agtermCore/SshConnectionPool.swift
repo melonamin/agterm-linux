@@ -14,8 +14,13 @@ public final class SshConnectionPool {
     private let prefix: String
     private let runner: Runner
     private let automaticPreparation: Bool
+    private let login: Runner
     private var slots: [Slot] = []
     private var closed = false
+    /// paused is set when the SSH agent refused a master's login, and holds every new start until `resume`, so no
+    /// caller or wake asks the agent again.
+    public private(set) var paused = false
+    public var onPauseChange: (@MainActor () -> Void)?
 
     private final class Slot {
         let path: String
@@ -24,11 +29,13 @@ public final class SshConnectionPool {
         init(path: String) { self.path = path }
     }
 
-    /// `key` names the pool's owner, so two windows or two state directories never share a master.
-    public init(host: String, root: String, key: String, automaticPreparation: Bool = true, runner: @escaping Runner) {
+    /// `key` names the pool's owner, so two windows or two state directories never share a master. `login` runs the
+    /// master start, which may wait on an agent prompt, and defaults to `runner`.
+    public init(host: String, root: String, key: String, login: Runner? = nil, automaticPreparation: Bool = true, runner: @escaping Runner) {
         self.host = host
         prefix = root + "/" + Self.hash(key)
         self.runner = runner
+        self.login = login ?? runner
         self.automaticPreparation = automaticPreparation
     }
 
@@ -64,7 +71,8 @@ public final class SshConnectionPool {
     @discardableResult
     public func ready(_ path: String) async -> Bool {
         await withCheckedContinuation { continuation in
-            ready(path, launch: { [runner] argv, done in
+            ready(path, launch: { [runner, login] argv, done in
+                let runner = argv.first == "/bin/sh" ? login : runner
                 Task { @MainActor in done(await runner(argv)) }
             }, completion: { continuation.resume(returning: $0) })
         }
@@ -84,15 +92,29 @@ public final class SshConnectionPool {
         }
         launch(Self.checkCommand(host: host, path: path)) { [weak self] status in
             if status == 0 { return finish(true) }
-            guard let self, !closed else { return finish(false) }
+            guard let self, !closed, !paused else { return finish(false) }
+            let log = path + ".log"
+            let offset = Self.logSize(log)
             launch(Self.startCommand(host: host, path: path)) { [weak self, host] status in
                 guard self?.closed == false else {
                     if status == 0 { launch(Self.exitCommand(host: host, path: path)) { _ in finish(false) } } else { finish(false) }
                     return
                 }
+                if status != 0, RemotePresentationConnection.refusedByAgent(exitStatus: status, stderr: Self.logLines(log, after: offset)) {
+                    self?.setPaused(true)
+                }
                 finish(status == 0)
             }
         }
+    }
+
+    /// resume lets masters start again after an agent refusal paused them.
+    public func resume() { setPaused(false) }
+
+    private func setPaused(_ value: Bool) {
+        guard paused != value else { return }
+        paused = value
+        onPauseChange?()
     }
 
     /// close drops every lease and returns the commands that end the pool's masters.
@@ -125,6 +147,17 @@ public final class SshConnectionPool {
         // -N rides into the check: a `Match sessiontype` block answers the master's own session type
         return ["/bin/sh", "-c", "rm -f " + CommandRestore.shellQuotedLine([path]) + "; " + RemoteSession.keepAliveCheck(["-N"] + options + [host])
             + "; exec " + ssh + " </dev/null >/dev/null 2>&1"]
+    }
+
+    static func logSize(_ path: String) -> UInt64 {
+        ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.uint64Value ?? 0
+    }
+
+    static func logLines(_ path: String, after offset: UInt64) -> [String] {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? handle.close() }
+        guard (try? handle.seek(toOffset: offset)) != nil, let data = try? handle.readToEnd() else { return [] }
+        return String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
     }
 
     private func addSlot() -> Slot {

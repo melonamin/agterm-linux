@@ -32,6 +32,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var flaggedOrder: [UUID]?
     /// catalogOperations is the operation table of the catalog this store serves, saved with it; nil before its first operation.
     public var catalogOperations: CatalogOperationTable?
+    /// sidebarPanel is the window's sidebar panel; nil when it has none.
+    public var sidebarPanel: SidebarPanelSnapshot?
 
     public init(version: Int = Snapshot.currentVersion, selectedSessionID: UUID? = nil,
                 workspaces: [WorkspaceSnapshot] = [], sidebarWidth: Double? = nil, sidebarVisible: Bool? = nil,
@@ -51,7 +53,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case version, selectedSessionID, workspaces, sidebarWidth, sidebarVisible, sidebarMode
-        case focusedWorkspaceIDs, focusEnabled, sessionRecency, flaggedOrder, catalogOperations
+        case focusedWorkspaceIDs, focusEnabled, sessionRecency, flaggedOrder, catalogOperations, sidebarPanel
     }
 
     /// The legacy single-workspace focus key from before the focus SET existed. Its own key type with no
@@ -89,6 +91,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
         sidebarWidth = (try? c.decodeIfPresent(Double.self, forKey: .sidebarWidth)) ?? nil
         sidebarVisible = (try? c.decodeIfPresent(Bool.self, forKey: .sidebarVisible)) ?? nil
         sidebarMode = (try? c.decodeIfPresent(SidebarMode.self, forKey: .sidebarMode)) ?? nil
+        sidebarPanel = (try? c.decodeIfPresent(SidebarPanelSnapshot.self, forKey: .sidebarPanel)) ?? nil
         let legacyContainer = try decoder.container(keyedBy: LegacyCodingKeys.self)
         let legacyFocus = (try? legacyContainer.decodeIfPresent(UUID.self, forKey: .focusedWorkspaceID)) ?? nil
         // `Result` separates a FAILED decode from an absent key. `try?` cannot: SE-0230 flattens it, so
@@ -209,7 +212,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     public var paneBackgrounds: PaneBackgrounds?
     /// The main pane's restore-command override (`session.restore`), winning over `foregroundCommand` and
     /// `initialCommand` on the next launch. Tri-state: nil = no override, `""` = a plain shell, a command =
-    /// that shell line. Sticky — unlike `foregroundCommand` it is not consumed, so it fires every restart.
+    /// that shell line. Sticky — unlike `foregroundCommand` it is not consumed, so it stays set until changed.
     public var restoreCommand: String?
     /// The split (right) pane's restore-command override, the split analogue of `restoreCommand`.
     public var splitRestoreCommand: String?
@@ -228,6 +231,11 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     /// leads are the attach nonces each Live pane's next attach reclaims from, by pane identity
     /// (`ZmxLeadBook.savedLead`); a pane that followed has none.
     public var leads: [UUID: String]?
+    /// snoozedUntil is the session's own snooze return time in epoch seconds; nil = not snoozed.
+    public var snoozedUntil: Double?
+    /// snoozeMode is the raw `SnoozeWakeMode` of that snooze; an unknown value restores as quiet.
+    public var snoozeMode: String?
+    var completion: CompletionSnapshot?
 
     public init(id: UUID, paneIdentity: UUID? = nil, splitPaneIdentity: UUID? = nil,
                 customName: String?, cwd: String, isSplit: Bool? = nil, hasSplit: Bool? = nil,
@@ -240,8 +248,11 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
                 restoreCommand: String? = nil, splitRestoreCommand: String? = nil,
                 context: String? = nil, lastSelectedAt: Double? = nil, tint: SidebarTint? = nil,
                 parentID: UUID? = nil, collapsed: Bool? = nil, page: PageSnapshot? = nil, ended: Bool? = nil,
-                scratchPaneIdentity: UUID? = nil, leads: [UUID: String]? = nil) {
+                scratchPaneIdentity: UUID? = nil, leads: [UUID: String]? = nil,
+                snoozedUntil: Double? = nil, snoozeMode: String? = nil) {
         self.id = id
+        self.snoozedUntil = snoozedUntil
+        self.snoozeMode = snoozeMode
         self.leads = leads
         self.scratchPaneIdentity = scratchPaneIdentity
         self.page = page
@@ -285,7 +296,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         case foregroundCommand, splitForegroundCommand, initialCommand, commandWait
         case splitInitialCommand, splitCommandWait, backgroundWatermark, paneBackgrounds
         case restoreCommand, splitRestoreCommand, context, lastSelectedAt, tint, parentID, collapsed, page, ended
-        case scratchPaneIdentity, leads
+        case scratchPaneIdentity, leads, snoozedUntil, snoozeMode, completion
     }
 
     /// Custom decode so every optional is LOSSY, matching `Snapshot.init(from:)`: an unknown
@@ -332,6 +343,9 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         ended = (try? c.decodeIfPresent(Bool.self, forKey: .ended)) ?? nil
         scratchPaneIdentity = (try? c.decodeIfPresent(UUID.self, forKey: .scratchPaneIdentity)) ?? nil
         leads = (try? c.decodeIfPresent([UUID: String].self, forKey: .leads)) ?? nil
+        snoozedUntil = (try? c.decodeIfPresent(Double.self, forKey: .snoozedUntil)) ?? nil
+        snoozeMode = (try? c.decodeIfPresent(String.self, forKey: .snoozeMode)) ?? nil
+        completion = (try? c.decodeIfPresent(CompletionSnapshot.self, forKey: .completion)) ?? nil
         // the only field checked for CONTENT, not just type: a hand-edited context carrying a newline or
         // 300 bytes would otherwise reach the title bar and the JSON read-back intact.
         let storedContext = (try? c.decodeIfPresent(String.self, forKey: .context)) ?? nil

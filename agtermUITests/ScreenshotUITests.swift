@@ -20,6 +20,7 @@ final class ScreenshotUITests: ControlAPITestCase {
             settings["shownInterfaceElements"] = ["backForward", "workspaceName", "overlayToggle", "customCommands"]
         }
         if name.contains("testBackForwardTitleBar") { settings["shownInterfaceElements"] = ["backForward"] }
+        if name.contains("testSnoozedPalette") { settings["shownInterfaceElements"] = ["snoozed"] }
         return settings
     }
 
@@ -1416,6 +1417,40 @@ final class ScreenshotUITests: ControlAPITestCase {
         try capture("command-palette", size: heroSize)
     }
 
+    func testSnoozedPalette() throws {
+        let seeded = try activeSessionID()
+        try sizeWindow(heroSize)
+        try nameSeededWorkspace(seeded, "agterm")
+
+        let model = try row("snooze model", in: "agterm", cwd: checkoutRoot,
+                            command: "/bin/zsh -lc 'exec nvim \(nvimOnTheme) +66 agtermCore/Sources/agtermCore/SessionSnooze.swift'",
+                            select: true)
+        try ctl("session", "close", "--target", seeded)
+        let server = try row("api server", in: "agterm")
+        _ = try row("server log", parent: server, command: "/usr/bin/tail -n 80 -f \(coreTestLog)")
+        let notes = try row("release notes", in: "agterm")
+        let zoom = try row("page zoom", parent: model, cwd: "\(repoRoot)/agterm/Views")
+        let docs = try row("docs preview", in: "site", cwd: "\(repoRoot)/site")
+        try ctl("session", "snooze", "--target", server, "--for", "1d")
+        try ctl("session", "snooze", "--target", notes, "--for", "4h", "--wake", "while-blocked")
+        try ctl("session", "snooze", "--target", zoom, "--for", "8h", "--wake", "on-blocked")
+        try ctl("session", "snooze", "--target", docs, "--for", "1w")
+
+        XCTAssertTrue(poll(until: (self.paneText(model, pane: "left", window: nil) ?? "").contains("SnoozeVisibility"), timeout: 30),
+                      "nvim should draw the snooze model")
+        try readyFrame()
+        let field = try openPalette("Command Palette")
+        field.click()
+        field.typeText("go to snoozed")
+        XCTAssertTrue(app.staticTexts["Go to Snoozed…"].waitForExistence(timeout: 5), "the action palette should offer Go to Snoozed…")
+        app.typeKey(.return, modifierFlags: [])
+        let hint = NSPredicate(format: "label CONTAINS '⌥Return actions' OR value CONTAINS '⌥Return actions'")
+        XCTAssertTrue(poll(until: self.app.descendants(matching: .any).matching(hint).count > 0, timeout: 5),
+                      "Go to Snoozed… should open its list")
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        try capture("snoozed-palette", size: heroSize)
+    }
+
     /// Claude Code and agy in a real /chat over a horizontal split, the agy pane on its own background color.
     func testPairClaudeAgy() throws {
         let seeded = try activeSessionID()
@@ -1493,6 +1528,39 @@ final class ScreenshotUITests: ControlAPITestCase {
         try readyFrame()
         guard reporting() else { return XCTFail("a staged report was gone before the capture") }
         try capture("progress-bars", size: heroSize)
+    }
+
+    func testSidebarPanel() throws {
+        let seeded = try activeSessionID()
+        try ctl("window", "move", "active", "--x", "40", "--y", "40")
+        try sizeWindow(heroSize)
+        try nameSeededWorkspace(seeded, "agterm")
+        try row("sidebar panel", in: "agterm", select: true)
+        try ctl("session", "close", "--target", seeded)
+        try row("release notes", in: "agterm")
+        try row("docs", in: "site")
+
+        let page = markerDir.appendingPathComponent("usage.html")
+        try """
+        <!doctype html><meta charset="utf-8"><title>Usage</title>
+        <style>
+        body { margin: 10px 12px; font: 12px -apple-system; color: var(--agterm-foreground) }
+        p { margin: 0 0 3px; display: flex; justify-content: space-between } small { opacity: .6 }
+        i { display: block; height: 6px; margin-bottom: 10px; border-radius: 3px; background: var(--agterm-color-8) }
+        b { display: block; height: 100%; border-radius: 3px; background: var(--agterm-color-4) }
+        button { font: inherit; color: inherit; padding: 2px 10px; border-radius: 5px; border: 1px solid var(--agterm-color-8);
+                 background: transparent }
+        </style>
+        <p>Claude, 5 hours <small>41%</small></p><i><b style="width:41%"></b></i>
+        <p>Claude, week <small>68%</small></p><i><b style="width:68%"></b></i>
+        <p>Codex, week <small>23%</small></p><i><b style="width:23%"></b></i>
+        <button type="button" data-agterm="session.overlay.reload">Refresh</button>
+        """.write(to: page, atomically: true, encoding: .utf8)
+        try ctl("sidebar", "panel", "open", "--html", page.path, "--height", "160")
+        let loaded = { ((try? self.treeTop())?["sidebarPanel"] as? [String: Any])?["state"] as? String == "loaded" }
+        XCTAssertTrue(poll(until: loaded(), timeout: 30), "the panel page should load")
+        try readyFrame()
+        try capture("sidebar-panel", size: heroSize)
     }
 
     func testBackForwardTitleBar() throws {

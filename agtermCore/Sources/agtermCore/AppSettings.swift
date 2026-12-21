@@ -185,6 +185,7 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
     case remoteHost
     case sessionContext
     case recentSessions
+    case snoozed
     case scratch
     case split
     case overlayToggle
@@ -218,7 +219,7 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
 
     /// Whether the element starts hidden, so its toggle reads off until the user opts in.
     public var hiddenByDefault: Bool {
-        self == .customCommands || self == .workspaceName || self == .overlayToggle || self == .backForward
+        self == .customCommands || self == .workspaceName || self == .overlayToggle || self == .backForward || self == .snoozed
     }
 
     /// The human-facing toggle label shown in the Interface settings tab.
@@ -232,6 +233,7 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
         case .remoteHost: return "Remote host"
         case .sessionContext: return "Session context"
         case .recentSessions: return "Recent sessions"
+        case .snoozed: return "Snoozed sessions"
         case .scratch: return "Scratch terminal"
         case .split: return "Split view"
         case .overlayToggle: return "Hide overlays"
@@ -262,6 +264,7 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
         case .remoteHost: return "Cloud and host name in the title bar for a session served by another Mac or host"
         case .sessionContext: return "The line a program sets with agtermctl session context, saying what the session is about"
         case .recentSessions: return "Title-bar button listing the window's recently used sessions"
+        case .snoozed: return "Title-bar button listing the snoozed sessions of every open window, dimmed while none is snoozed"
         case .scratch: return "Title-bar button that shows and hides the session's scratch terminal"
         case .split: return "Title-bar button that splits the session, and hides or shows its split"
         case .overlayToggle: return "Title-bar button that hides and shows the session's overlays, dimmed while it has none"
@@ -296,6 +299,7 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
         case .workspaceName, .sessionName, .windowName, .sessionContext: return nil
         case .remoteHost: return "cloud"
         case .recentSessions: return "clock.arrow.circlepath"
+        case .snoozed: return "moon.zzz"
         case .scratch: return "rectangle"
         case .split: return "rectangle.split.2x1"
         case .overlayToggle: return "rectangle.on.rectangle"
@@ -316,7 +320,7 @@ public enum InterfaceElement: String, Codable, Sendable, CaseIterable {
     }
 
     /// Which of the two title-bar trailing-cluster separators to draw, from each group's visible button
-    /// count (A = recent-sessions + attention, B = scratch + split, C = dashboard + quick-terminal +
+    /// count (A = recent-sessions + snoozed + attention, B = scratch + split, C = dashboard + quick-terminal +
     /// custom-commands): one sits ONLY where two groups that each still show 2+ buttons meet. Host-free so
     /// it is unit-testable.
     public static func titlebarGroupDividers(countA: Int, countB: Int, countC: Int) -> (afterA: Bool, afterB: Bool) {
@@ -570,6 +574,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// sessionInfoDisplay is the raw `SessionInfoDisplay` for the sidebar info line; nil = always. Resolved by
     /// `effectiveSessionInfoDisplay`.
     public var sessionInfoDisplay: String?
+    /// snoozeWakeMode is the raw `SnoozeWakeMode` a snooze takes when the request names none; nil = quiet.
+    /// Resolved by `effectiveSnoozeWakeMode`.
+    public var snoozeWakeMode: String?
     /// sidebarDensity is the raw `SidebarDensity`; nil = default. Resolved by `effectiveSidebarDensity`.
     public var sidebarDensity: String?
     /// cornerStyle is the raw `CornerStyle` (Linux only); nil = rounded. Resolved by `effectiveCornerStyle`.
@@ -630,7 +637,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 linkOpenMode: String? = nil, terminalInputSource: String? = nil,
                 htmlOverlayZoom: Double? = nil, welcomeShown: Bool? = nil, sessionInfoDisplay: String? = nil,
                 sidebarDensity: String? = nil, cornerStyle: String? = nil, inputSourceMode: String? = nil, macIdleMinutes: Int? = nil,
-                pairingSshd: PairingSshd? = nil, sidebarWorkspaceWeight: String? = nil, phonesUseTheme: Bool? = nil) {
+                pairingSshd: PairingSshd? = nil, sidebarWorkspaceWeight: String? = nil, phonesUseTheme: Bool? = nil,
+                snoozeWakeMode: String? = nil) {
+        self.snoozeWakeMode = snoozeWakeMode
         self.sidebarWorkspaceWeight = sidebarWorkspaceWeight
         self.macIdleMinutes = macIdleMinutes
         self.phonesUseTheme = phonesUseTheme
@@ -734,6 +743,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// effectiveSessionInfoDisplay is the explicit `sessionInfoDisplay` when a KNOWN raw value, else `always`.
     public var effectiveSessionInfoDisplay: SessionInfoDisplay {
         sessionInfoDisplay.flatMap(SessionInfoDisplay.init(rawValue:)) ?? .always
+    }
+
+    /// effectiveSnoozeWakeMode is the explicit `snoozeWakeMode` when a KNOWN raw value, else quiet.
+    public var effectiveSnoozeWakeMode: SnoozeWakeMode {
+        snoozeWakeMode.flatMap(SnoozeWakeMode.init(rawValue:)) ?? .quiet
     }
 
     /// The resolved flagged-view layout: the explicit `flaggedViewLayout` when a KNOWN raw value, else `flat`.

@@ -93,6 +93,10 @@ paths:
   auto-follow, the bell and pane reveal are unchanged. `SettingsModel.applyWindowSettings` pushes it with
   auto-follow into every store; read back as top-level `tree.attentionIncludesActive`, no setter. Reset
   leaves it, as it leaves auto-follow.
+- `snoozeWakeMode` (Notifications ▸ Snoozed sessions) is raw like the other enum-like settings, an unknown value
+  resolving to quiet; `SettingsModel` pushes it to every store, and a new snooze without `wake` takes it. Read back
+  as top-level `tree.snoozeWakeMode`, no setter. The titlebar button is `InterfaceElement.snoozed`, off by default,
+  disabled while nothing is snoozed rather than hidden.
 - `attentionNavigationAcrossWindows` makes GUI attention navigation walk every open window
   (`WindowLibrary.attentionStep`, [[menu-actions]]). Pushed into every store the same way and read back as
   top-level `tree.attentionNavigationAcrossWindows`, no setter; `session.go` stays window-scoped. Reset
@@ -195,8 +199,8 @@ paths:
   slots, persists through `saveAllOpenChecked`, and replay stays launch-only and one-shot.
   The two automatic exit arms run when the configured mode is `rerun` or `live`. The on-demand arm remains
   rerun-only: it refuses when `none` or `live` is configured and names that mode. Deliberately unlike a
-  `session.restore` pin, which saves future rerun policy with an explanatory note, because a pin outlives
-  the mode and a capture only goes stale.
+  `session.restore` pin, which saves future rerun or live policy, with an explanatory note in `none`, because a
+  pin outlives the mode and a capture only goes stale.
   The `willClose` arm alone is guarded by `openIDs() == [windowID]` and skipped under `isTerminating`.
   A NON-last close captures nothing AND clears both persisted slots plus the pending pair: a launch
   restore can't tell that window's file from one open at exit, so its argv could replay via the
@@ -265,9 +269,10 @@ paths:
   since `parseProcArgs` decodes lossily and replaying it would run a different argument. A `!` refuses when
   the line is typed into csh or tcsh (`LaunchSeedPolicy.receivingShell`: ghostty `command`'s program, else
   the account's login shell), which expand history even inside single quotes; Live's zsh and fish wrappers
-  keep it literal, and a deliberate pin is not checked. All refuse at RENDER, keeping `hadForeground` true so a stale `initialCommand` stays preempted. A pin loaded from a
-  snapshot never passed the dispatcher's check, so `restoreInput` applies it again at the sink; both share
-  `CommandRestore.hasControlCharacter`. Feed captured argv once through
+  keep it literal, and a deliberate pin is not checked. All refuse at RENDER, keeping `hadForeground` true so a stale `initialCommand` stays preempted.
+  Loading a snapshot skips the dispatcher, so both sinks of a pin, `restoreInput` and `ZmxLaunch.surfaceSeed`,
+  refuse a control character through `CommandRestore.pinnedLine`; a new replay-time check goes there.
+  Feed captured argv once through
   shell-quoted `config.initial_input` in rerun mode, then nil it. A wrapped live pane consumes the pending
   argv only after configuration succeeds and passes it as a create-only zmx attach payload. An existing
   daemon ignores the payload; a missing daemon runs it, then starts the final integrated login shell.
@@ -307,14 +312,14 @@ paths:
   text names Settings ▸ General as where to turn it back on.
 - `hiddenInterfaceElements` stores raw names and preserves unknown values while toggling known ones; empty
   maps nil. Titlebar cases are `sidebarToggle`, `backForward`, `workspaceName`, `sessionName`, `windowName`, `remoteHost`,
-  `sessionContext`, `recentSessions`, `scratch`, `split`, `dashboard`, `quickTerminal`, `customCommands`,
+  `sessionContext`, `recentSessions`, `snoozed`, `scratch`, `split`, `dashboard`, `quickTerminal`, `customCommands`,
   `overlayToggle`, `updates`;
   sidebar cases are `newWorkspace`, `newSession`, `flaggedView`, `focusFilter`, and row-level
   `workspaceAddSession`, `workspaceIcons`, `sessionIcons`, `workspaceChevrons` ([[sidebar]] owns its layout) and
   `sessionProgress`, which hides only the row's progress bar ([[control-api]] Progress).
   The two icon toggles show the glyph their rows
   draw, so they share it with `focusFilter` and `quickTerminal`.
-  A `hiddenByDefault` case (`backForward`, `workspaceName`, `customCommands` and `overlayToggle`) is governed by
+  A `hiddenByDefault` case (`backForward`, `workspaceName`, `customCommands`, `overlayToggle` and `snoozed`) is governed by
   `shownInterfaceElements` instead, the same shape with the opposite sense, and its name in the hidden list is ignored. Attention
   has its separate default-off setting.
   `updates` is the one state-shown control (CLAUDE.md): its button sits at the far right outside the group counts and

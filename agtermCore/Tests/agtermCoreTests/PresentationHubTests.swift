@@ -202,6 +202,24 @@ struct PresentationHubTests {
         #expect(line.contains("\"\(shape.rawValue)\"") == StatusShape.original.contains(shape))
     }
 
+    @Test func aViewerThatCannotTellARestoredCompletionGetsIdleInItsPlace() throws {
+        let hub = makeHub()
+        let old = Sink()
+        let current = Sink()
+        let restored = PresentationStatus(status: .completed, blink: false, color: nil, shape: nil, pane: nil, changedAt: 42,
+                                          restored: true)
+        let snapshot = PresentationSnapshot(status: restored, hud: nil)
+        let currentHello = PresentationHello(version: 1, kinds: Self.checkmarkHello.kinds + [PresentationHub.statusRestoredKind],
+                                             mode: .mirror)
+
+        try hub.subscribe(session: Self.session, hello: Self.checkmarkHello, sink: old) { snapshot }
+        try hub.subscribe(session: Self.session, hello: currentHello, sink: current) { snapshot }
+        hub.publish(.status(restored), session: Self.session)
+
+        #expect(Array(old.bodies.dropFirst()) == [.snapshot(Self.empty), .status(nil)])
+        #expect(Array(current.bodies.dropFirst()) == [.snapshot(snapshot), .status(restored)])
+    }
+
     @Test(arguments: [true, false])
     func aNegotiatedKindReachesOnlyAPresenterThatAdvertisedIt(advertised: Bool) throws {
         let hub = makeHub()
@@ -318,6 +336,18 @@ struct PresentationHubTests {
         #expect(hub.route(session: Self.session, pane: Self.left) == holder.gen)
         #expect(hub.route(session: Self.session, pane: nil) == holder.gen)
         #expect(hub.route(session: Self.session, pane: Self.right) == leader.gen)
+    }
+
+    @Test func aPaneAnAndroidPhoneLeadsIsNotViewedLikeOneAMacLeads() throws {
+        let hub = makeHub()
+        let mac = try viewer(hub)
+        let android = try viewer(hub, hello: PresentationHello(version: 1, kinds: PresentationHub.phoneKinds, mode: .mirror,
+                                                               device: "android"))
+        report(hub, mac, [Self.left])
+        report(hub, android, [Self.right])
+
+        #expect(hub.viewed(session: Self.session, pane: Self.left))
+        #expect(!hub.viewed(session: Self.session, pane: Self.right))
     }
 
     @Test func aDroppedViewersClaimsVanish() throws {

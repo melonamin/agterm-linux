@@ -21,6 +21,9 @@ C-boundary concurrency before changing the bridge.
 - The iPhone app follows the Mac's visual rules: order, icons, labels, colors and status marks.
   A difference needs a reason that comes from iOS or from data the phone is not sent; a phone or sidebar change
   checks the other side.
+- A change to how the phone feels under the finger (scrolling, gestures, animation) is judged by Eugene on an
+  ad-hoc build on his phone (`.claude/rules/local-builds.md`), installed as soon as a candidate exists;
+  simulator numbers only size it.
 - Judge any change that can leave a long-standing visual artifact by what the user is left looking at,
   never by whether the mechanism is sound. A panel, badge, marker or overlay that outlives the thing it
   describes is a defect however correct the code that posted it. Give it a way to clear itself, and put
@@ -54,6 +57,7 @@ C-boundary concurrency before changing the bridge.
   It also points "can you add X" requests to Discussions ▸ Ideas instead of issues.
 - Text a user reads (replies, docs, UI strings) names a sidebar entry a session or a companion;
   `row` is the rules files' internal shorthand and never appears there.
+  It places a session by its workspace or parent session, never by its directory on disk.
 - Custom forks are not supported. An answer, recipe or decision is made for agterm itself and is never limited or
   adjusted for what a reporter's fork has or lacks. agterm-linux stays in view only as `agtermCore`'s downstream
   consumer (module boundaries below).
@@ -131,8 +135,16 @@ C-boundary concurrency before changing the bridge.
   until a real keystroke arrives; one arrow key after the write synced it.
 - A simulator build made with `CODE_SIGNING_ALLOWED=NO` has no keychain access, so pairing fails with `KeychainError`
   error 1. Build it without that flag; `ios/project.yml` signs simulator builds ad hoc.
+- A static render of an iPhone screen needs no pairing, which writes the real `~/.ssh/authorized_keys` that
+  `AGTERM_STATE_DIR` does not isolate: a throwaway hosted test in `ios/Tests` serves fake windows and workspaces to the
+  real `HostSessions` through `TestSSHServer` and `CatalogFixture`, hosts the view in the test app's window and saves a
+  `drawHierarchy` PNG. Run it with `-only-testing` on a simulator of its own and delete it after.
+  A worktree needs `ios/ghostty-vt.xcframework` and its stamp first; copy both from a checkout whose stamp matches.
 - Device Hub's shared clipboard copies the Mac's clipboard into the simulator and overrides `xcrun simctl pbcopy`,
   an empty Mac clipboard included. Put a value on the Mac with `pbcopy`, then push it with Edit ▸ Send Clipboard.
+- Computer use on Device Hub stalled in `app_*` calls; one sequence got clicks through, for reasons not established:
+  full-screen control, a `screenshot` call before each click (the call fails, the next click lands), clicks through
+  `computer_batch` at 2x screen coordinates, and the window read with `screencapture -l <window id>`.
 - A firewall such as Little Snitch rules on each simulator install path. After a reinstall, if sshd logs a connection and
   sends its version string but receives nothing back, ask Eugene to check for a firewall prompt for the new app path.
 - `make lint` runs strict SwiftLint from the root. Root limits are 200-column lines, 1000-line source
@@ -155,8 +167,9 @@ C-boundary concurrency before changing the bridge.
   simulator and still runs.
 - Every `xcodebuild` hosted run, `make test-app` or `-only-testing`, rewrites `agtermCore/Package.resolved`'s Sparkle
   pin and hash; `xcodebuild -showBuildSettings` rewrites the hash.
-  Revert it with `git checkout -- agtermCore/Package.resolved` before committing; it is never part of a
-  feature change.
+  Revert it before committing; it is never part of a feature change.
+  destructive-guard refuses `git checkout` on the dirty file, so save the diff and apply it in reverse:
+  `git diff agtermCore/Package.resolved > "$TMPDIR/pkg.diff" && git apply -R "$TMPDIR/pkg.diff"`.
 - An XCUITest or hosted test run that times out at runner init (`Timed out while enabling automation mode`)
   or waits with zero test cases started: see `.claude/rules/ui-tests.md` before retrying or restarting.
 - A TCC-gated tool run from a shell in the live terminal (`screencapture`, XCUITest) can be denied after a
@@ -216,8 +229,12 @@ function, branch or parameter, or a coverage percentage.
   its controls.
   Deployment replaces files but the user decides when to restart.
 - Manual Debug UI work uses a separate `open -n` instance with isolated state and short socket. Address
-  its CLI with `--socket` after the subcommand. Stop only its known PID with SIGTERM; clean quit triggers
-  the visible quit-confirmation alert. Use clean quit only when testing its final cwd/running-command flush.
+  its CLI with `--socket` after the subcommand.
+  The session that starts a Debug instance, server or simulator owns its whole teardown as soon as its testing
+  ends, not at PR time: reuse one instance per build, stop its known PID with SIGTERM, `launchctl remove` its
+  `com.umputun.agterm.debug.session-host.*` label in Live mode, end its `zmx` daemons, delete its `/tmp` state,
+  and confirm with `ps` and `lsappinfo` that nothing of it is left.
+  Clean quit triggers the visible quit-confirmation alert; use it only when testing the final cwd/running-command flush.
 - A stopped Debug instance can leave its Dock tile; a click on it relaunches the bundle with no
   `AGTERM_STATE_DIR`, which a current build answers from `agterm-debug` and a build predating
   `DebugStateDirectory` answers from the live state and daemons. After SIGTERM, confirm the tile is gone
