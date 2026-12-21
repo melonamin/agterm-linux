@@ -196,7 +196,7 @@ extension AppController {
         nodes.map { node in
             let autoFollowMs = UUID(uuidString: node.id)
                 .flatMap { gWindows[$0]?.autoFollowCoordinator.timeoutMs }
-            return ControlWindowNode(
+            var projected = ControlWindowNode(
                 id: node.id,
                 name: node.name,
                 open: node.open,
@@ -205,8 +205,12 @@ extension AppController {
                 sidebarVisible: node.sidebarVisible,
                 geometry: node.geometry,
                 fullscreen: node.fullscreen,
-                zoomed: node.zoomed
+                zoomed: node.zoomed,
+                minimized: node.minimized
             )
+            projected.remote = node.remote
+            projected.catalogViewers = node.catalogViewers
+            return projected
         }
     }
 }

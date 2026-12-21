@@ -441,7 +441,8 @@ final class ControlServer: @unchecked Sendable {
     }
 
     @MainActor static func route(for req: ControlRequest) -> ControllerRoute {
-        if let window = req.args?.window, !window.isEmpty {
+        let placement = req.cmd == .windowRemoteReconnect ? req.target : req.args?.window
+        if let window = placement, !window.isEmpty {
             guard let library = gLibrary else {
                 return .failure("window not open")
             }

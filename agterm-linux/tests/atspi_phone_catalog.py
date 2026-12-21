@@ -94,3 +94,31 @@ def verify_phone_catalog(env, session, request):
     request(env, "window.rename", identity, {"name": window["name"]})
     request(env, "session.status", session, {"status": "idle"})
     print("OK: phone catalog lists windows and follows activity and window renames", flush=True)
+
+
+def verify_android_lead(env, app, session, pane):
+    from atspi_smoke import named, raw_control_json
+
+    def device():
+        tree = raw_control_json(env, {"cmd": "tree"})["result"]["tree"]
+        return next(surface.get("device") for workspace in tree["workspaces"] for row in workspace["sessions"]
+                    if row["id"] == session for surface in row["surfaces"] if surface["paneID"] == pane)
+
+    with socket.socket(socket.AF_UNIX) as client, client.makefile("rb") as stream:
+        client.settimeout(5)
+        client.connect(env["AGTERM_CONTROL_SOCKET"])
+
+        def send(message):
+            client.sendall(json.dumps(message).encode() + b"\n")
+
+        send({"cmd": "zmx.present", "target": session})
+        assert json.loads(stream.readline())["ok"]
+        send({"kind": "hello", "gen": 0, "rev": 0,
+              "hello": {"version": 1, "mode": "mirror", "device": "android", "kinds": ["lead.report"]}})
+        hello = json.loads(stream.readline())
+        assert "lead.report" in hello["hello"]["kinds"], hello
+        send({"kind": "lead.report", "gen": hello["gen"], "rev": 0, "lead": {"leaders": [pane]}})
+        wait_for(lambda: device() == "android", "origin did not report the Android lead")
+        wait_for(lambda: named(app, "In use from Android · Take lead", role="button"), "Android cover missing")
+    wait_for(lambda: device() is None, "Android lead survived disconnect")
+    print("OK: Android presentation handshake, GTK lead cover and disconnect")

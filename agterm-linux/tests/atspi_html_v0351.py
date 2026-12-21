@@ -113,6 +113,9 @@ def verify_html_v0351(env, state):
             for persistent, expected in [(True, "null"), (True, "saved"), (False, "null")]:
                 request("session.overlay.open", {"url": address, "persistent": persistent, "javascript": True})
                 loaded(f"storage:{expected}:no-bridge")
+                document = request("session.overlay.page")["document"]
+                assert document["page"] == address and document["title"] == f"storage:{expected}:no-bridge", document
+                assert "localStorage" in document["html"], document
                 if persistent:
                     refused = raw_control_json(env, {"cmd": "browser.clear"})
                     assert not refused["ok"] and "still open" in refused["error"], refused

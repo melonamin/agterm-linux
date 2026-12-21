@@ -255,6 +255,8 @@ private let onOpen: @MainActor @convention(c) (OpaquePointer?, UnsafeMutablePoin
         defaultSessionCwd: ConfigPaths.defaultNewSessionCwd(),
         flaggedLayout: currentSettings.effectiveFlaggedViewLayout
     )
+    // The launch inventory has reaped stale daemons. Match saved completions before exposing the tree.
+    gLibrary.settleRestoredCompletions()
     AskRegistry.shared.resolveOwner = { owner in
         switch owner {
         case .window(let id): PickRegistry.shared.controller(for: id)?.pendingAsk

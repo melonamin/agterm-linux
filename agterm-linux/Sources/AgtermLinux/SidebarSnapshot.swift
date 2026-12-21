@@ -209,7 +209,7 @@ private struct SidebarSnapshotBuilder {
             star: session.flagged && !flaggedView,
             badge: badged ? (unseen > 99 ? "99+" : "\(unseen)") : nil,
             remote: session.remoteHost != nil,
-            notice: session.remoteHost.flatMap { session.remotePresentation?.connection.rowNotice(host: $0) },
+            notice: store.remoteRowNotice(for: session),
             tint: session.tint,
             indented: !flattenCompanions && session.parentID != nil,
             shown: flattenCompanions || store.parent(of: session).map { $0.isExpanded || expandedParentIDs.contains($0.id) } != false,

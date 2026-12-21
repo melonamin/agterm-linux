@@ -6,7 +6,7 @@ from pathlib import Path
 import shlex
 import subprocess
 
-from atspi_smoke import (ABSOLUTE_DYS, ROOT, activate, collect, launch, mouse_click, mouse_drag,
+from atspi_smoke import (ABSOLUTE_DYS, ROOT, CTL, activate, collect, launch, mouse_click, mouse_drag,
                          poll, press_escape, press_x11_key, raw_control_json, run_palette_action,
                          sidebar_session_row_label, stop, wait_for)
 
@@ -216,17 +216,45 @@ def verify_live(env, state):
         print('OK:', startup_repeats, 'fast startup queries answered and retained their output', flush=True)
 
         # Save lead on a running pane, then exercise both relaunch and closed-window restoration.
+        pinned = request('session.new', args={'name': 'Pinned shell'})['id']
+        wait_for(lambda: row(pinned)['surfaces'][0].get('lead') == 'leader', 'pinned shell did not attach')
+        restored = root / 'pinned-shell-restored'
+        subprocess.run([CTL, 'session', 'restore', 'touch ' + shlex.quote(str(restored)), '--target', pinned,
+                        '--socket', env['AGTERM_CONTROL_SOCKET']], check=True, env=env, timeout=10)
+        request('session.status', pinned, {'status': 'completed'})
+        inventory = request('zmx.list')['zmx']
+        daemon = next(item['daemon'] for item in inventory['entries'] if item.get('sessionID') == pinned)
         leader = request('session.new', args={'name': 'Saved lead'})['id']
         wait_for(lambda: row(leader)['surfaces'][0].get('lead') == 'leader', 'local pane did not lead')
         pane = row(leader)['surfaces'][0]['paneID']
+        request('session.status', leader, {'status': 'completed', 'paneID': pane})
+
+        def check_completion():
+            assert row(leader, window).get('status') == 'completed', row(leader, window)
+            result = subprocess.check_output([CTL, 'session', 'wait', '--until', 'completed', '--target', leader,
+                                              '--timeout', '3', '--socket', env['AGTERM_CONTROL_SOCKET']],
+                                             env=env, text=True, timeout=6)
+            assert result.strip() == 'completed', result
+
         stop(process)
+        endpoint = inventory['endpoint']
+        subprocess.run([endpoint['executable'], 'kill', daemon, '--force'], check=True, timeout=5,
+                       env=dict(env, ZMX_DIR=endpoint['socketDirectory']))
+        assert not restored.exists()
         process, app = launch(env)
         wait_for(lambda: row(leader)['surfaces'][0].get('lead') == 'leader', 'relaunch did not reclaim saved local lead')
         assert row(leader)['surfaces'][0]['paneID'] == pane
+        check_completion()
+        request('session.select', pinned)
+        wait_for(restored.exists, 'Live lost the restore pin after the daemon exited')
+        assert row(pinned).get('status') != 'completed', 'replacement shell inherited stale completion'
+        request('session.select', leader)
+        print('OK: Live retained completion only for the surviving shell and ran the missing shell pin')
         other = request('window.new')['id']
         request('window.close', window)
         request('window.select', window)
         wait_for(lambda: row(leader, window)['surfaces'][0].get('lead') == 'leader', 'window reopen did not reclaim local lead')
+        check_completion()
         request('window.close', other)
         inventory = request('zmx.list')['zmx']
         print('OK: startup DSR response/output and saved local lead after relaunch and window reopen')

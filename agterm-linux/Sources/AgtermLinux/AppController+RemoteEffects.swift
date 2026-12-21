@@ -23,6 +23,7 @@ extension AppController {
                 LinuxCompanionFollower.shared.disconnected(connection, row: id)
                 if connection != .connected { remoteOpeners.renew(id) }
                 let previous = store.session(withID: id)?.remotePresentation?.connection
+                store.setRemoteStreamPaused(connection.pausesStream, forSession: id)
                 store.setRemoteConnection(connection, forSession: id)
                 if connection != .connected { store.session(withID: id)?.syncLeadDeviceLabels() }
                 if Self.remoteConnectionNeedsReconcile(from: previous, to: connection) {

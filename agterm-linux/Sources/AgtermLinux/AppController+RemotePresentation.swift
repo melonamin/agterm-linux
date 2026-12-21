@@ -109,7 +109,10 @@ extension AppController {
 
     private func membershipEffects(for id: UUID) -> RemotePresentationEffects {
         RemotePresentationEffects(status: { _ in }, snapshotStatus: { _ in }, hud: { _ in }, notify: { _ in },
-            connection: { LinuxCompanionFollower.shared.disconnected($0, row: id) },
+            connection: { [weak self] connection in
+                self?.store.setRemoteStreamPaused(connection.pausesStream, forSession: id)
+                LinuxCompanionFollower.shared.disconnected(connection, row: id)
+            },
             companions: { LinuxCompanionFollower.shared.receive($0, row: id) },
             inUse: { LinuxDesktopActivity.shared.inUse },
             ended: { LinuxCompanionFollower.shared.forget(id) },

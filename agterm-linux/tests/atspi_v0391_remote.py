@@ -2,25 +2,37 @@
 
 import json
 import os
+from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import time
 
-from atspi_smoke import CTL, ROOT, collect, launch, press_return, raw_control_json, stop, type_x11_text, wait_for, window_extents
+from atspi_smoke import CTL, ROOT, collect, launch, press_return, press_x11_key, raw_control_json, stop, type_x11_text, wait_for, window_extents
 
 
 def verify_remote_v0391(env, state, catalog_only=False):
     origin_state, viewer_state, tools = [os.path.join(state, name) for name in ("origin", "viewer", "remote-bin")]
     for directory in (origin_state, viewer_state, tools):
         os.makedirs(directory)
+    config = Path(viewer_state) / "config"
+    config.mkdir()
+    (config / "keymap.conf").write_text("map ctrl+alt+u undo_close\n")
     fixture = os.path.join(state, "login-shell.so")
     subprocess.run(["cc", "-shared", "-fPIC", "-o", fixture,
                     os.path.join(ROOT, "tests/login_shell_zsh_fixture.c"), "-ldl"], check=True)
     with open(os.path.join(origin_state, "settings.json"), "w", encoding="utf-8") as file:
-        json.dump({"restoreMode": "live", "closeGraceUndoEnabled": False}, file)
+        json.dump({"restoreMode": "live", "closeGraceUndoEnabled": True}, file)
     ssh = os.path.join(tools, "ssh")
     with open(ssh, "w", encoding="utf-8") as file:
         file.write('#!/bin/sh\n[ "$1" = "-G" ] && { printf "serveraliveinterval 0\\n"; exit 0; }\n'
+                   'if [ -f "$AGTERM_STATE_DIR/refuse-master" ]; then\n'
+                   '  [ "$1" = "-O" ] && exit 255\n'
+                   '  if [ "$1" = "-f" ]; then\n'
+                   '    printf "agent refused operation\\nPermission denied (publickey).\\n" >> "$5"\n'
+                   '    exit 255\n'
+                   '  fi\n'
+                   'fi\n'
                    '[ "$1" = "-O" ] && exit 0\n'
                    'for argument do remote=$argument; done\n'
                    'export AGTERM_STATE_DIR="$AGTERM_TEST_ORIGIN_STATE"\n'
@@ -69,7 +81,7 @@ def verify_remote_v0391(env, state, catalog_only=False):
         request(origin_env, "session.companion.new", origin, {"name": "Keep parent alive", "noSelect": True})
         viewer_process, viewer_app = launch(viewer_env)
         if catalog_only:
-            verify_gui_origin_catalog(origin_env, viewer_env, origin, request, row)
+            verify_gui_origin_catalog(origin_env, viewer_env, viewer_process, origin, request, row)
             from atspi_v0430_origin import verify_origin_window_picker
             verify_origin_window_picker(origin_env, viewer_env, viewer_process, viewer_app, request)
             return
@@ -252,7 +264,7 @@ def verify_remote_v0391(env, state, catalog_only=False):
         assert row(viewer_env, partial["result"]["id"]), "partial failure discarded the attached parent"
         request(viewer_env, "session.close", partial["result"]["id"])
         print("OK: partial group failure preserves the parent/successful companions and reports the missing member")
-        verify_gui_origin_catalog(origin_env, viewer_env, origin, request, row)
+        verify_gui_origin_catalog(origin_env, viewer_env, viewer_process, origin, request, row)
         print("OK: v0.40 remote info, page/program point open/resize, standalone adoption, and terminal/page group attach")
     except AssertionError:
         if origin_process is not None:
@@ -268,17 +280,35 @@ def verify_remote_v0391(env, state, catalog_only=False):
             stop(origin_process)
 
 
-def verify_gui_origin_catalog(origin_env, viewer_env, origin, request, row):
+def verify_gui_origin_catalog(origin_env, viewer_env, viewer_process, origin, request, row):
     from atspi_phone_catalog import verify_phone_catalog
     verify_phone_catalog(origin_env, origin, request)
     origin_window = request(origin_env, "window.list")["windows"][0]["id"]
+    refusal = Path(viewer_env["AGTERM_STATE_DIR"]) / "refuse-master"
+    if not viewer_env.get("AGTERM_TEST_SSH_CONFIG"):
+        refusal.touch()
     catalog = request(viewer_env, "window.remote.open", args={"host": "local-test", "originWindow": origin_window})["id"]
 
     def catalog_rows():
         return [item for workspace in request(viewer_env, "tree", args={"window": catalog})["tree"]["workspaces"]
                 for item in workspace["sessions"]]
 
+    if refusal.exists():
+        def paused():
+            windows = raw_control_json(viewer_env, {"cmd": "window.list"})["result"]["windows"]
+            return next(item["remote"].get("paused") for item in windows if item["id"] == catalog)
+
+        wait_for(paused, "declined SSH master did not pause the remote window")
+        refusal.unlink()
+        local = request(viewer_env, "window.new")["id"]
+        request(viewer_env, "window.remote.reconnect", catalog)
+        wait_for(lambda: not paused(), "retry targeted the frontmost window instead of the remote one")
+        request(viewer_env, "window.close", local)
     wait_for(lambda: any(item["id"] == origin for item in catalog_rows()), "GTK origin catalog did not arrive", timeout=30)
+    request(viewer_env, "session.snooze", origin, {"window": catalog, "until": time.time() + 3600})
+    assert next(item for item in catalog_rows() if item["id"] == origin)["snoozedUntil"]
+    assert not row(origin_env, origin).get("snoozedUntil")
+    request(viewer_env, "session.unsnooze", origin, {"window": catalog})
     marker = os.path.join(origin_env["AGTERM_STATE_DIR"], "catalog-job.pid")
     command = "/bin/sh -c " + shlex.quote("echo $$ > " + shlex.quote(marker) + "; exec sleep 3600")
     selected = next(item["id"] for item in request(origin_env, "tree")["tree"]["workspaces"][0]["sessions"] if item["active"])
@@ -294,6 +324,15 @@ def verify_gui_origin_catalog(origin_env, viewer_env, origin, request, row):
         assert int(stream.read()) == pid, "realizing the origin row restarted its daemon command"
     request(viewer_env, "session.rename", catalog_created, {"window": catalog, "name": "Renamed through GTK catalog"})
     wait_for(lambda: row(origin_env, catalog_created).get("name") == "Renamed through GTK catalog", "GTK catalog rename stayed local")
+    request(viewer_env, "window.select", catalog)
+    request(viewer_env, "session.select", catalog_created, {"window": catalog})
+    press_x11_key("ctrl+shift+q", viewer_process.pid, window_title="Renamed through GTK catalog")
+    wait_for(lambda: row(origin_env, catalog_created) is None and
+             not any(item["id"] == catalog_created for item in catalog_rows()), "close chord missed remote row")
+    press_x11_key("ctrl+alt+u", viewer_process.pid)
+    wait_for(lambda: row(origin_env, catalog_created) and any(item["id"] == catalog_created for item in catalog_rows()),
+             "undo chord did not restore the remote session")
+    assert Path(f"/proc/{pid}").exists() and int(Path(marker).read_text()) == pid, "undo replaced the origin process"
     request(viewer_env, "session.close", catalog_created, {"window": catalog})
     wait_for(lambda: row(origin_env, catalog_created) is None, "GTK catalog close stayed local")
     wait_for(lambda: not os.path.exists(f"/proc/{pid}") or open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] == "Z",

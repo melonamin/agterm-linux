@@ -3258,6 +3258,11 @@ def verify_remote_presentation(env):
         destination.write(
             "#!/bin/sh\n"
             '[ "$1" = "-G" ] && { printf "serveraliveinterval 0\\n"; exit 0; }\n'
+            'if [ -e "$AGTERM_TEST_SSH_DOWN.refused" ]; then\n'
+            '  echo "agent refused operation" >&2\n'
+            '  echo "Permission denied (publickey)." >&2\n'
+            '  exit 255\n'
+            'fi\n'
             '[ -e "$AGTERM_TEST_SSH_DOWN" ] && { echo "ssh: connect to host: Connection refused" >&2; exit 255; }\n'
             "for argument do remote=$argument; done\n"
             'export AGTERM_STATE_DIR="$AGTERM_TEST_ORIGIN_STATE"\n'
@@ -3344,6 +3349,8 @@ def verify_remote_presentation(env):
         # identify this specific row by its new name during the disconnect assertions below.
         mapped = [item for item in viewer_session()['surfaces'] if item['kind'] in ('left', 'right')]
         assert len(mapped) == 2 and all(item.get('originPaneID') for item in mapped), mapped
+        from atspi_phone_catalog import verify_android_lead
+        verify_android_lead(origin_env, origin_app, origin_id, next(item["originPaneID"] for item in mapped if item["kind"] == "left"))
         rename = raw_control_json(viewer_env, {'cmd': 'session.rename', 'target': viewer_id,
                                                'args': {'name': 'Mirror renamed on origin'}})
         assert rename['ok'], rename
@@ -3393,6 +3400,18 @@ def verify_remote_presentation(env):
                  "the viewer did not reconnect its presentation stream", timeout=30)
         wait_for(lambda: remote_row_notice() == "",
                  "the stream notice outlived the reconnect")
+        with open(ssh_down + ".refused", "w", encoding="utf-8"):
+            pass
+        assert drop_presentation_stream()
+        wait_for(lambda: viewer_session().get("presentation", {}).get("paused"),
+                 "SSH refusal did not pause the stream", timeout=20)
+        wait_for(lambda: "stopped retrying" in (remote_row_notice() or ""), "paused row advertised automatic retry")
+        os.remove(ssh_down + ".refused")
+        control_json(viewer_env, "session", "reconnect", "--target", viewer_id, "--json")
+        wait_for(lambda: viewer_session().get("presentation", {}).get("state") == "connected",
+                 "explicit retry did not resume the stream", timeout=20)
+        assert not viewer_session()["presentation"].get("paused")
+        print("OK: agent refusal paused the stream and session reconnect resumed it")
         from atspi_reconnect_v0351 import verify_pane_reconnect
         verify_pane_reconnect(viewer_session, ssh, ssh_down, origin_state)
         for pane in ("left", "right"):
@@ -3475,6 +3494,25 @@ def verify_remote_presentation(env):
         wait_for(lambda: raw_control_json(origin_env, {"cmd": "ask.result", "target": terminal_ask_id})
                  .get("result", {}).get("ask", {}).get("result") == "answered",
                  "origin did not receive the terminal ask answer")
+        # The answer frame exceeds a pipe buffer, even though the field itself fits the protocol cap.
+        payload = ("0123456789abcdef" * 4 + "\n") * 1000
+        large = raw_control_json(origin_env, {
+            "cmd": "ask.open", "target": origin_id,
+            "args": {"title": "Large remote answer", "input": "multiline", "value": payload,
+                     "buttons": [{"id": "send", "label": "Send large answer"}]},
+        })
+        assert large["ok"], large.get("error")
+        activate(wait_for(lambda: named(viewer_app, "Send large answer", role="button"),
+                          "viewer did not receive the large question"))
+
+        def received_answer():
+            reply = raw_control_json(origin_env, {"cmd": "ask.result", "target": large["result"]["id"]})
+            return reply.get("result", {}).get("ask", {}).get("text")
+
+        answer = wait_for(received_answer, "origin did not receive the large answer")
+        assert answer == payload, "remote answer truncated or changed"
+        assert viewer_session()["presentation"]["state"] == "connected"
+        print("OK: remote multiline answer round-tripped intact")
         gui_ask = raw_control_json(origin_env, {
             "cmd": "ask.open", "target": origin_id,
             "args": {"title": "Remote GUI ask", "style": "gui",
