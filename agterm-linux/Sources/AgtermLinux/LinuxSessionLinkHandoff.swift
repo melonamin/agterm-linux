@@ -22,7 +22,7 @@ enum LinuxSessionLinkHandoff {
             guard controller.terminalZoom.target == nil, !controller.dashboard.isOpen,
                   controller.pickController.pending == nil else { return }
             gLibrary.frontmostWindowID = window
-            controller.store.selectSession(session)
+            controller.store.openSession(session)
             controller.reconcile()
             gtk_window_unminimize(WIN(controller.windowPointer))
             gtk_window_present(WIN(controller.windowPointer))

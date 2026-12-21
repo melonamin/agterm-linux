@@ -150,6 +150,7 @@ extension AppController {
             reverse[chord] = action
         }
         resolvedBuiltinChords = reverse
+        refreshSessionPickerShortcuts()
 
         // Custom commands: the shared engine indexes by id + builds the leader matcher (parseKeymap already
         // cleared shortcuts that collide with built-ins / reserved chords / each other).
@@ -317,6 +318,9 @@ extension AppController {
     /// case fails to compile until it's wired, the Linux analogue of the macOS menu keep-in-sync.
     private func dispatchBuiltin(_ action: BuiltinAction, sessionID: UUID) {
         switch action {
+        case .goToSnoozed: showSnoozed()
+        case .snooze1h, .snooze4h, .snooze8h, .snooze1d, .snooze2d, .snooze1w:
+            snoozeSelected(String(action.rawValue.dropFirst("snooze_".count)))
         case .newCompanion: newCompanionFromGUI()
         case .duplicateCompanion: newCompanionFromGUI(duplicate: true)
         case .toggleOverlay: _ = setSessionOverlayVisibility(nil, window: nil, pane: nil, mode: .toggle)

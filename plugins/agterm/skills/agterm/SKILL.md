@@ -36,6 +36,8 @@ script recreates what a relaunch does not restore. They do not stream terminal o
 
 On Linux, Ctrl-click drives file links and configured `open` rules; OSC 8 links keep their built-in route.
 `session paste`, Ctrl+Shift+V, the Paste palette action, and terminal drops copy files or images to the pane's origin before inserting paths.
+On Linux, `session overlay page` reads the document rendered by the local WebKitGTK view.
+Use `tree --json` for `sidebarPanel` and session snooze state. Go to Snoozed opens the GTK session picker across windows.
 The Linux desktop registers `agterm://session/<UUID>` links for selecting an existing session.
 Use `session new --workspace root` for Top-Level Sessions, `session companion promote` to lift a companion,
 and `session companion move --parent ID` to nest a running session and its group.

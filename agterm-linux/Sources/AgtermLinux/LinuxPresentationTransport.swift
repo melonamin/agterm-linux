@@ -22,7 +22,9 @@ private final class LinuxPresentationLink: RemotePresentationLink {
     private var stopping = false
     private var outputEnded = false
     private var readersEnded = false
-    private var exitReason: String?
+    private var exitStatus: Int32?
+    private var errorsEnded = false
+    private var refusalMarkers = Set<String>()
     private var pendingLines: [Data] = []
     private var pendingOffset = 0
     private var pendingBytes = 0
@@ -40,7 +42,7 @@ private final class LinuxPresentationLink: RemotePresentationLink {
                 environment: gdkEnvironment.restoringChildEnvironment(ProcessInfo.processInfo.environment),
                 input: input.fileHandleForReading.fileDescriptor, output: output.fileHandleForWriting.fileDescriptor,
                 errors: errors.fileHandleForWriting.fileDescriptor) { [weak self] status in
-                    runOnMain { MainActor.assumeIsolated { self?.exited("exit \(status)") } }
+                    runOnMain { MainActor.assumeIsolated { self?.exited(status) } }
                 }
             try? input.fileHandleForReading.close()
             try? output.fileHandleForWriting.close()
@@ -61,9 +63,19 @@ private final class LinuxPresentationLink: RemotePresentationLink {
         }, ended: { [weak self] in
             runOnMain { MainActor.assumeIsolated { self?.outputDidEnd() } }
         })
-        Self.readLines(from: errors.fileHandleForReading, wake: wake, deliver: { [logger] line in
-            logger.notice("presentation bridge: \(String(decoding: line, as: UTF8.self))")
-        }, ended: {})
+        Self.readLines(from: errors.fileHandleForReading, wake: wake, deliver: { [weak self, logger] line in
+            let text = String(decoding: line, as: UTF8.self)
+            logger.notice("presentation bridge: \(text)")
+            let markers = RemotePresentationConnection.refusalMarkers.filter { text.contains($0) }
+            if !markers.isEmpty {
+                runOnMain { MainActor.assumeIsolated { self?.refusalMarkers.formUnion(markers) } }
+            }
+        }, ended: { [weak self] in
+            runOnMain { MainActor.assumeIsolated {
+                self?.errorsEnded = true
+                self?.finishIfDrained()
+            } }
+        })
     }
 
     func send(_ line: Data) {
@@ -134,15 +146,27 @@ private final class LinuxPresentationLink: RemotePresentationLink {
         process?.terminate()
     }
 
-    private func exited(_ reason: String) {
-        exitReason = reason
-        if outputEnded { finish(reason); return }
-        MainTimer.schedule(after: 2) { [weak self] in self?.finish(reason) }
+    private func exited(_ status: Int32) {
+        exitStatus = status
+        finishIfDrained()
+        if !closed { MainTimer.schedule(after: 2) { [weak self] in self?.finishIfDrained(force: true) } }
     }
 
     private func outputDidEnd() {
         outputEnded = true
-        if let exitReason { finish(exitReason) } else { stop() }
+        finishIfDrained()
+        // EOF can precede both the status and the final SSH diagnostics. Give the child time to exit.
+        if exitStatus == nil {
+            MainTimer.schedule(after: 2) { [weak self] in
+                if self?.exitStatus == nil { self?.stop() }
+            }
+        }
+    }
+
+    private func finishIfDrained(force: Bool = false) {
+        guard let exitStatus, force || (outputEnded && errorsEnded) else { return }
+        let refused = RemotePresentationConnection.refusedByAgent(exitStatus: exitStatus, stderr: Array(refusalMarkers))
+        finish(refused ? RemotePresentationConnection.agentRefusedReason : "exit \(exitStatus)")
     }
 
     private func endReaders() {

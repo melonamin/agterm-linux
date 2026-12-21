@@ -465,7 +465,11 @@ let onPanedDoubleClick: @MainActor @convention(c) (OpaquePointer?, Int32, Double
 
 let onDeckAllocationChanged:
     @MainActor @convention(c) (OpaquePointer?, OpaquePointer?, gpointer?) -> Void = { deck, _, _ in
-    MainActor.assumeIsolated { controllerForWidget(deck)?.refreshHudGeometryForDeckAllocation() }
+    MainActor.assumeIsolated {
+        guard let controller = controllerForWidget(deck) else { return }
+        controller.refreshHudGeometryForDeckAllocation()
+        if controller.store.sidebarPanel != nil { controller.sidebarRuntime.panel.sync(controller) }
+    }
 }
 
 let restorePanedRatioTick: GtkTickCallback = { _, _, data in

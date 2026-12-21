@@ -42,7 +42,7 @@ extension AppController {
                 switch store.openPaneOverlay(id, pane: pane, command: options.command, cwd: options.cwd,
                                              wait: options.wait, backgroundColor: options.backgroundColor) {
                 case nil:
-                    if options.follow { selectSession(id, userInitiated: false) }
+                    if options.follow, store.followSession(id) { reconcile() }
                     reconcile()
                     return ok(id)
                 case .unknownSession: return err("no such session")
@@ -55,7 +55,7 @@ extension AppController {
                                     points: options.points, backgroundColor: options.backgroundColor) else {
                 return err("overlay already open")
             }
-            if options.follow { selectSession(id, userInitiated: false) }
+            if options.follow, store.followSession(id) { reconcile() }
             reconcile()
             return ok(id)
         }

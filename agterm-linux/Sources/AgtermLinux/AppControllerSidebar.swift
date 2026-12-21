@@ -67,7 +67,7 @@ extension AppController {
     func syncSidebarSelection() {
         syncSidebarSelectionStyles()
         if let active = store.selectedSessionID,
-           let row = rowSession.first(where: { $0.value == active })?.key {
+           !store.suppressesReveal(of: active), let row = rowSession.first(where: { $0.value == active })?.key {
             scrollRowIntoView(row)
         }
     }
@@ -487,6 +487,9 @@ extension AppController {
 
     /// `refocusOnDismiss: false` only from the sidebar sync, whose tail repair takes over.
     func updateAttentionButton(settings: AppSettings? = nil, refocusOnDismiss: Bool = true) {
+        if let button = sidebarRuntime.snoozedButton {
+            gtk_widget_set_sensitive(W(button), library.snoozedAcrossWindows.isEmpty ? 0 : 1)
+        }
         updateRecentSessionsButton(refocusOnDismiss: refocusOnDismiss)
         guard let button = attentionButton else { return }
         let enabled = (settings ?? linuxSettingsStore().load()).attentionButtonEnabled ?? false
@@ -598,7 +601,7 @@ extension AppController {
         let active = selected.contains(id) ? id : (store.selectedSessionID.flatMap { selected.contains($0) ? $0 : nil }
             ?? selected.last ?? id)
         noteUserActivity()
-        store.selectSession(active, sidebarSelection: selected)
+        store.openSession(active, sidebarSelection: selected)
         showActive()
         syncSidebarSelection()
         updateTitle()

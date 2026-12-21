@@ -39,6 +39,7 @@ extension AppController {
     func registerInterfaceWidgets(sidebarToggle: OpaquePointer?) {
         interfaceWidgets = [
             .sidebarToggle: sidebarToggle,
+            .snoozed: sidebarRuntime.snoozedButton,
             .recentSessions: recentSessionsButton,
             .scratch: scratchToggleBtn,
             .split: splitToggleBtn,
@@ -62,6 +63,11 @@ extension AppController {
                 "Click a workspace row to expand or collapse",
                 active: settings.workspaceRowClickExpands ?? true,
                 handler: unsafeBitCast(onWorkspaceRowClickExpandsChanged, to: GCallback.self))))
+        let modes = SnoozeWakeMode.allCases
+        adw_preferences_group_add(cast(behavior), W(preferencesCombo(
+            "Snooze wake mode", values: modes.map(\.title),
+            selected: modes.firstIndex(of: settings.effectiveSnoozeWakeMode) ?? 0,
+            handler: unsafeBitCast(onWakeModeChanged, to: GCallback.self))))
         adw_preferences_page_add(cast(page), cast(behavior))
         let windows = preferencesGroup("Multiple Windows")
         adw_preferences_group_add(

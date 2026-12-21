@@ -211,6 +211,8 @@ final class AppController {
         customCommandOrigin = LinuxCustomCommandOrigin(launcher: commandProcessLauncher)
         let store = library.store(for: windowID) ?? AppStore()
         self.store = store
+        store.snoozeWakeDefault = linuxSettingsStore().load().effectiveSnoozeWakeMode
+        store.onSnoozeHeld = { NotificationManager.withdraw(windowID: windowID, sessionID: $0) }
         autoFollowCoordinator = LinuxAutoFollowCoordinator(store: store)
         window = OpaquePointer(adw_application_window_new(APPW(app)))
         attachControllerContext(to: window, windowID: windowID)
@@ -265,6 +267,7 @@ final class AppController {
         gtk_box_append(cast(bottomBar), W(footerFocusFilterButton))
         footerFlaggedButton = footerButton("agterm-flag-symbolic", "Show Flagged Only", onFlaggedToggle)
         gtk_box_append(cast(bottomBar), W(footerFlaggedButton))
+        adw_toolbar_view_add_bottom_bar(sidebarToolbar, W(sidebarRuntime.panel.root))
         adw_toolbar_view_add_bottom_bar(sidebarToolbar, W(bottomBar))
 
         // Content side: header over [search bar (hidden) + deck]. No menu button and no window controls
@@ -283,17 +286,14 @@ final class AppController {
                                              onSidebarToggle, packStart: true)
         installHistoryButtons(in: contentHeader)
         installPreferencesShortcut()
-        // Left-to-right: Recent, Attention | Scratch, Split | Dashboard, Quick; split/scratch gain fill when active.
+        // Left-to-right: Recent, Snoozed, Attention | Scratch, Split | Dashboard, Quick; split/scratch gain fill when active.
         quickToggleBtn = linuxHeaderToggle(contentHeader, "agterm-quick-symbolic", LinuxChromeTooltip.text("Quick Terminal", .quickTerminal), onQuickToggle)
         dashboardButton = linuxHeaderToggle(contentHeader, "agterm-grid-symbolic", LinuxChromeTooltip.text("Dashboard", .dashboard), onDashboardToggle)
         titlebarDividerAfterB = linuxHeaderSeparator(contentHeader)
         splitToggleBtn = linuxHeaderToggle(contentHeader, "agterm-split-symbolic", LinuxChromeTooltip.text("Toggle Split", .toggleSplit), onSplitToggle)
         scratchToggleBtn = linuxHeaderToggle(contentHeader, "agterm-scratch-symbolic", LinuxChromeTooltip.text("Scratch Terminal", .toggleScratch), onScratchToggle)
         titlebarDividerAfterA = linuxHeaderSeparator(contentHeader)
-        attentionButton = linuxHeaderToggle(contentHeader, "agterm-attention-symbolic",
-                                            LinuxChromeTooltip.text("Show sessions that need attention", .showAttention), onAttentionButton)
-        recentSessionsButton = linuxHeaderToggle(contentHeader, "agterm-recent-symbolic",
-                                                 LinuxChromeTooltip.text("Recent Sessions", shortcut: "Ctrl+Tab"), onRecentSessionsButton)
+        installSessionPickers(in: contentHeader)
         registerInterfaceWidgets(sidebarToggle: sidebarToggleBtn)
         installOverlayToggle(in: contentHeader)
         LinuxHudLinkRouter.install(on: window, controller: self)
@@ -366,11 +366,11 @@ final class AppController {
         createWorkspaceFromGUI()
         reconcile()
     }
-    func selectSession(_ id: UUID, userInitiated: Bool = true) {
+    func selectSession(_ id: UUID, userInitiated: Bool = true, reveal: Bool = true) {
         let prev = store.selectedSessionID
         if prev != id { endSearchForSelectionChange() }
         if userInitiated { noteUserActivity() }
-        store.selectSession(id, recordsHistory: userInitiated)
+        store.openSession(id, recordsHistory: userInitiated, reveals: reveal)
         NotificationManager.withdraw(windowID: windowID, sessionID: id)
         showActive()
         syncSidebarSelection()

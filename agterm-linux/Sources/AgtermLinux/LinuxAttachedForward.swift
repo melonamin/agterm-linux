@@ -92,7 +92,7 @@ extension ControlServer {
                         return controller.err("top-level on \(plan.origin.host), but not here: \(refusal.message)")
                     }
                 }
-                if case .scratch = plan.action, plan.index == -1 { store.selectSession(plan.row, recordsHistory: recordsHistory) }
+                if case .scratch = plan.action, plan.index == -1 { store.followSession(plan.row, recordsHistory: recordsHistory) }
                 var result = reply.result ?? ControlResult()
                 result.id = plan.row.uuidString
                 if let receipt = result.restart, let pane = UUID(uuidString: receipt.paneID),
@@ -122,7 +122,7 @@ extension ControlServer {
                     guard response.ok, let local = response.result?.id.flatMap(UUID.init(uuidString:)) else { return response }
                     if convert {
                         store.nest(plan.row, under: local)
-                        store.selectSession(plan.row, recordsHistory: recordsHistory)
+                        store.openSession(plan.row, recordsHistory: recordsHistory)
                     } else if let index = workspace.sessions.firstIndex(where: { $0.id == source.id }) {
                         _ = store.moveSessions([local], toWorkspace: workspace.id, at: index + 1)
                     }

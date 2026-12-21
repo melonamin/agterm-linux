@@ -19,7 +19,7 @@ struct SidebarRevealState {
         if !transientlyExpandedWorkspaceIDs.isEmpty {
             transientlyExpandedWorkspaceIDs.formIntersection(store.workspaces.map(\.id))
         }
-        let selected = store.selectedSessionID
+        let selected = store.selectedSessionID.flatMap { store.suppressesReveal(of: $0) ? nil : $0 }
         switch store.sidebarMode {
         case .tree:
             revealIfSelectionChanged(

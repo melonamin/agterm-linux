@@ -52,6 +52,8 @@ extension AppController {
     /// Progress publishes after coalescing and on expiry, outside the original control or OSC callback.
     func observeSessionProgress() {
         withObservationTracking {
+            // Expiry and blocked episodes can change row visibility without a GTK action.
+            _ = store.snoozeHiddenIDs()
             for workspace in store.workspaces {
                 for session in workspace.sessions { _ = store.shownProgress(of: session) }
             }

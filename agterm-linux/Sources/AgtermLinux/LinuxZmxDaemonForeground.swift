@@ -36,7 +36,11 @@ enum LinuxZmxDaemonForeground {
     /// leader found, or a lookup that fails otherwise, proves nothing.
     static func probe(directory: String, pane: UUID) -> DaemonProbe {
         let name = ZmxSupport.daemonName(for: pane)
-        if let leader = leader(directory: directory, name: name) { return .running(leader: leader) }
+        if let leader = leader(directory: directory, name: name) {
+            guard let stat = try? String(contentsOfFile: "/proc/\(leader)/stat", encoding: .utf8),
+                  let record = LinuxProcessSweeper.record(pid: leader, stat: stat) else { return .unknown }
+            return .running(leader: DaemonShell(pid: leader, started: record.started))
+        }
         return access(directory + "/" + name, F_OK) != 0 && errno == ENOENT ? .absent : .unknown
     }
     static func leader(directory: String, name: String) -> Int32? { snapshot(directory: directory).leader(name: name) }

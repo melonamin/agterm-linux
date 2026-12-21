@@ -159,7 +159,7 @@ extension AppController {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let indexed = pending.items.enumerated().map { (index: $0.offset, item: $0.element) }
         let filtered = fuzzyRank(query: trimmed, items: indexed) { value in
-            value.item.subtitle.map { [value.item.label, $0] } ?? [value.item.label]
+            [value.item.label, value.item.subtitle, value.item.search].compactMap { $0 }
         }
         controlPickRows = filtered.map {
             LinuxControlPickRow(item: $0.item, originalIndex: $0.index, customQuery: nil)

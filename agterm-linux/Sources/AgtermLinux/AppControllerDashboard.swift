@@ -115,7 +115,7 @@ extension AppController {
         cancelPendingDashboardClick()
         guard dashboard.members.contains(member) else { return }
         noteUserActivity()
-        store.selectSession(member.session)
+        store.openSession(member.session)
         if let session = store.session(withID: member.session) {
             session.splitFocused = member.surface == .split
         }

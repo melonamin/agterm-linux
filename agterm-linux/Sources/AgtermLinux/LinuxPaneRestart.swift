@@ -92,9 +92,22 @@ private final class LinuxPaneRestart {
             return finish("live sessions are unavailable for this pane")
         }
         self.config = config
+        waitForAttachment(until: .now.advanced(by: .seconds(10)))
+    }
+
+    private func waitForAttachment(until deadline: ContinuousClock.Instant) {
+        guard stillOwned else { return finish("the pane changed before the restart; nothing was started") }
+        // A newly spawned bare attach can recreate the daemon if we kill its shell before the first role report.
+        if surface.isRealized && ZmxLeadBook.shared.role(pane: identity) == nil {
+            guard ContinuousClock.now < deadline else {
+                return finish("the pane's attachment to its shell could not be confirmed; nothing was changed")
+            }
+            MainTimer.schedule(after: 0.05) { [self] in waitForAttachment(until: deadline) }
+            return
+        }
         let name = daemon, client = client
         Thread.detachNewThread { [self] in
-            let oldPID = Self.shell(name: name, client: client, otherThan: nil, timeout: 5)
+            let oldPID = Self.shell(name: name, client: client, otherThan: nil, timeout: 1)
             let job = oldPID.flatMap { client.foregroundJob(ofShell: $0) }
             runOnMain { MainActor.assumeIsolated { self.killOld(pid: oldPID, job: job) } }
         }
@@ -103,6 +116,9 @@ private final class LinuxPaneRestart {
     private func killOld(pid: Int32?, job: [ProcessRecord]?) {
         guard let pid else { return finish("the pane's shell is not running") }
         guard stillOwned else { return finish("the pane changed before the restart; nothing was started") }
+        guard !surface.isRealized || ZmxLeadBook.shared.role(pane: identity) != nil else {
+            return finish("the pane's attachment to its shell could not be confirmed; nothing was changed")
+        }
         if command == nil {
             let snapshot = gZmxForegroundResolver?.freshSnapshot(timeout: 1)
             switch RestartReplay.resolve(surface.replayObservation(snapshot: snapshot), shell: surface.loginShellName,

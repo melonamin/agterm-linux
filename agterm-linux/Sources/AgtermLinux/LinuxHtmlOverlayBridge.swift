@@ -43,7 +43,7 @@ extension LinuxHtmlOverlayPage {
     func bridgeRequest(_ value: OpaquePointer?, reply: OpaquePointer?) {
         guard let reply else { return }
         guard overlay.source.kind == .file,
-              !closed, let store, let controller, let slot = store.htmlOverlaySlot(id),
+              !closed, let store, let controller, store.htmlOverlay(withID: id) != nil,
               let uri = webkit_web_view_get_uri(cast(webView)).map(String.init(cString:)),
               uri == "about:blank" || uri.hasPrefix("agterm-file://\(id.uuidString.lowercased())/")
                 || uri.hasPrefix("agterm-page://\(id.uuidString.lowercased())/") else {
@@ -64,7 +64,8 @@ extension LinuxHtmlOverlayPage {
               let requestData = try? JSONSerialization.data(withJSONObject: object) else {
             return rejectBridge(reply, "request must come from the file page's main frame")
         }
-        if let record = controller.replicaPages[id], let channel = record.channel,
+        let slot = store.htmlOverlaySlot(id)
+        if let slot, let record = controller.replicaPages[id], let channel = record.channel,
            !(slot.session.content == .page && linuxBridgeAddressesOwnPage(object)) {
             guard let context = jsc_value_get_context(value) else { return rejectBridge(reply, "no JavaScript context") }
             let delivery = LinuxHtmlBridgeReply(reply: reply, context: context)
@@ -78,9 +79,16 @@ extension LinuxHtmlOverlayPage {
             }
             return
         }
-        let page = HtmlBridgePage(window: controller.windowID.uuidString, session: slot.session.id, pane: slot.pane)
+        let decodedRequest: Result<ControlRequest, HtmlBridgeError>
+        if let slot {
+            let page = HtmlBridgePage(window: controller.windowID.uuidString, session: slot.session.id, pane: slot.pane)
+            decodedRequest = HtmlBridge.request(from: requestData, page: page)
+        } else if store.sidebarPanel?.overlay.id == id {
+            let panel = HtmlBridgePanel(window: controller.windowID.uuidString, session: store.selectedSessionID)
+            decodedRequest = HtmlBridge.request(from: requestData, panel: panel)
+        } else { return rejectBridge(reply, "page closed") }
         let request: ControlRequest
-        switch HtmlBridge.request(from: requestData, page: page) {
+        switch decodedRequest {
         case .failure(let error): return rejectBridge(reply, error.message)
         case .success(let decoded): request = decoded
         }

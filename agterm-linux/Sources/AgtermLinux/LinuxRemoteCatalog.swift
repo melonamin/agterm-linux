@@ -21,6 +21,7 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
     private var lookedUp = Set<String>()
     private var redraw: (@MainActor () -> Void)?
     private var notice: OpaquePointer?
+    private var retryButton: OpaquePointer?
     private var leads: [UUID: ZmxLeadAttachment] = [:]
     var controller: AppController? { gWindows[windowID] }
 
@@ -46,6 +47,7 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
 
     func start() {
         guard !stopped else { return }
+        pool.onPauseChange = { [weak mirror] in mirror?.pauseChanged() }
         controller?.store.remoteActions = actions
         actions.onChange = { [weak self] in self?.lookupPending() }
         connect()
@@ -120,6 +122,7 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
         link?.stop(); link = nil
         watchdog?(); watchdog = nil
         mirror.connectionLost(reason)
+        guard !pool.paused else { return }
         let delays: [TimeInterval] = [1, 2, 5, 10, 30]
         let delay = delays[min(attempt, delays.count - 1)]
         attempt += 1
@@ -142,14 +145,14 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
         }
     }
 
-    static func run(_ argv: [String], completion: @escaping @MainActor (RemoteCommandResult) -> Void) {
+    static func run(_ argv: [String], deadline: TimeInterval = 15, completion: @escaping @MainActor (RemoteCommandResult) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = LinuxRemoteCommand.run(argv, deadline: 8)
+            let result = LinuxRemoteCommand.run(argv, deadline: deadline)
             runOnMain { MainActor.assumeIsolated { completion(result) } }
         }
     }
 
-    func runPooled(_ argv: [String], completion: @escaping @MainActor (RemoteCommandResult) -> Void) {
+    func runPooled(_ argv: [String], deadline: TimeInterval = 15, completion: @escaping @MainActor (RemoteCommandResult) -> Void) {
         let slot = pool.leaseOnce()
         LinuxSshPoolRoot.prepare(pool, path: slot.path) { [pool] ready in
             guard ready else {
@@ -158,7 +161,7 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
             }
             var command = argv
             command.insert(contentsOf: ["-o", "ControlPath=" + slot.path], at: 1)
-            Self.run(command) { response in pool.release(slot.user); completion(response) }
+            Self.run(command, deadline: deadline) { response in pool.release(slot.user); completion(response) }
         }
     }
 
@@ -170,7 +173,10 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
             switch actions.prepare(operation) {
             case .refused(let response): completion(response)
             case .ready(let prepared):
-                actions.send(prepared, selectingCreated: select, recordsHistory: recordsHistory, launch: runPooled, completion: completion)
+                let deadline: TimeInterval = if case .restart = prepared.operation { 30 } else { 15 }
+                actions.send(prepared, selectingCreated: select, recordsHistory: recordsHistory, launch: { [self] argv, done in
+                    runPooled(argv, deadline: deadline, completion: done)
+                }, completion: completion)
             }
         }
     }
@@ -235,12 +241,18 @@ final class LinuxRemoteCatalog: RemoteCatalogEffects {
             gtk_widget_add_css_class(W(label), "caption")
             gtk_widget_set_margin_top(W(label), 6)
             gtk_widget_set_margin_bottom(W(label), 6)
+            let button = OpaquePointer(gtk_button_new_with_label("Retry Connection"))
+            AgtermLinux.connect(button, "clicked", unsafeBitCast(retryCatalog, to: GCallback.self))
+            gtk_box_prepend(cast(box), W(button))
+            retryButton = button
             gtk_box_prepend(cast(box), W(label))
             notice = label
         }
+        if let retryButton { gtk_widget_set_visible(W(retryButton), pool.paused ? 1 : 0) }
         if let notice {
-            gtk_label_set_text(notice, state.windowNotice(host: host))
-            gtk_widget_set_visible(W(notice), state == .connected ? 0 : 1)
+            let message = pool.paused ? RemoteCatalogMirror.pausedNotice(host: host) : state.windowNotice(host: host)
+            gtk_label_set_text(notice, message)
+            gtk_widget_set_visible(W(notice), state == .connected && !pool.paused ? 0 : 1)
         }
         controller.reconcile(focusActive: false)
     }
@@ -272,4 +284,8 @@ enum LinuxRemoteCatalogs {
         windows.removeAll()
         try? FileManager.default.removeItem(atPath: LinuxSshPoolRoot.path)
     }
+}
+
+private let retryCatalog: @MainActor @convention(c) (OpaquePointer?, gpointer?) -> Void = { button, _ in
+    _ = controllerForWidget(button)?.reconnectRemoteWindow(window: nil)
 }

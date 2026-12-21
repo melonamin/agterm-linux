@@ -80,10 +80,13 @@ extension AppController {
                             policy: LinuxLaunchSeedPolicy, detached: Bool = false) -> LinuxLaunchSeed {
         switch disposition {
         case .wrapped(let configuration):
+            let captured = session.takePendingForegroundCommand(pane: pane)
+            let pin = session.takePendingRestoreOverride(pane: pane)
+            let durable = pin.map(CommandRestore.pinnedLine) ?? durableCommand(session: session, pane: pane)
             return LinuxLaunchSeed(
                 command: Self.wrappedAttachCommand(
-                    configuration, replay: session.takePendingForegroundCommand(pane: pane),
-                    durable: durableCommand(session: session, pane: pane), denylist: policy.denylist, endsWithCommand: !session.wasRestored,
+                    configuration, replay: pin == nil ? captured : nil,
+                    durable: durable, denylist: policy.denylist, endsWithCommand: pin == nil && !session.wasRestored,
                     detached: detached
                 ),
                 initialInput: nil,
@@ -135,6 +138,7 @@ extension AppController {
         switch disposition {
         case .wrapped(let configuration):
             if policy.runningNames?.contains(configuration.daemonName) == true { return false }
+            if let pin = peekRestoreOverride(session: session, pane: pane) { return CommandRestore.pinnedLine(pin) != nil }
             if let capture = peekCapture(session: session, pane: pane) {
                 return CommandRestore.shouldRestore(argv: capture, denylist: policy.denylist)
             }

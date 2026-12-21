@@ -188,7 +188,8 @@ extension AppController {
         for (element, widget) in interfaceWidgets {
             gtk_widget_set_visible(W(widget), hidden.contains(element) ? 0 : 1)
         }
-        let countA = (hidden.contains(.recentSessions) ? 0 : 1)
+        store.snoozeWakeDefault = settings.effectiveSnoozeWakeMode
+        let countA = (hidden.contains(.recentSessions) ? 0 : 1) + (hidden.contains(.snoozed) ? 0 : 1)
             + ((settings.attentionButtonEnabled ?? false) ? 1 : 0)
         let countB = (hidden.contains(.scratch) ? 0 : 1) + (hidden.contains(.split) ? 0 : 1)
             + (hidden.contains(.overlayToggle) ? 0 : 1)

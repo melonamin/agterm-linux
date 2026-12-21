@@ -201,7 +201,7 @@ struct LinuxControlDispatcher {
         case .sessionDuplicate:
             return actions.duplicateSession(request.target, window: request.args?.window)
         case .sessionSelect:
-            return actions.selectSession(request.target, window: request.args?.window)
+            return actions.selectSession(request.target, window: request.args?.window, reveal: request.args?.noReveal != true)
         case .sessionGo:
             guard let dir = (request.args?.to).flatMap(SessionNavigation.init(wire:)) else {
                 return ControlResponse(ok: false, error: "session.go requires --to next|prev|first|last|next-attention|prev-attention|back|forward|N")

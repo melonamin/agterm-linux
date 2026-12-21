@@ -14,7 +14,9 @@ enum LinuxSshPoolRoot {
     }()
 
     static func prepare(_ pool: SshConnectionPool, path: String, completion: @escaping @MainActor (Bool) -> Void) {
-        pool.ready(path, launch: { argv, done in LinuxRemoteCatalog.run(argv) { done($0.status) } }, completion: completion)
+        pool.ready(path, launch: { argv, done in
+            LinuxRemoteCatalog.run(argv, deadline: argv.first == "/bin/sh" ? 120 : 15) { done($0.status) }
+        }, completion: completion)
     }
 }
 

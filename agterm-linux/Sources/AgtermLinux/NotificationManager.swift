@@ -15,6 +15,9 @@ enum NotificationManager {
     /// Post a banner. A pane-qualified target is both the click target and the coalescing identity.
     @MainActor static func send(title: String, body: String, target: String? = nil) {
         guard bannersEnabled else { return }
+        if let target, let identity = TerminalNotification.parseIdentity(target),
+           let store = gWindows[identity.windowID]?.store, let row = store.session(withID: identity.sessionID),
+           store.snoozeHoldsDelivery(row) { return }
         guard let app = gApp else { sendViaNotifySend(title: title, body: body); return }
         let n = g_notification_new(title.isEmpty ? "agterm" : title)
         body.withCString { g_notification_set_body(n, $0) }

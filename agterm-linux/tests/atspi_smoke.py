@@ -1820,6 +1820,10 @@ def verify_upstream_control_parity(env):
         add_sessions(6, "shifted", "--before", buried_id)
         wait_for(lambda: buried_workspace_count() == expected,
                  "the displacement inserts never reached the folded workspace")
+        control_json(env, "session", "select", "--target", buried_id, "--no-reveal",
+                     "--window", window_id, "--json")
+        assert any(item["id"] == buried_id and item["active"] for item in workspace_node()["sessions"])
+        assert sidebar_session_row(app, "buried-target") is None, "--no-reveal expanded the workspace"
         control_json(env, "session", "select", "--target", buried_id,
                      "--window", window_id, "--json")
         wait_for(lambda: row_selected(app, "buried-target"),
@@ -5768,7 +5772,13 @@ def verify_session_pickers(env, state):
             lambda: actionable(app, "Show sessions that need attention (Ctrl+Shift+I)"),
             "Attention button is missing or not actionable",
         )
-        activate(actionable(app, "Show sessions that need attention (Ctrl+Shift+I)"))
+        config = os.path.join(state, "config")
+        os.makedirs(config, exist_ok=True)
+        with open(os.path.join(config, "keymap.conf"), "w", encoding="utf-8") as target:
+            target.write("map ctrl+alt+i show_attention\n")
+        control_json(env, "keymap", "reload", "--json")
+        activate(wait_for(lambda: actionable(app, "Show sessions that need attention (Ctrl+Alt+I)"),
+                          "attention tooltip did not follow the reloaded keymap"))
 
         def attention_row(prefix):
             """The INNERMOST match. The attention toggle is un-labelled, so GTK4 derives its name from
@@ -7417,6 +7427,18 @@ def verify_control_picker(env):
         wait_for(lambda: not named(app, "Select", role="frame"), "answered picker stayed open")
 
         opened = raw_control_json(env, {
+            "cmd": "pick.open", "args": {"items": [{"id": "a", "label": "Alpha", "search": "alias"},
+                                                  {"id": "b", "label": "Beta"}], "query": "alias"},
+        })
+        assert opened["ok"], opened
+        picker = wait_for(lambda: named(app, "Select", role="frame"), "alias picker did not open")
+        wait_for(lambda: palette_row_labels(picker) == [["Alpha"]], "hidden search failed or leaked into labels")
+        press_return(process.pid, window_title="Select")
+        wait_for(lambda: not named(app, "Select", role="frame"), "alias picker stayed open")
+        picked = raw_control_json(env, {"cmd": "pick.result", "target": opened["result"]["id"]})
+        assert picked["result"]["pick"]["id"] == "a", picked
+
+        opened = raw_control_json(env, {
             "cmd": "pick.open", "args": {"items": [], "allowCustom": True, "query": "free answer"},
         })
         assert opened["ok"], opened
@@ -7517,7 +7539,7 @@ def main():
         failures = []
         scenarios = (
             "normal", "upstream-controls", "upstream-v0391", "upstream-v0400", "upstream-v0411", "upstream-v0430", "sidebar-v0400", "links-v0400", "remote-v0391", "html-overlay", "overlay-visual", "live-restart", "live-fish-restart", "live-command-restart",
-            "v0430-gui", "v0430-input", "v0430-sidebar", "v0441", "v0472", "live-wait-output", "live-control-memory", "live-scratch",
+            "v0430-gui", "v0430-input", "v0430-sidebar", "v0441", "v0472", "v0480", "live-wait-output", "live-control-memory", "live-scratch",
             "v0441-audit-gui", "v0441-audit-live", "v0441-audit-transfers", "v0441-audit-pages", "v0441-audit-capture",
             "startup-environment",
             "dashboard-modal", "context-menu",
@@ -7623,6 +7645,9 @@ def main():
         elif scenario == "upstream-v0411":
             from atspi_v0411 import verify_v0411
             verify_v0411(env, state)
+        elif scenario == "v0480":
+            from atspi_v0480 import verify_v0480
+            verify_v0480(env, state)
         elif scenario == "v0472":
             from atspi_v0472 import verify_v0472
             verify_v0472(env, state)

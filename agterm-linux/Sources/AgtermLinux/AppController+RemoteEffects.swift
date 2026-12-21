@@ -67,7 +67,7 @@ extension AppController {
                 self?.reconcile(focusActive: false)
             },
             sound: { [weak self] sound in
-                guard self?.store.session(withID: id) != nil,
+                guard let store = self?.store, let row = store.session(withID: id), !store.snoozeHoldsDelivery(row),
                       let name = sound.name ?? linuxSettingsStore().load().blockedStatusSoundName, !name.isEmpty else { return }
                 StatusSoundPlayer.shared.play(name)
             },

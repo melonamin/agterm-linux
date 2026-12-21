@@ -47,10 +47,9 @@ struct LinuxLaunchSeedLatchTests {
     @Test("restore.set names the launch mode, not the configured one, for set and none")
     func restorePinNoticeReadsLaunchMode() {
         for pin in [ControlRestoreOverride.pin("make watch"), .pinNone] {
-            #expect(AppController.restorePinNotice(pin, launchMode: .live)
-                == "saved for rerun mode; active restore mode is live")
+            #expect(AppController.restorePinNotice(pin, launchMode: .live) == nil)
             #expect(AppController.restorePinNotice(pin, launchMode: .none)
-                == "saved for rerun mode; active restore mode is none")
+                == "saved for rerun and live modes; active restore mode is none")
             #expect(AppController.restorePinNotice(pin, launchMode: .rerun) == nil)
         }
         #expect(AppController.restorePinNotice(.unpin, launchMode: .live) == nil)

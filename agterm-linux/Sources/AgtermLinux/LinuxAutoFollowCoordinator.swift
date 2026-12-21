@@ -187,7 +187,8 @@ extension AppController {
             app: tree.app,
             liveReset: tree.liveReset, indexUnsaved: tree.indexUnsaved, snapshotUnsaved: tree.snapshotUnsaved,
             linkOpenMode: tree.linkOpenMode, sidebarDensity: tree.sidebarDensity,
-            sidebarWorkspaceWeight: tree.sidebarWorkspaceWeight, canGoBack: tree.canGoBack, canGoForward: tree.canGoForward
+            sidebarWorkspaceWeight: tree.sidebarWorkspaceWeight, canGoBack: tree.canGoBack, canGoForward: tree.canGoForward,
+            sidebarPanel: tree.sidebarPanel, snoozeWakeMode: tree.snoozeWakeMode
         )
     }
 

@@ -168,14 +168,8 @@ extension AppController: ControlActions {
         }
     }
     func selectSession(_ target: String?, window: String?) -> ControlResponse {
-        switch resolveSessionResponse(target) {
-        case .failure(let response): return response
-        case .success(let id):
-            selectSession(id, userInitiated: false)
-            return ok(id)
-        }
+        selectSession(target, window: window, reveal: true)
     }
-
     func goSession(window: String?, direction: SessionNavigation) -> ControlResponse {
         if let error = store.navigationError(direction) { return err(error) }
         navigate(direction, userInitiated: false)
@@ -227,9 +221,8 @@ extension AppController: ControlActions {
         switch resolveNamedWorkspaceResponse(target) {
         case .failure(let response): return response
         case .success(let id):
-            if let first = store.workspaces.first(where: { $0.id == id })?.sessions.first {
-                selectSession(first.id, userInitiated: false)
-            }
+            _ = store.selectWorkspace(id, recordsHistory: false)
+            reconcile()
             return ok(id)
         }
     }
@@ -401,10 +394,9 @@ extension AppController: ControlActions {
                 return err("blocked status owned by pane \(owner.rawValue)")
             }
             let blockedDefault = wasBlocked ? nil : linuxSettingsStore().load().blockedStatusSoundName
-            if let sound = update.status.effectiveSound(perCall: update.sound, blockedDefault: blockedDefault) {
-                let forwarded = store.session(withID: id).map {
-                    store.presentStatusSoundRemotely(PresentationSound(name: update.sound == nil ? nil : sound), in: $0, pane: pane)
-                } ?? false
+            if let session = store.session(withID: id), !store.snoozeHoldsDelivery(session),
+               let sound = update.status.effectiveSound(perCall: update.sound, blockedDefault: blockedDefault) {
+                let forwarded = store.presentStatusSoundRemotely(PresentationSound(name: update.sound == nil ? nil : sound), in: session, pane: pane)
                 if !forwarded { StatusSoundPlayer.shared.play(sound) }
             }
             syncSidebar()
@@ -466,7 +458,7 @@ extension AppController: ControlActions {
                 store.replaceScratch(id, emitVisibility: !replacingVisible)
                 session.scratchCommand = command
             }
-            if want, follow, store.selectedSessionID != id { store.selectSession(id, recordsHistory: false) }
+            if want, follow, store.selectedSessionID != id { store.followSession(id) }
             if want != session.scratchActive {
                 store.toggleScratch(id, emitVisibility: !replacingVisible)
             }
@@ -568,6 +560,7 @@ extension AppController: ControlActions {
             let expanded = store.dashboardMembers(for: resolved, limit: DashboardLayout.maxCells)
             guard !expanded.members.isEmpty else { return err("no dashboard sessions resolved") }
             members = expanded.members
+            for member in members { store.wakeForOpen(member.session) }
             if !unresolved.isEmpty { notes.append("unresolved: \(unresolved.joined(separator: ", "))") }
             if expanded.dropped > 0 {
                 notes.append("dropped \(expanded.dropped) pane(s) beyond the \(DashboardLayout.maxCells)-cell limit")
@@ -640,6 +633,9 @@ extension AppController: ControlActions {
                                                                             firingIsFocused: false,
                                                                             appActive: false))
             syncSidebar()
+            if let session = store.session(withID: id), store.snoozeHoldsDelivery(session) {
+                return ControlResponse(ok: true, result: ControlResult(id: id.uuidString, text: ControlNotify.snoozedNote))
+            }
             let target = TerminalNotification.identity(windowID: windowID, sessionID: id, pane: .main)
             NotificationManager.send(title: effectiveTitle, body: body, target: target)
             return ok(id)

@@ -41,7 +41,7 @@ Code layout:
 
 ### Linux feature parity and platform differences
 
-The `linux-port` branch carries the upstream v0.47.2 terminal model and control protocol, including
+The `linux-port` branch carries the upstream v0.48.0 terminal model and control protocol, including
 split/scratch/overlay terminals, Quick terminal input and read-back, terminal zoom, fullscreen,
 recently closed sessions with grouped undo, light/dark themes, configurable toolbar and sidebar text,
 recent-session and attention popovers, agent status in the multi-session dashboard, stable pane status
@@ -60,6 +60,16 @@ For scripted closes, `session close --expect-companions` checks the expected com
 The sidebar shows OSC 9;4 progress and `agtermctl session progress set 35`.
 Read progress and navigation availability with `agtermctl tree --json`.
 Change workspace name weight in Preferences or with `agtermctl sidebar workspace-weight bold`.
+
+Use the sidebar context menu or `agtermctl session snooze --for 4h` to park a running session and mute its alerts.
+Choose the default wake mode under Preferences ▸ Interface, then use Go to Snoozed or `session unsnooze` to bring a session back.
+A remote session's snooze applies to the viewing window. The origin keeps its own alert settings.
+Use `session select --no-reveal` to leave the sidebar folded and `pick` item `search` strings for hidden search terms.
+
+`agtermctl sidebar panel open --html FILE` docks a trusted file above the sidebar footer.
+Add `--all-windows` to open it in every current window. Panel commands default to the selection in their own window.
+`agtermctl session overlay page` reads the local WebKitGTK document. Use `--text` for rendered text or `--json` for the address and title.
+After an SSH agent refusal, use Retry Connection, `session reconnect` or `window remote reconnect` to resume.
 
 Preferences ▸ Phones manages SSH pairing, inactivity and optional sharing of the terminal theme and cursor.
 Select a local terminal before choosing Add Phone.

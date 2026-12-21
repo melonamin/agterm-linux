@@ -260,12 +260,9 @@ final class LinuxHtmlOverlayPage {
         if let path = overlay.source.imagePath ?? overlay.source.markdownPath ?? overlay.source.textPath ?? overlay.source.linuxDocumentPath { return URL(fileURLWithPath: path) }
         if let raw = webkit_web_view_get_uri(cast(webView)), let url = URL(string: String(cString: raw)),
            url.scheme == HtmlSource.replicaScheme { return URL(fileURLWithPath: url.path) }
-        if case .file(let path, let grantRoot) = overlay.source {
-            guard let grantRoot, let current = webkit_web_view_get_uri(cast(webView)),
-                  let uri = URLComponents(string: String(cString: current)), uri.scheme == "agterm-file" else {
-                return URL(fileURLWithPath: path)
-            }
-            return URL(fileURLWithPath: grantRoot).appendingPathComponent(String(uri.path.dropFirst()))
+        if case .file = overlay.source {
+            let current = webkit_web_view_get_uri(cast(webView)).map { String(cString: $0) }
+            return URL(fileURLWithPath: overlay.source.linuxPageAddress(current ?? ""))
         }
         if let current = webkit_web_view_get_uri(cast(webView)), let url = URL(string: String(cString: current)),
            url.scheme == "http" || url.scheme == "https" { return url }
@@ -359,7 +356,7 @@ final class LinuxHtmlOverlayPage {
     }
 
     private func refreshToolbar() {
-        if let strip { gtk_widget_set_visible(W(strip), overlay.chromeless ? 0 : 1) }
+        if let strip { gtk_widget_set_visible(W(strip), overlay.chromeless || store?.sidebarPanel?.overlay.id == id ? 0 : 1) }
         if let slot = store?.htmlOverlaySlot(id) {
             if let current = slot.pane.flatMap({ slot.session.paneOverlay($0)?.html }) ?? slot.session.htmlOverlay {
                 overlay = current

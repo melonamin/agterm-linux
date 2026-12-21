@@ -84,7 +84,7 @@ extension AppController {
         let client = RemotePresentationClient(argv: argv, presentationVersion: observer ? PresentationCodec.version : binding.presentationVersion,
                                               transport: transport,
                                               effects: observer ? membershipEffects(for: session.id) : remoteEffects(for: session.id),
-                                              observer: observer, acceptsFiles: true)
+                                              observer: observer, acceptsFiles: true, firstFrameAfter: 120)
         remoteClients[session.id] = client
         client.start()
     }

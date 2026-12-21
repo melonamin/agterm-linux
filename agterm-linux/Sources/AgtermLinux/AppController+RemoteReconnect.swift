@@ -66,24 +66,28 @@ extension AppController {
                 continue
             }
             let expected = (session.paneIdentity == pane ? session.surface : session.splitSurface) as? GhosttySurface
-            Thread.detachNewThread { [weak owner] in
-                let result = LinuxRemoteCommand.run(argv, deadline: 10)
-                runOnMain {
-                    MainActor.assumeIsolated {
-                        guard let self = owner,
-                              let held = self.store.session(withID: entry.session) ?? self.store.pendingCloseSession(withID: entry.session),
-                              (held.paneIdentity == pane ? held.surface : held.splitSurface) === expected,
-                              let entry = book.finished(pane: pane, ok: result.status == 0,
-                                                                  stderr: result.stderr, now: Date()) else { return }
-                        guard let session = self.store.session(withID: entry.session),
-                              let surface = (session.paneIdentity == pane ? session.surface : session.splitSurface) as? GhosttySurface,
-                              self.reattachPane(surface, claim: false, cover: entry.cover, reclaim: entry.reclaim) else {
-                            book.wait(pane: pane, session: entry.session, host: entry.host, cover: entry.cover, reclaim: entry.reclaim, now: Date())
-                            return
-                        }
-                        self.store.remotePaneResumed(pane, forSession: entry.session)
-                    }
+            let catalogOwned = session.remotePresentation?.binding.catalogOwned == true
+            let complete: @MainActor (RemoteCommandResult) -> Void = { [weak owner] result in
+                guard let entry = book.finished(pane: pane, ok: result.status == 0, stderr: result.stderr, now: Date()),
+                      let owner else { return }
+                guard let row = owner.store.session(withID: entry.session),
+                      !catalogOwned || owner.store.catalogState == .connected,
+                      let surface = (row.paneIdentity == pane ? row.surface : row.splitSurface) as? GhosttySurface,
+                      surface === expected,
+                      owner.reattachPane(surface, claim: false, cover: entry.cover, reclaim: entry.reclaim) else {
+                    book.wait(pane: pane, session: entry.session, host: entry.host, cover: entry.cover, reclaim: entry.reclaim, now: Date())
+                    return
                 }
+                owner.store.remotePaneResumed(pane, forSession: entry.session)
+            }
+            if catalogOwned {
+                guard let catalog = LinuxRemoteCatalogs.windows[owner.windowID] else {
+                    book.cancel(pane: pane)
+                    continue
+                }
+                catalog.runPooled(argv, deadline: 10, completion: complete)
+            } else {
+                LinuxRemoteCatalog.run(argv, deadline: 10, completion: complete)
             }
         }
     }
@@ -125,5 +129,30 @@ private let onReconnectNoteClicked: @MainActor @convention(c)
         guard let data else { return }
         let surface = Unmanaged<GhosttySurface>.fromOpaque(data).takeUnretainedValue()
         surface.controller?.retryRemotePaneClicked(surface)
+    }
+}
+
+extension AppController {
+    func reconnectSession(_ target: String?, window: String?) -> ControlResponse {
+        switch resolveSessionResponse(target) {
+        case .failure(let response): return response
+        case .success(let id):
+            if let pool = LinuxRemoteCatalogs.windows[windowID]?.pool, pool.paused {
+                return err("the window's logins to \(pool.host) are paused after the SSH agent refused one: run window remote reconnect \(windowID)")
+            }
+            guard remoteClients[id]?.reconnect() == true else { return err("session has no stream to its origin to reconnect") }
+            return ok(id)
+        }
+    }
+
+    func reconnectRemoteWindow(window: String?) -> ControlResponse {
+        guard let catalog = LinuxRemoteCatalogs.windows[windowID] else { return err("window.remote.reconnect requires a remote window") }
+        if case .refused(let reason) = store.catalogState { return err(reason) }
+        catalog.pool.resume()
+        if catalog.mirror.state != .connected { catalog.connect() }
+        for client in remoteClients.values { client.retryNow(); client.tick() }
+        RemoteReconnectBook.shared.retryNow(sessions: Set(store.workspaces.flatMap(\.sessions).map(\.id)), now: Date())
+        tickReconnects()
+        return ok()
     }
 }

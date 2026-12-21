@@ -49,7 +49,9 @@ extension AppController {
                                             remoteWindow: store.isRemoteWindow,
                                             remoteConnected: remoteActions?.mirror.state == .connected,
                                             activeWorkspaceIsRoot: store.isCurrentWorkspaceRoot,
-                                            hasRootWorkspace: store.rootWorkspace != nil)
+                                            hasRootWorkspace: store.rootWorkspace != nil,
+                                            hasSnoozed: !library.snoozedAcrossWindows.isEmpty,
+                                            hasNavigableSessions: !store.navigableRecentSessions(limit: 1).isEmpty)
         return (context, recent)
     }
 
@@ -132,6 +134,9 @@ extension AppController {
     /// mapping in agtermCore, and a second copy could silently drift from it.
     func paletteRun(for cmd: PaletteCommand) -> () -> Void {
         switch cmd {
+        case .goToSnoozed: return { self.showSnoozed() }
+        case .snooze1h, .snooze4h, .snooze8h, .snooze1d, .snooze2d, .snooze1w:
+            return { self.snoozeSelected(cmd.snoozePreset) }
         case .newCompanion: return { self.newCompanionFromGUI() }
         case .duplicateCompanion: return { self.newCompanionFromGUI(duplicate: true) }
         case .toggleOverlay: return { _ = self.setSessionOverlayVisibility(nil, window: nil, pane: nil, mode: .toggle) }

@@ -75,6 +75,7 @@ final class LinuxHtmlOverlayRegistry {
     }
 
     func releasePages(in store: AppStore) {
+        if let panel = store.sidebarPanel { release(panel.overlay.id) }
         for session in store.workspaces.flatMap(\.sessions) {
             if let page = session.htmlOverlay { release(page.id) }
             for pane in OverlayPane.allCases {
@@ -88,7 +89,7 @@ final class LinuxHtmlOverlayRegistry {
     }
 
     func refreshVisibility(in store: AppStore, selected: UUID?, covered: Bool) {
-        for (id, page) in pages {
+        for (id, page) in pages where page.store === store && store.sidebarPanel?.overlay.id != id {
             guard let slot = store.htmlOverlaySlot(id) else {
                 page.setOnScreen(false)
                 continue

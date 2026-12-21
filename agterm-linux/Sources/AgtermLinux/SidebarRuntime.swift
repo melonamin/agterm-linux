@@ -69,6 +69,9 @@ final class SectionWidgets {
 /// `windowWillClose` before `blinkPhase.cancel()`, so no later resync can reach a destroyed tree.
 @MainActor
 final class SidebarRuntime {
+    var snoozedButton: OpaquePointer?
+    var pickingSnoozed = false
+    lazy var panel = LinuxSidebarPanel()
     var historyBack: OpaquePointer?
     var historyForward: OpaquePointer?
     var transientParentIDs: Set<UUID> = []

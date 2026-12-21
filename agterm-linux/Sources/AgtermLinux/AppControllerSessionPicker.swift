@@ -257,10 +257,33 @@ extension AppController {
 
     /// Open the mouse-accessible twin of the Ctrl-Tab MRU switcher or attention palette.
     /// These are interactive-only popovers, so no control-socket command is meaningful.
-    func showSessionPicker(attention: Bool, anchor: OpaquePointer?) {
+    func installSessionPickers(in contentHeader: OpaquePointer?) {
+        attentionButton = linuxHeaderToggle(contentHeader, "agterm-attention-symbolic",
+                                            LinuxChromeTooltip.text("Show sessions that need attention", .showAttention), onAttentionButton)
+        sidebarRuntime.snoozedButton = linuxHeaderToggle(contentHeader, "weather-clear-night-symbolic", "Go to Snoozed", onSnoozedButton)
+        recentSessionsButton = linuxHeaderToggle(contentHeader, "agterm-recent-symbolic",
+                                                 LinuxChromeTooltip.text("Recent Sessions", shortcut: "Ctrl+Tab"), onRecentSessionsButton)
+    }
+
+    func refreshSessionPickerShortcuts() {
+        func update(_ button: OpaquePointer?, _ title: String, _ action: BuiltinAction) {
+            guard let button else { return }
+            let tooltip = resolvedChord(for: action).map { LinuxChromeTooltip.text(title, shortcut: LinuxChromeTooltip.label($0)) }
+            gtk_widget_set_tooltip_text(W(button), tooltip ?? title)
+        }
+        update(attentionButton, "Show sessions that need attention", .showAttention)
+        update(sidebarRuntime.snoozedButton, "Go to Snoozed", .goToSnoozed)
+    }
+
+    func showSessionPicker(attention: Bool, anchor: OpaquePointer?, snoozed: Bool = false) {
         guard let anchor else { return }
         let entries: [(windowID: UUID, session: Session, subtitle: String)]
-        if attention {
+        if snoozed {
+            entries = library.snoozedAcrossWindows.map {
+                let detail = [library.snoozedSubtitle($0), library.snoozedReturn($0)?.text].compactMap { $0 }.joined(separator: " · ")
+                return ($0.window.id, $0.session, detail)
+            }
+        } else if attention {
             entries = library.attentionAcrossWindows.map {
                 ($0.window.id, $0.session, library.attentionSubtitle($0))
             }
@@ -284,6 +307,7 @@ extension AppController {
         }
         sessionPickerPopover = popover
         sessionPickerShowsAttention = attention
+        sidebarRuntime.pickingSnoozed = snoozed
         sessionPickerSuppressesAutoFollow = true
         suppressAutoFollow()
         gtk_widget_set_parent(W(popover), W(anchor))
@@ -368,7 +392,7 @@ extension AppController {
         let hasOther = !store.navigableRecentSessions(limit: 1).isEmpty
         gtk_widget_set_sensitive(W(button), hasOther ? 1 : 0)
         gtk_widget_set_opacity(W(button), hasOther ? 1 : 0.35)
-        if !hasOther, sessionPickerPopover != nil, !sessionPickerShowsAttention {
+        if !hasOther, !sidebarRuntime.pickingSnoozed, sessionPickerPopover != nil, !sessionPickerShowsAttention {
             dismissSessionPicker(refocus: refocusOnDismiss)
         }
     }
@@ -391,6 +415,12 @@ extension AppController {
                 return
             }
             selectAttention(windowID: targetWindow, sessionID: id)
+        } else if targetWindow != windowID {
+            guard let owner = gWindows[targetWindow] else { return }
+            gtk_window_present(WIN(owner.windowPointer))
+            library.frontmostWindowID = targetWindow
+            owner.selectSession(id)
+            return
         } else {
             selectSession(id)
         }
@@ -427,6 +457,7 @@ extension AppController {
         resyncBlinkPhase()
         sessionPickerPopover = nil
         sessionPickerShowsAttention = false
+        sidebarRuntime.pickingSnoozed = false
         sessionPickerContexts.removeAll()
         if sessionPickerSuppressesAutoFollow {
             sessionPickerSuppressesAutoFollow = false

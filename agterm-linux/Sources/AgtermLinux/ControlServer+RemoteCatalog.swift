@@ -75,7 +75,7 @@ extension ControlServer {
             } else { operation = request.cmd == .recentOpen ? .reopenRecent(request.target) : .clearRecent }
             switch catalog.actions.prepare(operation) {
             case .refused(let response): completion(response)
-            case .ready(let prepared): catalog.actions.send(prepared, launch: catalog.runPooled, completion: completion)
+            case .ready(let prepared): catalog.actions.send(prepared, launch: { catalog.runPooled($0, completion: $1) }, completion: completion)
             }
         case .recentList:
             guard let argv = try? RemoteSession.controlCommand(host: catalog.host, arguments: ["recent", "list"]) else {

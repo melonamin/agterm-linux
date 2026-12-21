@@ -28,6 +28,22 @@ struct LinuxPresentationTransportTests {
         link.stop()
     }
 
+    @Test("an agent refusal waits for both stderr markers and exit status after stdout closes")
+    @MainActor
+    func refusedLogin() {
+        var closed: String?
+        let link = LinuxPresentationTransport().open(
+            ["/bin/sh", "-c", "exec 1>&-; sleep 0.05; echo 'agent refused operation' >&2; echo 'Permission denied (publickey)' >&2; exit 255"],
+            onLine: { _ in }, onClose: { closed = $0 })
+        let deadline = Date().addingTimeInterval(5)
+        while closed == nil && Date() < deadline {
+            while g_main_context_iteration(nil, 0) != 0 {}
+            usleep(10_000)
+        }
+        #expect(closed == RemotePresentationConnection.agentRefusedReason)
+        link.stop()
+    }
+
     @Test("a full child pipe drains a short nonblocking write")
     @MainActor
     func backpressure() {

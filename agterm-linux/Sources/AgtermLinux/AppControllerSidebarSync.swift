@@ -169,6 +169,7 @@ extension AppController {
     func syncSidebar(force: Bool = false, preferMoving: Set<UUID> = []) {
         guard sidebarRuntime.syncGate.enter() else { return }
         defer { sidebarRuntime.syncGate.exit() }
+        sidebarRuntime.panel.sync(self)
         for session in store.workspaces.flatMap(\.sessions) { applyOverlayVisibility(session) }
         runSidebarSyncPass(force: force, preferMoving: preferMoving)
         // Drain what re-entered, unforced — both forced callers are top-level.
@@ -188,9 +189,10 @@ extension AppController {
     /// owns that derivation, so the host-free tests exercise the shipped one.
     private func prepareSidebarSnapshot(settings: AppSettings) -> (SidebarSnapshot, Set<UUID>) {
         let expanded = sidebarRuntime.reveal.syncedExpansion(store: store)
-        if sidebarRuntime.lastParentRevealedSelection != store.selectedSessionID {
-            sidebarRuntime.lastParentRevealedSelection = store.selectedSessionID
-            if store.sidebarMode == .tree, let parent = store.activeSession?.parentID {
+        let selected = store.selectedSessionID.flatMap { store.suppressesReveal(of: $0) ? nil : $0 }
+        if sidebarRuntime.lastParentRevealedSelection != selected {
+            sidebarRuntime.lastParentRevealedSelection = selected
+            if selected != nil, store.sidebarMode == .tree, let parent = store.activeSession?.parentID {
                 sidebarRuntime.transientParentIDs.insert(parent)
             }
         }

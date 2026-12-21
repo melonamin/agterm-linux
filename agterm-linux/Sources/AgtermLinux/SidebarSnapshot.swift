@@ -110,12 +110,12 @@ extension SidebarSnapshot {
         let flaggedMode = store.sidebarMode == .flagged
         let flaggedTree = flaggedMode && settings.effectiveFlaggedViewLayout == .tree
         let flaggedView = flaggedMode && !flaggedTree
-        let builder = SidebarSnapshotBuilder(store: store, settings: settings,
+        let builder = SidebarSnapshotBuilder(store: store, hidden: store.snoozeHiddenIDs(), settings: settings,
                                              flaggedView: flaggedView, renamingID: renaming?.id, expandedParentIDs: expandedParentIDs)
         var snapshot = SidebarSnapshot()
         if flaggedTree {
             snapshot.sections = store.displayWorkspaces.compactMap { workspace in
-                let flagged = workspace.sessions.filter(\.flagged)
+                let flagged = workspace.sessions.filter { $0.flagged && !builder.hidden.contains($0.id) }
                 guard !flagged.isEmpty else { return nil }
                 if workspace.isRoot {
                     return builder.section(key: .workspace(workspace.id), header: nil,
@@ -173,6 +173,7 @@ extension SidebarSnapshot {
 @MainActor
 private struct SidebarSnapshotBuilder {
     let store: AppStore
+    let hidden: Set<UUID>
     let settings: AppSettings
     let flaggedView: Bool
     let renamingID: UUID?
@@ -181,7 +182,8 @@ private struct SidebarSnapshotBuilder {
     func section(key: SidebarSnapshot.Section.Key,
                  header: SidebarSnapshot.HeaderContent?, sessions: [Session],
                  expanded: Bool, showsHint: Bool) -> SidebarSnapshot.Section {
-        SidebarSnapshot.Section(
+        let sessions = sessions.filter { !hidden.contains($0.id) }
+        return SidebarSnapshot.Section(
             key: key, expanded: expanded, showsHint: showsHint, header: header,
             rows: sessions.map(\.id),
             content: Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, rowContent($0)) }))

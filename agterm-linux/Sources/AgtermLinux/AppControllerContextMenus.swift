@@ -21,7 +21,7 @@ extension AppController {
         if !store.sidebarSelectionIDs.contains(sid) {
             // This path bypasses `selectSession`, so it owes its end-search convention.
             endSearchForSelectionChange()
-            store.selectSession(sid, sidebarSelection: [sid])
+            store.openSession(sid, sidebarSelection: [sid])
             sidebarSelectionAnchor = sid
             syncSidebarSelection()
             // `focus: false`: a grab here re-enters the sidebar sync, which can free the row this function
@@ -44,6 +44,18 @@ extension AppController {
         let sessions = targets.compactMap { store.session(withID: $0) }
         let suffix = targets.count > 1 ? " \(targets.count) Sessions" : ""
         let menu = LinuxMenu()
+        if sessions.count == 1, let session = sessions.first, session.remoteHost != nil {
+            menu.section { section in
+                section.item("Retry Connection") { [weak self] in
+                    guard let self else { return }
+                    dismissContextMenu()
+                    if LinuxRemoteCatalogs.windows[windowID] != nil { _ = reconnectRemoteWindow(window: nil) } else {
+                        _ = reconnectSession(session.id.uuidString, window: nil)
+                    }
+                }
+            }
+        }
+        menu.section { appendSnoozeItems(to: $0, targets: targets) }
         menu.section { section in appendCompanionItems(to: section, targets: targets) }
         if targets.count == 1 {
             menu.section { section in

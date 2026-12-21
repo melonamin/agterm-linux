@@ -30,7 +30,7 @@ extension AppController {
             return err(failure.message(pane: options.pane))
         }
         _ = LinuxHtmlOverlayRegistry.shared.page(for: overlay, controller: self, backgroundColor: options.backgroundColor)
-        if options.follow { selectSession(id, userInitiated: false) }
+        if options.follow, store.followSession(id) { reconcile() }
         reconcile()
         return ControlResponse(ok: true, result: ControlResult(id: id.uuidString, pageID: overlay.id.uuidString))
     }

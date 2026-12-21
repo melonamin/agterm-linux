@@ -64,7 +64,9 @@ extension AppController {
 
     func moveHtmlRoot(_ root: OpaquePointer, into stack: OpaquePointer?) {
         if let parent = gtk_widget_get_parent(W(root)) {
-            if htmlSessionFrames.values.contains(OpaquePointer(parent)) {
+            if OpaquePointer(parent) == sidebarRuntime.panel.root {
+                gtk_box_remove(cast(sidebarRuntime.panel.root), W(root))
+            } else if htmlSessionFrames.values.contains(OpaquePointer(parent)) {
                 gtk_frame_set_child(cast(OpaquePointer(parent)), nil)
             } else if sessionStacks.values.contains(OpaquePointer(parent)) {
                 gtk_stack_remove(OpaquePointer(parent), W(root))

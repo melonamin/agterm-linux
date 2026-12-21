@@ -209,7 +209,7 @@ extension AppController {
 
     /// Names the launch-latched mode, as upstream does, never the configured one.
     nonisolated static func restorePinNotice(_ pin: ControlRestoreOverride, launchMode: RestoreMode) -> String? {
-        guard pin != .unpin, launchMode != .rerun else { return nil }
-        return "saved for rerun mode; active restore mode is \(launchMode.rawValue)"
+        guard pin != .unpin, launchMode == .none else { return nil }
+        return "saved for rerun and live modes; active restore mode is none"
     }
 }

@@ -46,6 +46,13 @@ def verify_restart_v0351(env, state):
                                  for row in sessions()), "config edit changed this app run's Live shell identity")
             print("OK: Ghostty included command overrides password shell and remains latched", flush=True)
 
+        fresh = request("session.new", args={"name": "immediate restart"})["result"]["id"]
+        marker = os.path.join(state, "immediate-restart")
+        restarted = request("session.restart", fresh, {"pane": "left", "command": f"touch {shlex.quote(marker)}"})
+        assert restarted["ok"], restarted
+        wait_for(lambda: os.path.exists(marker), "restart acknowledged but the new command never ran")
+        assert request("session.close", fresh)["ok"]
+
         pid_file = os.path.join(state, "old-job.pid")
         command = f"/bin/sh -c {shlex.quote('echo $$ > ' + shlex.quote(pid_file) + '; exec sleep 3600')}"
         created = request("session.new", args={"name": "restart target", "command": command})

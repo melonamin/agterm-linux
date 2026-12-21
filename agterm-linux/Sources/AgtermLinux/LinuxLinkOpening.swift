@@ -95,7 +95,7 @@ extension GhosttySurface {
         case .selectSession(let id):
             guard let destination = controller.library.sessionLinkTarget(id, from: linkClickOrigin, pane: UUID(uuidString: paneToken)),
                   let target = gWindows[destination.windowID] else { return true }
-            target.store.selectSession(destination.sessionID)
+            target.store.openSession(destination.sessionID)
             target.reconcile()
             gtk_window_present(WIN(target.windowPointer))
             return true

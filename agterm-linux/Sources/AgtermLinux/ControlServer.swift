@@ -212,6 +212,7 @@ final class ControlServer: @unchecked Sendable {
 
     /// Only requests originating from a GUI action may add a visit to session history.
     func performRequest(_ request: ControlRequest, recordsHistory: Bool = false) -> ControlResponse {
+        if request.cmd == .sessionOverlayPage { return readOverlayPage(request) }
         if request.cmd == .remoteList { return remoteList(request) }
         if request.cmd == .sessionPaste { return performPasteRequest(request) }
         if let response = performOriginRequest(request) { return response }
@@ -463,6 +464,7 @@ final class ControlServer: @unchecked Sendable {
              .sessionPage, .sessionCompanionConvert, .sessionCompanionMove, .sessionCompanionPromote, .sessionTerminate, .sessionUndo, .sessionRemoteNew,
              .sessionCollapse, .sessionExpand, .sessionTint,
              .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle,
+             .sessionSnooze, .sessionUnsnooze, .sessionOverlayPage, .keymapRunPane, .sessionReconnect,
              .sessionRestart, .sessionOverlaySubmit, .keymapRun, .sessionCloseChecked, .sessionProgress, .sessionClose, .sessionDuplicate, .sessionSelect, .sessionGo, .sessionRename, .sessionReveal,
              .sessionMove, .sessionType,
              .sessionStatus, .sessionRestore, .sessionFlag, .sessionContext, .sessionInfo, .sessionSeen,
@@ -491,6 +493,7 @@ final class ControlServer: @unchecked Sendable {
         case .surfaceZoom, .surfaceCursor:
             return routeOwningSurface(req.target) ?? .controller(gController)
         case .catalogSubscribe, .catalogOp, .windowRemoteOpen, .windowRemoteDismiss, .updateCheck, .tree, .eventsRead, .workspaceNew, .workspaceGo, .quick, .quickType, .quickText, .dashboard,
+             .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload, .sidebarPanelCollapse, .sidebarPanelExpand, .windowRemoteReconnect,
              .sidebar, .sidebarMode, .sidebarDensity, .sidebarWorkspaceWeight, .sidebarFlaggedLayout, .sidebarExpand, .sidebarCollapse, .workspaceFilter,
              .windowNew, .windowList, .windowSelect, .windowGo, .windowClose, .windowRename, .windowDelete,
              .windowResize, .windowMove, .windowZoom, .windowFullscreen, .windowMinimize,

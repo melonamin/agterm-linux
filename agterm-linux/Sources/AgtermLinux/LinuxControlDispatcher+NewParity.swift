@@ -108,13 +108,26 @@ extension AppController {
     }
 
     func runCustomCommand(name: String, target: String?, window: String?) -> ControlResponse {
+        runCustomCommand(name: name, target: target, window: window, paneID: nil)
+    }
+
+    func runCustomCommand(name: String, target: String?, window: String?, paneID: String?) -> ControlResponse {
         guard let command = keymap.commands.first(where: { $0.name == name }) else {
             return err("no custom command named \(name)")
         }
         switch resolveSessionResponse(target) {
         case .failure(let response): return response
         case .success(let id):
-            guard runCustomCommand(command, targetSession: store.session(withID: id)) else {
+            guard let session = store.session(withID: id) else { return err("no such session") }
+            let origin: GhosttySurface?
+            switch resolveControlPanePlacement(nil, paneID: paneID, in: session, requireVisible: false,
+                                               invalidPaneError: "a custom command runs in the left or right pane") {
+            case .rejected(let response): return response
+            case .resolved(_, let pane):
+                origin = pane == .right ? splitSurfaces[id] : surfaces[id]
+                if pane != nil && origin == nil { return err("pane is unavailable") }
+            }
+            guard runCustomCommand(command, origin: paneID == nil ? nil : origin, targetSession: session) else {
                 return err("command failed to launch: \(name)")
             }
             return ok(id)
