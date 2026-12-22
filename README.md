@@ -905,7 +905,7 @@ URL pages use ephemeral storage by default; `--persistent` shares a store within
 The overlay `text` and `copy` commands apply only to program overlays.
 The [HTML document overlay recipe](cookbook/html-doc-overlay/) contains generated-page examples.
 
-A session's terminal surface is created lazily — it does not exist until the session has been shown at least once. Injecting text into a never-shown session therefore fails with `session not realized` unless you pass `--select`, which selects the session (realizing its surface) before injecting:
+A session's terminal surface is created lazily — it does not exist until the session has been shown at least once, or until agterm reattaches a Live session that kept running through a restart. Injecting text into a never-shown session therefore fails with `session not realized` unless you pass `--select`, which selects the session (realizing its surface) before injecting:
 
 ```sh
 id=$(agtermctl session new --cwd ~/src/agterm)
