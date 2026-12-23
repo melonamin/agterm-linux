@@ -15,7 +15,8 @@ It does not use a VM or activate the user's desktop windows.
 Desktop URI handlers resolve to a disposable GIO fixture, so browser and keyring windows cannot take test input.
 The child-environment scenario installs its own handler to verify desktop dispatch separately.
 
-The suite first decodes every bundled symbolic SVG.
+The suite first decodes every bundled symbolic SVG and checks that its viewBox matches its intrinsic dimensions.
+GTK 4.20 can clip symbolic icons with a larger viewBox in toolbar buttons and sidebar rows.
 Missing SVG loader support fails before the app starts.
 Ubuntu and Debian require `librsvg2-common` at runtime.
 
