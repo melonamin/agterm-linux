@@ -49,6 +49,7 @@ public enum HudMarkdown {
     static let minRuleWidth = 3
     static let tabWidth = 4
 
+    #if canImport(Darwin)
     /// lines parses `source` as standard markdown. Blocks are separated by one blank row, except blocks
     /// sharing a list, since the parser does not say whether a list was tight or loose.
     /// off Darwin the source comes back as plain lines, so nothing measured from them may be published as a panel's size.
@@ -71,16 +72,13 @@ public enum HudMarkdown {
             Line(lead: "", hang: "", runs: [Run(text: sanitized(String($0)), style: [])])
         }
     }
+    #endif
 
     /// rendersVisibleText reports whether `source` lays out to at least one non-space cell.
-    static func rendersVisibleText(_ source: String) -> Bool {
-        #if !canImport(Darwin) && canImport(Markdown)
-        return paintsVisibleText(source)
-        #else
-        return rows(lines(source), width: HudLayout.maxColumns).contains { row in
+    public static func rendersVisibleText(_ source: String) -> Bool {
+        rows(lines(source), width: HudLayout.maxColumns).contains { row in
             row.contains { run in run.text.unicodeScalars.contains { !$0.properties.isWhitespace } }
         }
-        #endif
     }
 
     /// sanitized replaces control characters the parser decoded from entities (`&#27;`, `&#10;`) so none can

@@ -176,6 +176,22 @@ struct PhonePushTests {
         host.applyControlStatus(AgentIndicator(status: .blocked, statusPane: pane), forSession: session.id)
     }
 
+    @Test func synchronousVisibilityChecksUseTheHostTimer() throws {
+        let row = try session()
+        push.away = { false }
+        push.immediatePaneQuiet = { _, _ in false }
+        try withFakeMainTimer { timers in
+            block(row)
+            let away = try #require(timers.index(ofDelay: 5))
+            #expect(settled.count == 0)
+            push.away = { true }
+            timers.fire(away)
+            let attempt = try #require(timers.lastIndex(ofDelay: 0))
+            timers.fire(attempt)
+            #expect(settled.count == 1)
+        }
+    }
+
     @Test func aHoldAlertsTheEnrolledPhonesOnceWithTheQuestion() async throws {
         try enroll()
         let session = try session()

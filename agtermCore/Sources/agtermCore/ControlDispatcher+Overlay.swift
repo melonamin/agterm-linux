@@ -155,7 +155,7 @@ extension ControlDispatcher {
         }
     }
 
-    enum OverlayContent {
+    public enum OverlayContent {
         case rejected(ControlResponse)
         case program
         case page(HtmlSource)
@@ -184,7 +184,7 @@ extension ControlDispatcher {
         return args?.javascript == true ? nil : OverlayHtmlError.acceptFilesRequiresJS
     }
 
-    static func overlayContent(command: String, args: ControlArgs?) -> OverlayContent {
+    public static func overlayContent(command: String, args: ControlArgs?) -> OverlayContent {
         let reject = { (error: String) in OverlayContent.rejected(ControlResponse(ok: false, error: error)) }
         if let error = textOnlyRefusal(args) ?? acceptFilesRefusal(args) { return reject(error) }
         if let content = fileContent(command: command, args: args) { return content }

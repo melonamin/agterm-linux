@@ -348,7 +348,7 @@ public final class RemoteCatalogMirror {
         if let target = saved ?? first { store.selectSession(target.id, recordsHistory: false) }
     }
 
-    func pauseChanged() {
+    public func pauseChanged() {
         guard let store, store.catalogPaused != (pool?.paused == true) else { return }
         store.catalogPaused = pool?.paused == true
         store.scheduleTreeChanged()

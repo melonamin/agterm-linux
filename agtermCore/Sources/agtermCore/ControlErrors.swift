@@ -189,6 +189,11 @@ public enum ControlNotify {
     public static let snoozedNote = "badge updated, but the session is snoozed here, so nothing was delivered on this host"
 }
 
+/// Stable failure text for clearing persisted recently closed entries.
+public enum RecentClearError {
+    public static let persistenceFailed = "could not clear recent items"
+}
+
 /// RenameError is why a rename of an attached session was refused, by the viewer or by its origin.
 public enum RenameError {
     public static let notPresenter = "another Mac presents this session"

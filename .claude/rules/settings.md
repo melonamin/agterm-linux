@@ -10,6 +10,8 @@ paths:
   - "agtermCore/Sources/agtermCore/QuickTerminalMetrics.swift"
   - "agtermCore/Sources/agtermCore/SettingsStore.swift"
   - "agtermUITests/SettingsUITests.swift"
+  - "agterm-linux/Sources/AgtermLinux/LinuxExitCapturePolicy.swift"
+  - "agterm-linux/Sources/AgtermLinux/LinuxForegroundCapture.swift"
 ---
 
 ## Settings
@@ -212,6 +214,16 @@ paths:
   At exit a live split with no surface yet is read through its daemon too, under the autosave's directory rule, and what
   the daemon answers outranks the pending argv, an idle shell included: that argv is from the previous run.
   A lookup miss leaves that pane unread and no other; once the deadline passes, no further pane read starts.
+  Linux (`LinuxExitCapturePolicy`) runs the same arms at inverted edges: its quit confirm sets
+  `isTerminating` BEFORE `gtk_window_close`, and `windowWillClose` drops the window from `gWindows`.
+  So a terminating or last-window close captures, a non-last close clears as above, and `flushOnQuit`
+  (also reached by SIGTERM/SIGINT) captures only windows still in `gWindows`.
+  Never widen it to `library.allOpenSessions()`: an already-closed window's torn-down surfaces read nil
+  and overwrite its capture.
+  Each window is captured at most once per exit.
+  Linux exit capture matches filesystem sockets to listener inodes with a bounded kernel diagnostic dump,
+  then finds their current owner and terminal through `/proc` (`LinuxZmxDaemonForeground`).
+  It never asks a daemon to answer, so a stalled daemon cannot consume the capture budget.
   Strip login `-` before shell recognition; a known shell with only flags is idle and omitted, while
   scripts/payload args remain, including `/bin/sh <script>`.
   System shutdown, restart, and logout skip quit confirmation so `applicationWillTerminate` can capture

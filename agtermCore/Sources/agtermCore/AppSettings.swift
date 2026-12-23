@@ -20,6 +20,23 @@ public enum FlaggedViewLayout: String, Codable, Sendable, CaseIterable {
     case tree
 }
 
+/// CornerStyle is the Linux chrome's corner rounding (pane cards, menus, palettes, row highlights).
+/// `hyprland` follows the compositor's `decoration:rounding`. macOS draws native chrome and ignores it.
+public enum CornerStyle: String, Codable, Sendable, CaseIterable {
+    case rounded = "default"
+    case hyprland
+    case square
+
+    /// displayName is the Settings picker's label for the value.
+    public var displayName: String {
+        switch self {
+        case .rounded: "Rounded"
+        case .hyprland: "Match Hyprland"
+        case .square: "Square"
+        }
+    }
+}
+
 /// SidebarDensity is the sidebar's row spacing: `standard` (raw "default") or `compact`, which tightens the
 /// row padding, indent and info-line gap. App-wide. Raw-stored, resolved by `effectiveSidebarDensity`.
 public enum SidebarDensity: String, Codable, Sendable, CaseIterable {
@@ -562,6 +579,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var snoozeWakeMode: String?
     /// sidebarDensity is the raw `SidebarDensity`; nil = default. Resolved by `effectiveSidebarDensity`.
     public var sidebarDensity: String?
+    /// cornerStyle is the raw `CornerStyle` (Linux only); nil = rounded. Resolved by `effectiveCornerStyle`.
+    public var cornerStyle: String?
     /// sidebarWorkspaceWeight is the raw `SidebarWorkspaceWeight`; nil = medium.
     public var sidebarWorkspaceWeight: String?
     /// Raw `LinkOpenMode`; nil = browser. Resolved by `effectiveLinkOpenMode`.
@@ -617,7 +636,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
                 autoHideSidebarInactiveWindows: Bool? = nil, flaggedViewLayout: String? = nil,
                 linkOpenMode: String? = nil, terminalInputSource: String? = nil,
                 htmlOverlayZoom: Double? = nil, welcomeShown: Bool? = nil, sessionInfoDisplay: String? = nil,
-                sidebarDensity: String? = nil, inputSourceMode: String? = nil, macIdleMinutes: Int? = nil,
+                sidebarDensity: String? = nil, cornerStyle: String? = nil, inputSourceMode: String? = nil, macIdleMinutes: Int? = nil,
                 pairingSshd: PairingSshd? = nil, sidebarWorkspaceWeight: String? = nil, phonesUseTheme: Bool? = nil,
                 snoozeWakeMode: String? = nil) {
         self.snoozeWakeMode = snoozeWakeMode
@@ -628,6 +647,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.inputSourceMode = inputSourceMode
         self.sessionInfoDisplay = sessionInfoDisplay
         self.sidebarDensity = sidebarDensity
+        self.cornerStyle = cornerStyle
         self.fontFamily = fontFamily
         self.fontSize = fontSize
         self.theme = theme
@@ -883,6 +903,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// The resolved palette/switcher text size, clamped. The single read point.
     public var effectiveInterfaceFontSize: Double {
         Self.clampInterfaceFontSize(interfaceFontSize ?? Self.defaultInterfaceFontSize)
+    }
+
+    /// The resolved corner style: the explicit `cornerStyle` when a KNOWN raw value, else `rounded`.
+    public var effectiveCornerStyle: CornerStyle {
+        cornerStyle.flatMap(CornerStyle.init(rawValue:)) ?? .rounded
     }
 
     /// The resolved sidebar density: the explicit `sidebarDensity` when a KNOWN raw value, else `standard`.

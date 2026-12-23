@@ -106,10 +106,10 @@
             Documentation
           </div>
           <h1>
-            agterm
+            agterm-linux
           </h1>
           <p class="lead">
-            A native macOS terminal with a deliberately small interface and a full control API.
+            The GTK4/libadwaita Linux port of agterm.
           </p>
 
           <!-- OVERVIEW -->
@@ -132,6 +132,10 @@
               For the real terminal work — rendering, VT parsing, and shell I/O — agterm embeds
               <a href="https://ghostty.org">Ghostty</a>'s engine (libghostty); everything above is agterm's
               own.
+            </p>
+            <p>
+              GTK4 restores window size but not position: Wayland compositors own placement,
+              and the Linux frontend omits unsupported x/y geometry on both Wayland and X11.
             </p>
             <div class="doc-cards">
               <div>
@@ -180,6 +184,7 @@
           <!-- INSTALL -->
           <section id="install">
 <h2>Install</h2>
+<p>Get the Linux packages from <a href="https://github.com/melonamin/agterm-linux/releases">agterm-linux releases</a>. The tarball bundles the Swift runtime, libghostty, zmx and Ghostty resources. Install GTK4, libadwaita and WebKitGTK 6.0 from your distribution and run <code>./agterm-linux/bin/agterm-linux</code>.</p>
 <p>Signed, notarized builds for Apple Silicon (arm64) Macs running macOS 14 or later are published on the <a href="https://github.com/umputun/agterm/releases">releases page</a>. They open without any Gatekeeper workaround.</p>
 <p><strong>Homebrew</strong></p>
 <pre class="bash"><code>brew install --cask umputun/apps/agterm</code></pre>
@@ -1193,7 +1198,7 @@ A build at 62%, a test run stopped on an error at 30%, and a paused sync at 70%.
 <p><strong>Settings (⌘,)</strong> has seven tabs. Most changes apply at once; a change of restore mode applies at the next launch. Hovering a setting's label explains what it does.</p>
 <h3 id="settings-general">General</h3>
 <ul>
-<li>Mouse scroll speed and right-click to paste.</li>
+<li>Mouse scroll speed and right-click to paste. On Linux, with right-click to paste off, a right-click opens a terminal menu (copy, paste, find, split, zoom and scratch) unless the program in the pane is using the mouse.</li>
 <li><strong>Open links in</strong>: the browser, or a session overlay at full size, 95%, 75% or 50%, for a ⌘-clicked web link (see <a href="#links">links</a>).</li>
 <li>Whether clicking a workspace row folds and unfolds it (on by default). The disclosure triangle, the row's icon and the row's right-click Collapse/Expand Workspace always do.</li>
 <li><strong>Flagged view layout</strong> for every window: a flat list with or without each row's workspace name, or a workspace tree. The tree shares each workspace's fold state with the ordinary tree.</li>
@@ -1201,7 +1206,7 @@ A build at 62%, a test run stopped on an error at 30%, and a paused sync at 70%.
 <li>Where a new session opens: your home directory (default), the current session's directory, or a folder you pick; and whether New Session adds it at the end of the workspace or right after the current session.</li>
 <li><strong>Restore mode</strong>: fresh shells, re-run commands, or Live sessions (<a href="#restore">Restore &amp; persistence</a>).</li>
 <li>An optional confirmation before closing a session.</li>
-<li><strong>Confirm before quitting</strong> (on by default). Ticking <strong>Don't ask again</strong> in the Quit Agterm? dialog and quitting turns it off; turn it back on here.</li>
+<li><strong>Confirm before quitting</strong> (on by default). Ticking <strong>Don't ask again</strong> in the Quit Agterm? dialog and quitting turns it off; turn it back on here (on Linux, Preferences ▸ General).</li>
 <li>Whether to load your global Ghostty config (<a href="#ghostty">Ghostty config</a>).</li>
 </ul>
 <h3 id="settings-appearance">Appearance</h3>
@@ -1216,6 +1221,7 @@ The Appearance tab.
 <li><strong>Follow system appearance</strong> (off by default) adds a second theme picker for the other appearance, so the theme follows the macOS light/dark switch. While it is on, the Theme picker edits the appearance you are in.</li>
 <li><strong>Toolbar</strong>: Normal (with the working directory), Compact, or Hidden for a full-bleed terminal with no title bar or traffic lights. In Hidden mode an invisible strip along the window's top edge still drags the window. A double-click there follows Desktop &amp; Dock ▸ Double-click a window's title bar to: Zoom or Fill zooms, Minimize minimizes, Do Nothing does nothing (Zoom by default). The keyboard and the Window menu still close, minimize and zoom the window.</li>
 <li>Window background opacity and blur. Blur needs opacity below 100%.</li>
+<li>On Linux, <strong>Corners</strong>: Rounded (default), Square, or Match Hyprland, which follows Hyprland's <code>decoration:rounding</code> for panes, menus and palettes and is read again on every config reload.</li>
 <li>Sidebar tint, sidebar font size, sidebar density (Default, or Compact for shorter rows and a smaller indent), and
 workspace name weight: Light, Regular (the same as session names), Medium (the default), Semibold or Bold, which
 make workspace names stand out from the session names under them.</li>
@@ -2206,7 +2212,7 @@ Claude Code (left) asks codex (right) to check its reading; the reply arrives in
 <li>From a HUD or the quick terminal, or while the session's overlay is busy, the file is revealed instead. A hidden page an earlier click opened is replaced, as with a web link.</li>
 <li>Revealing selects the file without running it, so a link in untrusted output pointing at a <code>.app</code> or <code>.command</code> cannot launch it; opening stays a separate, explicit action. A <code>file://</code> link naming another host is ignored, so a stray link cannot trigger a Finder network mount. Web and <code>mailto</code> links open as before.</li>
 </ul>
-<p>Esc or ⌘. closes a picture, markdown, text, log, diff or PDF page, one step per press: it first closes the diff file list, clears the search or leaves the find box, and only then closes the page. A clicked <code>.html</code> page, pages opened with <code>--html</code> or <code>--url</code>, and page companions keep Esc for themselves.</p>
+<p>Esc or ⌘. closes a picture, markdown, text, log, diff or PDF page, one step per press: it first closes the diff file list, clears the search or leaves the find box, and only then closes the page. A clicked <code>.html</code> page, pages opened with <code>--html</code> or <code>--url</code>, and page companions keep Esc for themselves. On Linux, Esc alone does this.</p>
 <p><strong>Text pages</strong> run nothing, load nothing and link nowhere: a URL in a log stays text. Long lines run off the right edge until you wrap them; a wrapped line keeps its number on its first row, and the page keeps the choice until it closes. ⌘F always searches what is on top, so over a page or overlay it never reaches the terminal behind.</p>
 <table>
 <colgroup>

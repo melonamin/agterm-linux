@@ -4,22 +4,22 @@ import agtermCore
 
 // MARK: - keymap
 
-struct Keymap: ParsableCommand {
-    static let configuration = CommandConfiguration(
-        abstract: "Keymap commands.",
-        subcommands: [Reload.self, List.self, Run.self, Check.self]
-    )
+struct Keymap: AgtermctlKeymapCommand {
+    static func diagnostics(_ text: String) -> [KeymapDiagnostic] { parseKeymap(text).diagnostics }
 
-    struct Check: ParsableCommand {
-        static let configuration = CommandConfiguration(
-            abstract: "Check a keymap file for errors without loading it.",
-            discussion: """
-            Parses FILE with the parser agterm itself uses and prints each diagnostic `keymap list` would \
-            show for it, or `ok` when there are none. Exits 1 on any diagnostic, and when FILE is missing, \
-            unreadable or not UTF-8. The running app is neither needed nor touched, so a change can be \
-            checked before it replaces the live keymap.conf.
-            """
-        )
+    struct Check<Host: AgtermctlKeymapCommand>: ParsableCommand {
+        static var configuration: CommandConfiguration {
+            CommandConfiguration(
+                commandName: "check",
+                abstract: "Check a keymap file for errors without loading it.",
+                discussion: """
+                Parses FILE with the parser agterm itself uses and prints each diagnostic `keymap list` would \
+                show for it, or `ok` when there are none. Exits 1 on any diagnostic, and when FILE is missing, \
+                unreadable or not UTF-8. The running app is neither needed nor touched, so a change can be \
+                checked before it replaces the live keymap.conf.
+                """
+            )
+        }
         @Argument(help: "The keymap file to check.") var file: String
 
         func run() throws {
@@ -29,7 +29,7 @@ struct Keymap: ParsableCommand {
             } catch {
                 throw SocketClientError("could not read \(file): \(error.localizedDescription)")
             }
-            let report = Self.report(parseKeymap(text).diagnostics)
+            let report = Self.report(Host.diagnostics(text))
             print(report.text)
             if !report.clean { throw ExitCode(1) }
         }
