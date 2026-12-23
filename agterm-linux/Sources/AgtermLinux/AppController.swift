@@ -539,7 +539,7 @@ final class AppController {
         survivor.promoteToPrimaryPane()
         survivor.queueRender()
         survivor.refresh()
-        if store.selectedSessionID == id {
+        if store.selectedSessionID == id, !chromeEntryHoldsKeyboard() {
             survivor.grabFocus()
         }
         reconcileAfterPaneEnded()
@@ -817,7 +817,7 @@ final class AppController {
         }
         store.closeSplitPane(id, alreadyFinalized: alreadyFinalized)
         reconcileAfterPaneEnded()
-        if store.selectedSessionID == id {
+        if store.selectedSessionID == id, !chromeEntryHoldsKeyboard() {
             sessionFocusTarget(for: id, wantSplit: false)?.grabFocus()
         }
     }

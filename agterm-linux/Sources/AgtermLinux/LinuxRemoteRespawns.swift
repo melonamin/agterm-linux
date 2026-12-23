@@ -17,7 +17,7 @@ extension AppController {
     /// promoted identity a primary that attaches to that daemon.
     func rebuildPromotedHiddenSplit(_ id: UUID, zoomTarget: TerminalZoomTarget?) {
         removeSession(id)
-        reconcile()
+        reconcileAfterPaneEnded()
         resumeTerminalZoomAfterPrimaryPanePromotion(zoomTarget)
     }
 

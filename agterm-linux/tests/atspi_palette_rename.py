@@ -30,6 +30,11 @@ def session_name(env, window_id, session_id):
     return None
 
 
+def has_split(env, window_id, session_id):
+    return any(session["id"] == session_id and session.get("hasSplit")
+               for workspace in window_tree(env, window_id)["workspaces"] for session in workspace["sessions"])
+
+
 def verify_palette_rename_reactivation(env):
     wm_pid = int(os.environ["AGTERM_UI_WM_PID"])
     process, app = launch(env)
@@ -111,6 +116,26 @@ def verify_rename_survives_other_session_exit(env):
         press_return(process.pid, window_title="exit-keep")
         wait_for(lambda: session_name(env, window_id, first) == "exit-renamed",
                  "the inline rename did not commit the typed name")
+
+        name = "exit-renamed"
+        for pane in ("right", "left"):
+            control_json(env, "session", "split", "on", "--target", first, "--json")
+            wait_for(lambda: has_split(env, window_id, first), "the selected session did not split")
+            time.sleep(2)
+            run_palette_action(app, process.pid, None, "Rename Session")
+            wait_for(lambda: rename_entry(frame), "the palette did not open the inline rename entry")
+            control_json(env, "session", "type", "exit\n", "--target", first, "--pane", pane, "--json")
+            wait_for(lambda: not has_split(env, window_id, first), f"the {pane} pane's shell did not exit")
+            time.sleep(NEGATIVE_SETTLE_SECONDS)
+            assert rename_entry(frame), f"the selected session's {pane} pane exiting closed the open rename"
+            title, name = name, f"exit-{pane}-renamed"
+            type_x11_text(name, process.pid, window_title=title)
+            press_return(process.pid, window_title=title)
+            wait_for(lambda: session_name(env, window_id, first) == name,
+                     f"the rename did not commit after the {pane} pane exited")
+            owner = keyboard_owner(os.path.join(env["AGTERM_STATE_DIR"], f"rename-{pane}-owner"), process.pid)
+            assert owner and owner.startswith(f"owner={first}/"), (
+                f"committing the rename did not hand the keyboard to the surviving pane (marker read {owner!r})")
 
         control_json(env, "session", "type", "exit\n", "--target", first, "--json")
         wait_for(lambda: session_name(env, window_id, first) is None, "the selected session's shell did not exit")
