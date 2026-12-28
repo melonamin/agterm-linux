@@ -107,8 +107,8 @@ public final class SshConnectionPool {
                 }
                 launch(Self.startCommand(host: host, path: path)) { [weak self, host] status in
                     guard let self, !self.closed else {
-                        if status == 0 { launch(Self.exitCommand(host: host, path: path)) { _ in finish(false); done() } }
-                        else { finish(false); done() }
+                        if status == 0 { launch(Self.exitCommand(host: host, path: path)) { _ in finish(false); done() }
+                        } else { finish(false); done() }
                         return
                     }
                     if status != 0, RemotePresentationConnection.refusedByAgent(exitStatus: status, stderr: Self.logLines(log, after: offset)) {
