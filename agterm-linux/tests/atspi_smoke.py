@@ -7582,7 +7582,7 @@ def main():
             "startup-environment",
             "dashboard-modal", "context-menu",
             "window-key-dispatch",
-            "split-exit", "split-primary-exit", "split-ratio-restore", "window-ownership", "preferences-pages",
+            "split-exit", "split-primary-exit", "split-ratio-restore", "restored-sessions", "window-ownership", "preferences-pages",
             "notification-reveal", "notification-focus", "session-pickers",
             "session-switch-commit", "session-switch-zoom", "session-switch-scroll",
             "session-switch-sessionless", "session-switch-leader", "leader-repeat", "session-switch-entry",
@@ -7672,6 +7672,9 @@ def main():
         elif scenario == "split-ratio-restore":
             from atspi_split_ratio import verify_split_ratio_restore
             verify_split_ratio_restore(env, state)
+        elif scenario == "restored-sessions":
+            from atspi_restored_sessions import verify_restored_sessions
+            verify_restored_sessions(env, state)
         elif scenario == "upstream-controls":
             verify_upstream_control_parity(env)
         elif scenario == "upstream-v0391":

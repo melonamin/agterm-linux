@@ -296,7 +296,7 @@ final class GhosttySurface: PaneRoleMutableSurface {
         syncRendererVisibility()
         ghostty_surface_set_content_scale(surface, Double(scale), Double(scale))
         pushSize()
-        ghostty_surface_set_focus(surface, true)
+        ghostty_surface_set_focus(surface, gtk_widget_is_focus(W(glArea)) != 0)   // has_focus also needs an active window
         applyColorScheme(appearanceSide)   // report the system light/dark scheme (OSC color-scheme queries)
         if waitAfterCommand { reapplySessionConfigIfNeeded() } else { reapplyWatermarkIfNeeded() }
     }

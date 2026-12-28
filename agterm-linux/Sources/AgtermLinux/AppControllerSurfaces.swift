@@ -80,6 +80,7 @@ extension AppController {
                                   fontSize: s.fontSize, backedByZmx: launch.backedByZmx)
         surf.launchSeed = launch
         gSpawnRegistry.enqueue(surf, key: s.paneIdentity, shouldPace: launch.shouldPace)
+        if s.wasRestored { gSpawnRegistry.reattach(surf) }
         s.surface = surf
         if let title = GhosttyApp.shared.staticTitle { surf.applyTitle(title) }
         surfaces[s.id] = surf
@@ -416,6 +417,7 @@ extension AppController {
             if let identity = s.splitPaneIdentity {
                 gSpawnRegistry.enqueue(split, key: identity, shouldPace: launch.shouldPace)
             }
+            if s.wasRestored { gSpawnRegistry.reattach(split) }
             s.splitSurface = split
             if let title = GhosttyApp.shared.staticTitle { split.applyTitle(title) }
             splitSurfaces[s.id] = split
