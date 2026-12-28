@@ -16,6 +16,9 @@ public final class SshConnectionPool {
     private let automaticPreparation: Bool
     private let login: Runner
     private var slots: [Slot] = []
+    private typealias LoginStart = (@escaping @MainActor () -> Void) -> Void
+    private var loginQueue: [LoginStart] = []
+    private var loginInFlight = false
     private var closed = false
     /// paused is set when the SSH agent refused a master's login, and holds every new start until `resume`, so no
     /// caller or wake asks the agent again.
@@ -95,16 +98,42 @@ public final class SshConnectionPool {
             guard let self, !closed, !paused else { return finish(false) }
             let log = path + ".log"
             let offset = Self.logSize(log)
-            launch(Self.startCommand(host: host, path: path)) { [weak self, host] status in
-                guard self?.closed == false else {
-                    if status == 0 { launch(Self.exitCommand(host: host, path: path)) { _ in finish(false) } } else { finish(false) }
+            let host = self.host
+            self.enqueueLogin { done in
+                guard !self.closed, !self.paused else {
+                    finish(false)
+                    done()
                     return
                 }
-                if status != 0, RemotePresentationConnection.refusedByAgent(exitStatus: status, stderr: Self.logLines(log, after: offset)) {
-                    self?.setPaused(true)
+                launch(Self.startCommand(host: host, path: path)) { [weak self, host] status in
+                    guard let self, !self.closed else {
+                        if status == 0 { launch(Self.exitCommand(host: host, path: path)) { _ in finish(false); done() } }
+                        else { finish(false); done() }
+                        return
+                    }
+                    if status != 0, RemotePresentationConnection.refusedByAgent(exitStatus: status, stderr: Self.logLines(log, after: offset)) {
+                        self.setPaused(true)
+                    }
+                    finish(status == 0)
+                    done()
                 }
-                finish(status == 0)
             }
+        }
+    }
+
+    private func enqueueLogin(_ start: @escaping LoginStart) {
+        loginQueue.append(start)
+        startNextLogin()
+    }
+
+    private func startNextLogin() {
+        guard !loginInFlight, !loginQueue.isEmpty else { return }
+        loginInFlight = true
+        let start = loginQueue.removeFirst()
+        start { [weak self] in
+            guard let self else { return }
+            loginInFlight = false
+            startNextLogin()
         }
     }
 
