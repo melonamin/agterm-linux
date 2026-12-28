@@ -8,21 +8,32 @@ Usage:
                                                                 document and the result is a JSON object;
                                                                 --render shows an .html or .htm file as it looks
     webrev.py result PAGE_ID                                    read the outcome of an earlier page
+    webrev.py wait PAGE_ID                                      wait again on a page whose waiter was killed
     webrev.py render FILE OUT [--notes NOTES] [--render]        write the page without opening it
+    webrev.py claude-hook                                       Claude Code SessionStart hook: tell a resumed session
+                                                                about the pages it was waiting on
 
 Exit codes: 0 submitted (stdout holds annotations, empty when none; with --notes a JSON object whose lists are
-empty when none), 2 dismissed, 1 error or pending.
+empty when none), 2 dismissed, 1 error or pending. claude-hook exits 2 when it has pages to report. In a Codex
+session review and wait exit 3 once the page is open: Codex starts no turn when a background command ends, so a
+detached process waits and queues a message for the thread.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import contextlib
+import fcntl
 import html
 import json
 import math
 import os
 import re
+import shlex
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -32,7 +43,8 @@ from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
+from urllib.parse import unquote
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 MARKDOWN_IT = ASSETS / "markdown-it-14.1.0.min.js"
@@ -53,16 +65,28 @@ LOSSY_REMOVAL = ("removing a tag that would load past the preview's CSP would dr
                  "review it without --render")
 CSP_META = ('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; '
             'img-src data:; font-src data:">')
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+# where a markdown link or its [id]: definition points, in <> or with one level of parentheses
+LINK_REF = re.compile(r"(?:\]\(|^ {0,3}\[[^\]\n]+\]:)\s*(?:<([^<>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))", re.MULTILINE)
+MD_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
 STYLES = ("", "terminal")
 NOTE_KINDS = ("question", "remark", "change")
 NOTE_KEYS = {"kind", "text", "lines", "options", "multi"}
 NOTE_LINES = re.compile(r"(\d+)(?:-(\d+))?")
 PANES = ("left", "right", "scratch")
 POLL_SECONDS = 1.0
-# how often a pending page looks at its session, and how long an active mark must stand still before it is replaced
-MARK_POLL_SECONDS = 10.0
+# how long an active mark must stand still before it is replaced; a completed one is replaced at once
 MARK_STILL_SECONDS = 30.0
-AGTERM_STATE_DEFAULT = Path.home() / "Library" / "Application Support" / "agterm"
+# one record per page being waited on, so `wait` and the resume hook can pick up a page whose waiter was killed
+STATE_DIR = Path.home() / "Library" / "Application Support" / "agterm-webrev"
+RECORD_MAX_AGE_SECONDS = 14 * 86400
+# agterm's error for a page it has no outcome for, as after its restart
+UNKNOWN_PAGE = "no such page"
+WAITING_ELSEWHERE = 3
+# pauses before each try at queueing a message for a Codex thread
+CODEX_QUEUE_DELAYS = (0, 5, 30)
+# Codex's shared server as ps shows it; ps drops the quotes, so a private session's prompt can end in the same words
+CODEX_SERVER = re.compile(r"(?:\S*/)?codex(?!.* --no-daemon)(?: -\S+(?: [^-\s]\S*)?)* app-server(?: --|$)")
 # short-draft geometry in points (--fit), measured at agterm's default HTML zoom of 1.0 and rounded up to fit both
 # looks: the width follows the longest line, since nothing enforces a wrap column on a draft;
 # the base height carries one spare row, since the page can wrap a line the column estimate says fits
@@ -103,6 +127,7 @@ class PageData:
     title: str = ""
     style: str = ""
     agent_notes: list[AgentNote] = field(default_factory=list)
+    pictures: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -125,6 +150,7 @@ class RenderPageData:
     title: str = ""
     style: str = ""
     agent_notes: list[AgentNote] = field(default_factory=list)
+    pictures: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -138,6 +164,14 @@ class ReviewOptions:
     render: bool = False
 
 
+@dataclass(frozen=True)
+class PageRecord:
+    file: str
+    page_file: str
+    output: str
+    claude_session: str
+
+
 def display_path(path: Path) -> str:
     """Return the path as annotations name it: relative to cwd when inside it, absolute otherwise."""
     absolute = path.resolve()
@@ -147,9 +181,14 @@ def display_path(path: Path) -> str:
         return str(absolute)
 
 
-def agterm_settings() -> Path:
-    state = os.environ.get("AGTERM_STATE_DIR")
-    return (Path(state) if state else AGTERM_STATE_DEFAULT) / "settings.json"
+def agterm_state() -> Path:
+    """Return agterm's state directory, by the same rules agtermctl follows."""
+    if state := os.environ.get("AGTERM_STATE_DIR"):
+        return Path(state)
+    if sys.platform != "linux":
+        return Path.home() / "Library" / "Application Support" / "agterm"
+    xdg = os.environ.get("XDG_STATE_HOME", "")
+    return (Path(xdg) if xdg.startswith("/") else Path.home() / ".local" / "state") / "agterm"
 
 
 def sidebar_shift(settings: Path) -> float:
@@ -554,13 +593,28 @@ def load_notes(path: Path, source: str) -> list[AgentNote]:
         raise ValueError(f"notes {path}: {e}") from e
 
 
+def picture_data(ref: str, base: Path) -> str | None:
+    path = base / ref
+    mime = IMAGE_TYPES.get(path.suffix.lower())
+    if ":" in ref or not mime or not path.is_file():
+        return None
+    return f"data:{mime};base64,{base64.b64encode(path.read_bytes()).decode()}"
+
+
+def note_pictures(notes: list[AgentNote], base: Path) -> dict[str, str]:
+    texts = [t for n in notes for t in (n.text, *(s for o in n.options for s in (o["label"], o["description"])))]
+    refs = dict.fromkeys(MD_ESCAPE.sub(r"\1", m[1] or m[2]) for t in texts for m in LINK_REF.finditer(t))
+    # the page looks up the undecoded path even when the file lookup needs the decoded one
+    return {ref: link for ref in refs if (link := picture_data(ref, base) or picture_data(unquote(ref), base))}
+
+
 def render(file: Path, out: Path, title: str = "", notes: Path | None = None) -> None:
     """Write the review page for file to out."""
     source = file.read_text(encoding="utf-8")
     agent_notes = load_notes(notes, source) if notes else []
     kind = doc_kind(file)
-    data = PageData(display_path(file), kind, source, uuid.uuid4().hex, sidebar_shift(agterm_settings()), title, page_style(),
-                    agent_notes)
+    data = PageData(display_path(file), kind, source, uuid.uuid4().hex, sidebar_shift(agterm_state() / "settings.json"), title, page_style(),
+                    agent_notes, note_pictures(agent_notes, file.parent))
     out.write_text(build_page(data), encoding="utf-8")
 
 
@@ -572,8 +626,8 @@ def render_html(file: Path, out: Path, title: str = "", notes: Path | None = Non
     agent_notes = load_notes(notes, source) if notes else []
     nonce = uuid.uuid4().hex
     stamped, anchors = HtmlAnchors(source, nonce).stamp()
-    data = RenderPageData(display_path(file), stamped, anchors, nonce, sidebar_shift(agterm_settings()), title,
-                          page_style(), agent_notes)
+    data = RenderPageData(display_path(file), stamped, anchors, nonce, sidebar_shift(agterm_state() / "settings.json"), title,
+                          page_style(), agent_notes, note_pictures(agent_notes, file.parent))
     out.write_text(fill_template(RENDER_TEMPLATE, title or file.name, data.style, data), encoding="utf-8")
 
 
@@ -666,16 +720,32 @@ def failure_text(res: subprocess.CompletedProcess[str]) -> str:
     return err if isinstance(err, str) else raw
 
 
+def control_socket() -> str:
+    return os.environ.get("AGTERM_SOCKET") or str(agterm_state() / "agterm.sock")
+
+
+def control(cmd: str, **args: object) -> dict[str, Any]:
+    """Return agterm's reply, a failed exchange in the shape of its own errors; starting agtermctl costs far more."""
+    path = control_socket()
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.connect(path)
+            conn.sendall(json.dumps({"cmd": cmd, "args": args}).encode() + b"\n")
+            with conn.makefile("rb") as reply:
+                return json.loads(reply.readline())
+    except (OSError, ValueError) as e:
+        return {"ok": False, "error": f"no answer from agterm at {path}: {e}"}
+
+
 def read_outcome(page_id: str) -> tuple[str, str]:
     """Return (state, text): submitted with the annotations, dismissed, pending, or error with its message."""
-    res = agtermctl("session", "overlay", "result", "--page", page_id)
-    try:
-        outcome = json.loads(res.stdout)
-    except json.JSONDecodeError:
-        return "error", (res.stderr or res.stdout).strip() or f"agtermctl exited {res.returncode}"
-    state = outcome.get("outcome", "")
+    reply = control("session.overlay.result", page=page_id)
+    if not reply.get("ok"):
+        return "error", reply.get("error", "")
+    outcome = reply["result"]["pageOutcome"]
+    state = outcome["outcome"]
     if state not in ("submitted", "dismissed", "pending"):
-        return "error", f"unexpected outcome: {res.stdout.strip()}"
+        return "error", f"unexpected outcome: {outcome}"
     return state, outcome.get("value", "")
 
 
@@ -692,15 +762,18 @@ def write_backup(path: Path, state: str, text: str) -> None:
     """Write an outcome to the backup file: annotations as-is, otherwise a "pending <id>" or "dismissed" line.
 
     Annotations always start with "## " or are empty, and a --notes result is a JSON object starting with "{",
-    so the forms cannot be mistaken for each other.
+    so the forms cannot be mistaken for each other. A failure loses only the backup, so the review goes on.
     """
     body = text if state == "submitted" else f"{state} {text}".strip() + "\n"
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(body, encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(path)
+    except OSError as e:
+        print(f"webrev: could not write {path}: {e}", file=sys.stderr)
 
 
-def session_node(value: object, session: str) -> dict[str, object] | None:
+def session_node(value: object, session: str) -> dict[str, Any] | None:
     if isinstance(value, dict):
         if value.get("id") == session and "status" in value:
             return value
@@ -712,22 +785,41 @@ def session_node(value: object, session: str) -> dict[str, object] | None:
     return None
 
 
-def active_since(session: str, pane: str) -> object:
-    """Return when this pane's active mark was last written, or None when the session shows anything else."""
+class StatusFeed:
+    """Read a session's new status events, which cost agterm far less than a tree read."""
+
+    def __init__(self, session: str) -> None:
+        self.session = session
+        self.cursor: dict[str, str] = {}
+        self.latest()
+
+    def latest(self) -> str:
+        """Return the last status set since the previous call, "" for none; a failed read may hide an active one."""
+        reply = control("events.read", kinds=["status"], **self.cursor)
+        batch = reply.get("result", {}).get("events", {"items": []})
+        if "run" in batch:
+            self.cursor = {"run": batch["run"], "after": str(batch["next"])}
+        if not reply.get("ok"):
+            return "active"
+        return next((e["payload"]["status"] for e in reversed(batch["items"]) if e.get("session") == self.session), "")
+
+
+def agent_mark(session: str, pane: str) -> tuple[str, float] | None:
+    """Return this pane's active or completed mark with its last write time, or None when the session shows anything else."""
     window = os.environ.get("AGTERM_WINDOW_ID")
     try:
         tree = json.loads(agtermctl("tree", "--json", *(["--window", window] if window else [])).stdout)
     except json.JSONDecodeError:
         return None
     node = session_node(tree, session)
-    if not node or node["status"] != "active":
+    if not node or node["status"] not in ("active", "completed") or node.get("statusChangedAt") is None:
         return None
     role = pane if pane in PANES else "left"
     if token := os.environ.get("AGTERM_PANE_ID"):
         # the status write resolves the token to the pane's present role, which a swap changes
         surfaces = node.get("surfaces") or []
         role = next((s.get("kind") for s in surfaces if isinstance(s, dict) and s.get("paneID") == token), None)
-    return node.get("statusChangedAt") if role == (node.get("statusPane") or "left") else None
+    return (node["status"], node["statusChangedAt"]) if role == (node.get("statusPane") or "left") else None
 
 
 def wait_outcome(page_id: str, session: str, pane: str) -> tuple[str, str]:
@@ -737,24 +829,28 @@ def wait_outcome(page_id: str, session: str, pane: str) -> tuple[str, str]:
         target += ["--pane", pane]
     if pane_id := os.environ.get("AGTERM_PANE_ID"):
         target += ["--pane-id", pane_id]
+    # anchored before the mark is written, or a hook setting active right after it would be missed
+    feed = StatusFeed(session)
     agtermctl("session", "status", "blocked", "--blink", *target)
     prev = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         state, text = read_outcome(page_id)
-        seen, seen_at = None, 0.0
-        look_at = time.monotonic() + MARK_POLL_SECONDS
+        look_at = None
         while state == "pending":
             time.sleep(POLL_SECONDS)
             state, text = read_outcome(page_id)
-            # the agent's hooks set active once the call is in the background, and a stopped turn never unsets it;
-            # a working one rewrites the mark, which moves its time
-            if state == "pending" and (now := time.monotonic()) >= look_at:
-                look_at = now + MARK_POLL_SECONDS
-                mark = active_since(session, pane)
-                if mark != seen:
-                    seen, seen_at = mark, now
-                if mark is not None and now - seen_at >= MARK_STILL_SECONDS:
+            # the call runs in the background, so the agent's hooks write over the mark: a stopped turn leaves active
+            # or completed for good, while a working one rewrites active, which moves its time but sends no event
+            now = time.time()
+            if status := feed.latest():
+                look_at = {"active": now + MARK_STILL_SECONDS, "completed": now}.get(status)
+            if state == "pending" and look_at is not None and now >= look_at:
+                mark = agent_mark(session, pane)
+                # nothing of this pane's to replace, and any change to that sends an event
+                look_at = mark[1] + MARK_STILL_SECONDS if mark else None
+                if mark and (mark[0] == "completed" or now >= look_at):
                     agtermctl("session", "status", "blocked", "--blink", *target)
+                    look_at = None
         return state, text
     finally:
         signal.signal(signal.SIGTERM, prev)
@@ -767,6 +863,8 @@ def review(file: Path, opts: ReviewOptions) -> int:
     session = os.environ.get("AGTERM_SESSION_ID")
     if not session:
         print("webrev: AGTERM_SESSION_ID is not set; it names the agterm session to open the page in", file=sys.stderr)
+        return 1
+    if refuse_shared_codex():
         return 1
     workdir = Path(tempfile.gettempdir()) / "webrev"
     workdir.mkdir(exist_ok=True)
@@ -798,21 +896,234 @@ def review(file: Path, opts: ReviewOptions) -> int:
         return 1
     page_id = json.loads(res.stdout)["result"]["pageID"]
     print(f"webrev: page {page_id}", file=sys.stderr, flush=True)
-    if points:
-        zoom_fit(page_id, session, width, height)
+    record = PageRecord(str(file.resolve()), str(page_file), str(opts.output.absolute()) if opts.output else "",
+                        os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+    remember_page(page_id, record)
     if opts.output:
         write_backup(opts.output, "pending", page_id)
-    state, text = wait_outcome(page_id, session, opts.pane or os.environ.get("AGTERM_PANE", ""))
+    if points:
+        zoom_fit(page_id, session, width, height)
+    if thread := codex_thread():
+        return detach_codex_wait(page_id, thread, record)
+    return finish(page_id, session, opts.pane or os.environ.get("AGTERM_PANE", ""), record)
+
+
+def record_path(page_id: str) -> Path:
+    return STATE_DIR / f"{page_id}.json"
+
+
+def remember_page(page_id: str, record: PageRecord) -> None:
+    """Record a page being waited on; a failure loses only its recovery, so the review goes on."""
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        record_path(page_id).write_text(json.dumps(asdict(record)), encoding="utf-8")
+        for old in (*STATE_DIR.glob("*.json"), *STATE_DIR.glob("*.lock")):
+            # a review of the same file opened again replaces one whose waiter gave up
+            replaced = old != record_path(page_id) and same_review(load_record(old), record)
+            if replaced or time.time() - old.stat().st_mtime > RECORD_MAX_AGE_SECONDS:
+                old.unlink(missing_ok=True)
+    except OSError as e:
+        print(f"webrev: could not record the page: {e}", file=sys.stderr)
+
+
+def same_review(old: PageRecord | None, new: PageRecord) -> bool:
+    return bool(old and new.claude_session) and (old.file, old.claude_session) == (new.file, new.claude_session)
+
+
+def load_record(path: Path) -> PageRecord | None:
+    try:
+        return PageRecord(**json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def close_page(page_id: str, record: PageRecord, state: str, text: str) -> None:
+    """Save a final outcome and drop what the page needed; a failure here must not keep the caller from printing it."""
+    final = state in ("submitted", "dismissed")
     # the file backs theme reloads while the page is up, so a killed waiter or a failed read leaves it
-    if state in ("submitted", "dismissed"):
-        page_file.unlink(missing_ok=True)
-        if opts.output:
-            write_backup(opts.output, state, "" if state == "dismissed" else text)
+    if not final and UNKNOWN_PAGE not in text:
+        return
+    if final and record.output:
+        write_backup(Path(record.output), state, "" if state == "dismissed" else text)
+    try:
+        if record.page_file:
+            Path(record.page_file).unlink(missing_ok=True)
+        record_path(page_id).unlink(missing_ok=True)
+    except OSError as e:
+        print(f"webrev: could not clean up after page {page_id}: {e}", file=sys.stderr)
+
+
+def finish(page_id: str, session: str, pane: str, record: PageRecord) -> int:
+    """Wait for the page's outcome, save it and print it."""
+    state, text = wait_outcome(page_id, session, pane)
+    close_page(page_id, record, state, text)
     return exit_for(state, text)
 
 
+def wait_again(page_id: str) -> int:
+    session = os.environ.get("AGTERM_SESSION_ID")
+    if not session:
+        print("webrev: AGTERM_SESSION_ID is not set; it names the agterm session to mark as waiting", file=sys.stderr)
+        return 1
+    # an answered page is read without marking the session, which could take over another pane's block
+    if read_outcome(page_id)[0] != "pending":
+        return result(page_id)
+    if refuse_shared_codex():
+        return 1
+    # without a record the wait still works, it only has no --output file to write
+    record = load_record(record_path(page_id)) or PageRecord("", "", "", "")
+    print(f"webrev: page {page_id}", file=sys.stderr, flush=True)
+    if thread := codex_thread():
+        return detach_codex_wait(page_id, thread, record)
+    return finish(page_id, session, os.environ.get("AGTERM_PANE", ""), record)
+
+
+def codex_thread() -> str:
+    """Return the Codex thread this command runs in, empty elsewhere and in a Claude Code session."""
+    return "" if os.environ.get("CLAUDE_CODE_SESSION_ID") else os.environ.get("CODEX_THREAD_ID", "")
+
+
+def on_shared_codex() -> bool:
+    """Report whether Codex's shared server runs this command; its AGTERM_* variables name the pane that started it."""
+    res = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace", check=False)
+    rows = (line.split(None, 2) for line in res.stdout.splitlines())
+    parents = {row[0]: row[1:] for row in rows if len(row) == 3}
+    pid = str(os.getppid())
+    while row := parents.pop(pid, None):
+        pid, command = row
+        if CODEX_SERVER.match(command):
+            return True
+    return False
+
+
+def refuse_shared_codex() -> bool:
+    if not codex_thread() or not on_shared_codex():
+        return False
+    print("webrev: this Codex runs on its shared background server, where the page could open over another pane's session; "
+          "start it with `codex --no-daemon`", file=sys.stderr)
+    return True
+
+
+def detach_codex_wait(page_id: str, thread: str, record: PageRecord) -> int:
+    """Leave the wait to a process of its own session, which outlives this command and Codex itself."""
+    with contextlib.ExitStack() as stack:
+        log = subprocess.DEVNULL
+        # the page is already open, so a missing log must not leave it without a waiter
+        with contextlib.suppress(OSError):
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            log = stack.enter_context((STATE_DIR / "codex.log").open("a", encoding="utf-8"))
+        subprocess.Popen([sys.executable, str(Path(__file__).absolute()), "codex-wait", page_id, thread, json.dumps(asdict(record))],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
+    print("webrev: waiting in the background; end the turn, a [webrev] message brings the outcome", file=sys.stderr)
+    return WAITING_ELSEWHERE
+
+
+def codex_wait(page_id: str, thread: str, record: PageRecord) -> int:
+    lock = STATE_DIR / f"{page_id}.{thread}.lock"
+    with contextlib.ExitStack() as stack:
+        # the lock only prevents a second message to the same thread, so the wait goes on without one
+        with contextlib.suppress(OSError):
+            held = stack.enter_context(lock.open("a", encoding="utf-8"))
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # an earlier waiter outlived the command that started it and will queue the message
+                return 0
+        try:
+            return wait_and_wake(page_id, thread, record)
+        finally:
+            with contextlib.suppress(OSError):
+                lock.unlink()
+
+
+def wait_and_wake(page_id: str, thread: str, record: PageRecord) -> int:
+    code = 1
+    try:
+        code = finish(page_id, os.environ.get("AGTERM_SESSION_ID", ""), os.environ.get("AGTERM_PANE", ""), record)
+    finally:
+        # nobody else watches the page, so a failed wait has to reach the thread too
+        wake_codex(page_id, thread, codex_message(page_id, record, code))
+    return code
+
+
+def codex_message(page_id: str, record: PageRecord, code: int) -> str:
+    """Say what happened to the page and where the answer is; the notes stay out of the message."""
+    script = shlex.quote(str(Path(__file__).absolute()))
+    page = f"page {page_id} ({record.file})" if record.file else f"page {page_id}"
+    if code == 0:
+        where = f"Read the answer in {record.output}; if that is missing or still pending, run" if record.output else "Get the answer with"
+        what = f"the user submitted {page}. {where} `{script} result {page_id}`. Handle it as the webrev skill says."
+    elif code == 2:
+        what = f"{page} was dismissed. Stop and change nothing."
+    else:
+        what = (f"the wait on {page} failed. Run `{script} result {page_id}`: if the page is still pending, run "
+                f"`{script} wait {page_id}`; otherwise act on what it returns.")
+    return f"[webrev] Automated notice, not typed by the user: {what}"
+
+
+def wake_codex(page_id: str, thread: str, message: str) -> None:
+    """Queue message for the thread: an idle one starts a turn, a busy or closed one takes it later."""
+    cmd = [shutil.which("codex") or "codex", "queue", "--thread", thread, "--message", message]
+    for delay in CODEX_QUEUE_DELAYS:
+        time.sleep(delay)
+        try:
+            res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=60)
+            if res.returncode == 0:
+                return
+            failure = (res.stderr or res.stdout).strip()
+        except (OSError, subprocess.TimeoutExpired) as e:
+            failure = str(e)
+        # a full disk can fail the log together with the queue
+        with contextlib.suppress(OSError):
+            print(f"webrev: page {page_id}: codex queue failed: {failure}", file=sys.stderr, flush=True)
+    body = f"Codex could not be told about page {page_id}. Ask it to run webrev.py result {page_id}."
+    # the session can be gone with its page; a notification without a target still shows
+    for target in (["--target", os.environ.get("AGTERM_SESSION_ID", "")], []):
+        if agtermctl("notify", body, "--title", "webrev", *target).returncode == 0:
+            return
+
+
+def resume_note(page_id: str, record: PageRecord) -> str:
+    """Say what became of a page and what to do about it, closing it when `wait` has nothing left to do."""
+    state, text = read_outcome(page_id)
+    if state != "submitted":
+        close_page(page_id, record, state, text)
+    if state == "dismissed":
+        return ("it was dismissed, by the user or together with its agterm session. Change nothing, and ask the user "
+                "before opening it again.")
+    if state == "error" and UNKNOWN_PAGE in text:
+        return "it is gone, as after an agterm restart. Open it again as before if the file still needs the review."
+    what = {"submitted": "the user answered it", "pending": "it is still open"}.get(
+        state, f"its state could not be read ({text}), so do not open it again while it may be open")
+    # /resume inside a running Claude Code fires the hook too, and there the waiter can be alive
+    script = shlex.quote(str(Path(__file__).absolute()))
+    return (f"{what}. Unless a background task of this session still waits on it, run `{script} wait {page_id}` "
+            "as a background task, as in Launch, and handle its result as the webrev skill says.")
+
+
+def claude_hook() -> int:
+    """Run as an asyncRewake SessionStart hook: exit 2 starts a turn with stderr as its message."""
+    event = json.load(sys.stdin)
+    # /clear and a compaction keep the waiters running; a `claude -p` started in the pane inherits its AGTERM_SESSION_ID
+    if (event.get("source") != "resume" or not os.environ.get("AGTERM_SESSION_ID")
+            or os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "cli"):
+        return 0
+    notes = []
+    for path in sorted(STATE_DIR.glob("*.json")):
+        record = load_record(path)
+        if record and record.claude_session and record.claude_session == event.get("session_id"):
+            notes.append(f"- {record.file} (page {path.stem}): {resume_note(path.stem, record)}")
+    if not notes:
+        return 0
+    print("[webrev] This session was waiting on review pages when it stopped:", *notes, sep="\n", file=sys.stderr)
+    return 2
+
+
 def result(page_id: str) -> int:
-    return exit_for(*read_outcome(page_id))
+    state, text = read_outcome(page_id)
+    if record := load_record(record_path(page_id)):
+        close_page(page_id, record, state, text)
+    return exit_for(state, text)
 
 
 def size_percent(value: str) -> int:
@@ -821,6 +1132,15 @@ def size_percent(value: str) -> int:
     if not 1 <= n <= 100:
         raise argparse.ArgumentTypeError(f"{n} is outside 1..100")
     return n
+
+
+def output_file(value: str) -> Path:
+    """an empty --output names the current directory, which has no file name for the backup."""
+    path = Path(value)
+    # Path.is_dir raises under an unreadable parent on Python 3.9 and 3.12, and that must not stop the review
+    if os.path.isdir(path):
+        raise argparse.ArgumentTypeError(f"{value!r} is a directory")
+    return path
 
 
 class Parser(argparse.ArgumentParser):
@@ -838,7 +1158,7 @@ def main() -> int:
     p_review = sub.add_parser("review", help="open the page and wait for annotations")
     p_review.add_argument("file", type=Path)
     p_review.add_argument("--pane", choices=["left", "right"])
-    p_review.add_argument("--output", type=Path, help="backup file for the outcome, read when the waiter gave up")
+    p_review.add_argument("--output", type=output_file, help="file to save the outcome to, besides printing it")
     p_review.add_argument("--title", default="", help="header title instead of the file name, for generated content")
     p_review.add_argument("--size", type=size_percent, help="overlay size in percent, 1..100 (default 95)")
     p_review.add_argument("--fit", action="store_true", help="size the overlay for a short draft: as wide as its longest line within 60..100 columns, as tall as its text and agent cards")
@@ -846,6 +1166,13 @@ def main() -> int:
     p_review.add_argument("--render", action="store_true", help="review an .html file as the rendered page instead of its source")
     p_result = sub.add_parser("result", help="read the outcome of an earlier page")
     p_result.add_argument("page_id")
+    p_wait = sub.add_parser("wait", help="wait again on a page whose waiter was killed")
+    p_wait.add_argument("page_id")
+    p_codex = sub.add_parser("codex-wait", help="internal: wait on a page, then queue a message for a Codex thread")
+    p_codex.add_argument("page_id")
+    p_codex.add_argument("thread")
+    p_codex.add_argument("record", help="the page's record as JSON")
+    sub.add_parser("claude-hook", help="Claude Code SessionStart hook: tell a resumed session about its pages")
     p_render = sub.add_parser("render", help="write the page without opening it")
     p_render.add_argument("file", type=Path)
     p_render.add_argument("out", type=Path)
@@ -865,6 +1192,12 @@ def main() -> int:
             return review(args.file, ReviewOptions(args.pane, args.output, args.title, size, args.fit, args.notes, args.render))
         if args.cmd == "result":
             return result(args.page_id)
+        if args.cmd == "wait":
+            return wait_again(args.page_id)
+        if args.cmd == "codex-wait":
+            return codex_wait(args.page_id, args.thread, PageRecord(**json.loads(args.record)))
+        if args.cmd == "claude-hook":
+            return claude_hook()
         if args.render:
             render_html(args.file, args.out, args.title, args.notes)
             return 0

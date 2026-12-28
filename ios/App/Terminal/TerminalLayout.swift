@@ -49,9 +49,23 @@ struct TerminalSelection: Equatable {
     var first: Point { min(anchor, end) }
     var last: Point { max(anchor, end) }
 
-    func contains(x: Int, y: Int) -> Bool {
-        let point = Point(x: x, y: y)
-        return first <= point && point <= last
+    func joined(with other: TerminalSelection) -> TerminalSelection {
+        TerminalSelection(anchor: min(first, other.first), end: max(last, other.last))
+    }
+
+    func moved(rows: Int) -> TerminalSelection {
+        TerminalSelection(anchor: .init(x: anchor.x, y: anchor.y + rows), end: .init(x: end.x, y: end.y + rows))
+    }
+
+    /// widened takes the whole of a wide character that either end cuts in half.
+    func widened(in frame: VTFrame) -> TerminalSelection {
+        func cell(_ point: Point) -> VTCell? {
+            guard frame.cells.indices.contains(point.y), frame.cells[point.y].indices.contains(point.x) else { return nil }
+            return frame.cells[point.y][point.x]
+        }
+        let from = cell(first)?.spacer == true ? Point(x: first.x - 1, y: first.y) : first
+        let to = cell(last)?.wide == true ? Point(x: last.x + 1, y: last.y) : last
+        return anchor <= end ? TerminalSelection(anchor: from, end: to) : TerminalSelection(anchor: to, end: from)
     }
 
     /// Span is the selected columns of one row.
@@ -82,13 +96,28 @@ struct TerminalSelection: Equatable {
         for span in spans {
             let row = frame.cells[span.y]
             if span.to < row.count {
-                line += row[span.from...span.to].map { $0.spacer ? "" : ($0.text.isEmpty ? " " : $0.text) }.joined()
+                line += row[span.from...span.to].map { $0.spacer || $0.filler ? "" : ($0.text.isEmpty ? " " : $0.text) }.joined()
             }
             if span != spans.last, span.y < frame.wraps.count, frame.wraps[span.y] { continue }
             lines.append(Self.trimmed(line))
             line = ""
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// paragraphs joins the neighboring lines of a selection's `text`, without their indents, nil when it has none to join.
+    static func paragraphs(from text: String) -> String? {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var joined: [String] = []
+        for line in lines {
+            let body = String(line.drop(while: \.isWhitespace))
+            if !body.isEmpty, joined.last?.isEmpty == false {
+                joined[joined.count - 1] += " " + body
+            } else {
+                joined.append(body)
+            }
+        }
+        return joined.count < lines.count ? joined.joined(separator: "\n") : nil
     }
 
     private static func trimmed(_ line: String) -> String {

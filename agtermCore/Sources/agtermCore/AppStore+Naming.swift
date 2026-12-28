@@ -18,19 +18,27 @@ extension AppStore {
     /// renameSession(_:to:origin:) renames an attached terminal session through `origin`, its presentation client, and
     /// any other session here. Nil when done, else why it was refused, with nothing changed.
     public func renameSession(_ sessionID: UUID, to name: String, origin: RemotePresentationClient?) async -> String? {
+        await withCheckedContinuation { done in
+            renameSession(sessionID, to: name, origin: origin) { done.resume(returning: $0) }
+        }
+    }
+
+    public func renameSession(_ sessionID: UUID, to name: String, origin: RemotePresentationClient?,
+                              completion: @escaping @MainActor (String?) -> Void) {
         guard let session = session(withID: sessionID), session.mirrorsOriginName,
               session.remotePresentation?.binding.presentationVersion != nil else {
             renameSession(sessionID, to: name)
-            return nil
+            return completion(nil)
         }
         // the client goes when the origin ends, while the session can still show until ssh exits
-        guard let origin else { return RenameError.notConnected }
-        switch await origin.rename(name) {
-        case .local:
-            renameSession(sessionID, to: name)
-            return nil
-        case .refused(let reason): return reason
-        case .accepted: return nil
+        guard let origin else { return completion(RenameError.notConnected) }
+        origin.rename(name) { [self] result in
+            switch result {
+            case .local: renameSession(sessionID, to: name)
+            case .refused(let reason): return completion(reason)
+            case .accepted: break
+            }
+            completion(nil)
         }
     }
 

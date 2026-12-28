@@ -98,6 +98,13 @@ final class SidebarFlaggedLayoutTests: XCTestCase {
         _ = store.closeSession(b2.id)
         sidebar.update()
         XCTAssertEqual(sidebar.rows, ["ws:Alpha", "s:a1", "s:a2", "ws:Beta", "s:b1", "ws:Gamma", "s:c1"])
+
+        _ = store.closeSession(try XCTUnwrap(beta.sessions.first).id)
+        sidebar.update()
+        XCTAssertEqual(sidebar.rows, ["ws:Alpha", "s:a1", "s:a2", "ws:Beta", "ws:Gamma", "s:c1"])
+        XCTAssertNotNil(store.addSession(toWorkspace: beta.id, cwd: "/tmp", name: "b3", select: false))
+        sidebar.update()
+        XCTAssertEqual(sidebar.rows, ["ws:Alpha", "s:a1", "s:a2", "ws:Beta", "s:b3", "ws:Gamma", "s:c1"])
         XCTAssertEqual(sidebar.outline.reloads, reloads)
     }
 
@@ -114,6 +121,22 @@ final class SidebarFlaggedLayoutTests: XCTestCase {
         sidebar.outline.expandItem(alphaNode)
 
         XCTAssertEqual(sidebar.rows, ["ws:Alpha", "s:a1", "s:a3", "ws:Beta", "s:b1", "ws:Gamma", "s:c1"])
+    }
+
+    func testAProjectionShowsOnlyItsMembersUnderTheirWorkspacesWhateverIsFlagged() throws {
+        GhosttyApp.shared.setFlaggedViewLayout(.flat)
+        let store = try seededStore()
+        let sidebar = mount(store)
+        let a2 = try XCTUnwrap(store.namedWorkspaces[0].sessions.last)
+        let c1 = try XCTUnwrap(store.namedWorkspaces[2].sessions.first)
+        XCTAssertTrue(store.setProjection("mine", targets: [a2.id.uuidString, c1.id.uuidString]).ok)
+        try store.showProjection("mine")
+        sidebar.update()
+        XCTAssertEqual(sidebar.rows, ["ws:Alpha", "s:a2", "ws:Gamma", "s:c1"])
+
+        store.applySidebarViewMode(.toggle)
+        sidebar.update()
+        XCTAssertEqual(sidebar.rows, ["ws:Alpha", "s:a1", "s:a2", "ws:Beta", "s:b1", "ws:Gamma", "s:c1"])
     }
 
     private func assertFlaggedListEditsInPlace(layout: FlaggedViewLayout) throws {

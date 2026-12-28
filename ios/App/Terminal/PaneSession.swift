@@ -39,7 +39,7 @@ struct PaneEnvironment {
     var presenceCleared: @MainActor () async -> Void = {}
     /// pageHost serves handed-over pages' channels and forwards; nil refuses pages that need either.
     var pageHost: PageHost?
-    /// keepsHostSize is the Keep current size setting, read before each attach.
+    /// keepsHostSize is read before each attach.
     var keepsHostSize: @MainActor () -> Bool = { false }
     /// hostGrid is nil when the read failed.
     var hostGrid: @MainActor (CatalogPane) async -> PtyGrid? = { _ in nil }
@@ -174,6 +174,7 @@ final class PaneSession {
         let running = session.panes.filter { $0.held != true }
         pane = running.first { $0.identity == asking } ?? running.first ?? session.panes[0]
         axis = session.fields.axis
+        screen.sleep = environment.sleep
         screen.restyled = { [weak self] in self?.retheme() }
     }
 
@@ -416,9 +417,11 @@ final class PaneSession {
         await task.value
     }
 
-    /// presenceCleared waits for the host to hear that the phone left the pane, for a caller about to close the link.
-    func presenceCleared() async {
+    /// left waits for the host to hear that the phone left the pane and to take what was typed on its reviews, for a
+    /// caller about to close the link.
+    func left() async {
         await env.presenceCleared()
+        await pages.saved()
     }
 
     private func runLeave() async {
@@ -604,6 +607,8 @@ final class PaneSession {
             }
             client?.refreshLeads()
             if attach == nil, phase == .opening || phase == .reconnecting { startAttach() }
+            // the stream can drop alone, and a lead kept through it gets no new role report
+            if phase == .live, tracker?.role == .leader { pages.reopenLink(pane: pane.identity) }
         case .unsupported:
             agreed = false
             dropAsk(refuse: false)
@@ -682,7 +687,10 @@ final class PaneSession {
         guard count == attachCount, var tracker else { return }
         let change = tracker.apply(title: text)
         self.tracker = tracker
-        if case .role = change { answered = true }
+        if case .role = change {
+            answered = true
+            screen.attached()
+        }
         switch change {
         case .none:
             return
@@ -710,6 +718,7 @@ final class PaneSession {
         phase = .live
         reachedLive = true
         retheme()
+        pages.reopenLink(pane: pane.identity)
         syncPageInput()
         awaitingOutput = true
         Task { [weak self, env] in
@@ -881,6 +890,7 @@ final class PaneSession {
             phase = .gone
             return
         }
+        pages.dropLink(pane: pane.identity)
         select(sibling)
         show(sibling.identity)
         phoneSize = false

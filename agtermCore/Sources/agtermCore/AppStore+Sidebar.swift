@@ -21,10 +21,15 @@ extension AppStore {
 }
 
 /// SidebarPanel is a window's page docked at the bottom of its sidebar: a file page that takes clicks and never the
-/// keyboard. `height` is the requested height in points; the view caps what it shows at `maxShare` of the column.
+/// keyboard. `height` is the requested height in points; a Mac window shows `shownHeight` of it.
 public struct SidebarPanel: Equatable, Sendable {
     public static let defaultHeight = 180
+    /// maxShare caps the panel in the iPhone app and the Linux port; a Mac window shows `shownHeight`.
     public static let maxShare = 0.4
+    /// minListHeight is what the session list keeps of the sidebar however tall the panel asks to be.
+    public static let minListHeight = 160.0
+    /// minDragHeight is where a drag stops shrinking the panel; folding hides the page.
+    private static let minDragHeight = 40.0
 
     public internal(set) var overlay: HtmlOverlay
     public internal(set) var height: Int
@@ -34,6 +39,29 @@ public struct SidebarPanel: Equatable, Sendable {
         self.overlay = overlay
         self.height = height
         self.collapsed = collapsed
+    }
+}
+
+extension SidebarPanel {
+    /// shownHeight is the page height a Mac window shows: `height`, cut to `room`, what the sidebar has left after the
+    /// panel's header, the footer and `minListHeight` for the session list. With no room the list wins and the page gets none.
+    public static func shownHeight(_ height: Double, room: Double) -> Double {
+        max(0, min(height, room))
+    }
+
+    /// draggedHeight is the height a drag asks for, `rise` points up from the height shown when it began; nil while
+    /// `room` is under `minDragHeight`, where a drag changes nothing.
+    public static func draggedHeight(from shown: Double, rise: Double, room: Double) -> Int? {
+        guard room >= minDragHeight else { return nil }
+        return Int(min(max(min(shown, minDragHeight), shown + rise), room))
+    }
+
+    /// title is the panel header's text on the Mac, and on the phone until its own page has loaded: the page's title, or
+    /// its file name without one.
+    public var title: String {
+        if let title = overlay.current?.title, !title.isEmpty { return title }
+        guard case .file(let path, _) = overlay.source else { return "" }
+        return URL(fileURLWithPath: path).lastPathComponent
     }
 }
 
@@ -110,6 +138,16 @@ extension AppStore {
         return true
     }
 
+    /// setSidebarPanelHeight changes the panel's requested height, keeping its page and fold; false with no panel.
+    @discardableResult public func setSidebarPanelHeight(_ height: Int) -> Bool {
+        guard sidebarPanel != nil else { return false }
+        guard sidebarPanel?.height != height else { return true }
+        sidebarPanel?.height = height
+        scheduleTreeChanged()
+        save()
+        return true
+    }
+
     /// reloadSidebarPanel asks the panel's page to load its file again; nil when it will.
     public func reloadSidebarPanel() -> HtmlOverlayCommandFailure? {
         guard sidebarPanel != nil else { return .noOverlay }
@@ -118,6 +156,27 @@ extension AppStore {
     }
 
     var sidebarPanelSnapshot: SidebarPanelSnapshot? { sidebarPanel.flatMap(SidebarPanelSnapshot.init(panel:)) }
+
+    /// catalogPanel is the panel as a phone viewing this window shows it; nil with none.
+    var catalogPanel: CatalogPanel? {
+        guard let panel = sidebarPanel else { return nil }
+        let page = panel.overlay
+        let error: String?
+        switch page.source {
+        case .file: error = nil
+        case .unreadable(let reason): error = reason
+        default: return nil
+        }
+        return CatalogPanel(page: page.id, title: Self.bounded(panel.title, bytes: PresentationPageState.maxTitle), height: panel.height,
+                            reload: page.reloadRevision, error: error)
+    }
+
+    /// bounded cuts `text` to whole characters within `bytes` of UTF-8, since the page writes its title and a catalog delta
+    /// is never split.
+    static func bounded(_ text: String, bytes: Int) -> String {
+        var used = 0
+        return String(text.prefix { used += $0.utf8.count; return used <= bytes })
+    }
 
     func sidebarPanelNode() -> ControlSidebarPanelNode? {
         guard let panel = sidebarPanel else { return nil }

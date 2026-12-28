@@ -110,7 +110,7 @@ public enum RemoteSelf {
     }
 }
 
-#if os(macOS)
+#if !os(iOS)
 extension RemoteSelf {
     /// selfDestinations is the subset of `destinations` naming this Mac. It blocks for up to 5 s, so callers run it
     /// off the main actor; a destination not resolved by then counts as not self.
@@ -141,10 +141,12 @@ extension RemoteSelf {
 
     static func currentIdentity() -> Identity {
         var names = [HostIdentity.hostName()]
+        #if os(macOS)
         if let output = HostIdentity.runBounded(["scutil", "--get", "LocalHostName"]), output.status == 0 {
             let local = String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if !local.isEmpty { names += [local, local + ".local"] }
         }
+        #endif
         let ports = HostIdentity.current().config()?.ports ?? []
         return Identity(names: names, addresses: HostIdentity.interfaceAddresses(), ports: ports.isEmpty ? [22] : ports)
     }

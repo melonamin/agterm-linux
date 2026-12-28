@@ -14,7 +14,7 @@ public struct CustomCommandEngine: Sendable {
         commandsByID = Dictionary(commands.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var binds: [(Keybind, KeybindTarget)] = []
-        var repeating = Set(builtinRepeating.map(KeybindTarget.builtin))
+        var repeating = Set(builtinRepeating.compactMap { Action(rawValue: $0.rawValue).map(KeybindTarget.builtin) })
         for command in commands where !command.shortcut.isEmpty {
             guard let keybinds = parseKeybinds(command.shortcut) else { continue }
             binds += keybinds.map { ($0, .command(command.id)) }
@@ -22,7 +22,8 @@ public struct CustomCommandEngine: Sendable {
         }
         // sorted so registration order does not vary with dictionary hashing.
         for (action, keybinds) in builtinSequences.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            binds += keybinds.map { ($0, .builtin(action)) }
+            guard let shared = Action(rawValue: action.rawValue) else { continue }
+            binds += keybinds.map { ($0, .builtin(shared)) }
         }
         matcher = KeybindMatcher(binds, repeating: repeating)
     }
@@ -36,10 +37,11 @@ public struct CustomCommandEngine: Sendable {
 
     public mutating func advance(_ chord: Chord) -> Outcome {
         switch matcher.advance(chord) {
-        case .fired(.command(let id)):
-            commandsByID[id].map(Outcome.fired) ?? .unmatched
-        case .fired(.builtin(let action)):
-            .firedBuiltin(action)
+        case .fired(let target, _):
+            switch target {
+            case .command(let id): commandsByID[id].map(Outcome.fired) ?? .unmatched
+            case .builtin(let action): BuiltinAction(rawValue: action.rawValue).map(Outcome.firedBuiltin) ?? .unmatched
+            }
         case .armed:
             .armed
         case .unmatched:

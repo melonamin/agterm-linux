@@ -18,6 +18,8 @@ struct VTCell: Equatable, Sendable {
     /// wide covers two columns; spacer is the tail column a wide glyph owns, drawn as nothing.
     var wide = false
     var spacer = false
+    /// filler is the last column of a row whose next glyph was too wide for it and wrapped.
+    var filler = false
 }
 
 /// VTFrame is the viewport as drawn: cells by row, soft wraps, default colors and the cursor.
@@ -49,6 +51,7 @@ struct VTFrame: Equatable, Sendable {
     var below: [VTCell]?
     /// ids name every row from `above` to `below` in order; a row keeps its id while it moves.
     var ids: [VTRowID] = []
+    var images: [VTImage] = []
 }
 
 struct VTRowID: Hashable, Sendable {
@@ -87,6 +90,7 @@ final class VTerminal {
     private var rowCells: GhosttyRenderStateRowCells?
     private var encoder: GhosttyKeyEncoder?
     private var mouse: GhosttyMouseEncoder?
+    private let images: TerminalImages
     // the cursor defaults `apply` last set, nil being libghostty-vt's built-in one
     private var cursorDefaults: (style: GhosttyTerminalCursorStyle?, blink: Bool?) = (nil, nil)
     // the one cell size a program learns, from resize and size reports; wheel positions use it so a pixel report (1016) is the
@@ -97,6 +101,9 @@ final class VTerminal {
         self.cols = cols
         self.rows = rows
         ghostty_terminal_new(nil, &terminal, UInt16(cols), UInt16(rows))
+        images = TerminalImages(terminal)
+        // a new terminal has no cell size, and without one no image has a place
+        ghostty_terminal_resize(terminal, UInt16(cols), UInt16(rows), UInt32(Self.cellPixels.width), UInt32(Self.cellPixels.height))
         ghostty_render_state_new(nil, &renderState)
         // a drag moves the drawing by part of a row, which shows a slice of the row beyond either edge
         var overscan = GhosttyRenderStateOverscan(above: 1, below: 1)
@@ -149,7 +156,52 @@ final class VTerminal {
     func resize(cols: Int, rows: Int) {
         self.cols = cols
         self.rows = rows
+        selection = nil
         ghostty_terminal_resize(terminal, UInt16(cols), UInt16(rows), UInt32(Self.cellPixels.width), UInt32(Self.cellPixels.height))
+    }
+
+    /// selection is kept on its cells as rows move, and reads nil while either end is outside the viewport or after a resize.
+    var selection: TerminalSelection? {
+        get {
+            var range = GhosttySelection()
+            range.size = MemoryLayout<GhosttySelection>.size
+            guard ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &range) == GHOSTTY_SUCCESS,
+                  let anchor = point(of: range.start), let end = point(of: range.end) else { return nil }
+            return TerminalSelection(anchor: anchor, end: end)
+        }
+        set {
+            guard let newValue, let start = ref(GHOSTTY_POINT_TAG_VIEWPORT, row: newValue.anchor.y, x: newValue.anchor.x),
+                  let end = ref(GHOSTTY_POINT_TAG_VIEWPORT, row: newValue.end.y, x: newValue.end.x) else {
+                ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nil)
+                return
+            }
+            var range = GhosttySelection()
+            range.size = MemoryLayout<GhosttySelection>.size
+            range.start = start
+            range.end = end
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &range)
+        }
+    }
+
+    /// word is the word at a viewport cell by Ghostty's default boundaries, less any part outside the viewport; nil on an empty cell.
+    func word(at cell: TerminalSelection.Point) -> TerminalSelection? {
+        guard let ref = ref(GHOSTTY_POINT_TAG_VIEWPORT, row: cell.y, x: cell.x) else { return nil }
+        var options = GhosttyTerminalSelectWordOptions()
+        options.size = MemoryLayout<GhosttyTerminalSelectWordOptions>.size
+        options.ref = ref
+        var word = GhosttySelection()
+        word.size = MemoryLayout<GhosttySelection>.size
+        guard ghostty_terminal_select_word(terminal, &options, &word) == GHOSTTY_SUCCESS else { return nil }
+        return TerminalSelection(anchor: point(of: word.start) ?? .init(x: 0, y: 0),
+                                 end: point(of: word.end) ?? .init(x: cols - 1, y: rows - 1))
+    }
+
+    private func point(of ref: GhosttyGridRef) -> TerminalSelection.Point? {
+        var ref = ref
+        var point = GhosttyPointCoordinate()
+        guard ghostty_terminal_point_from_grid_ref(terminal, &ref, GHOSTTY_POINT_TAG_VIEWPORT, &point) == GHOSTTY_SUCCESS,
+              Int(point.y) < rows else { return nil }
+        return TerminalSelection.Point(x: Int(point.x), y: Int(point.y))
     }
 
     /// scroll moves the viewport by `delta` rows; negative scrolls back into history.
@@ -166,10 +218,101 @@ final class VTerminal {
         return (bar.offset > 0, bar.offset + bar.len < bar.total)
     }
 
+    /// totalRows counts the screen and its history.
+    var totalRows: Int {
+        var bar = GhosttyTerminalScrollbar()
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar)
+        return Int(bar.total)
+    }
+
     func scrollToBottom() {
         var behavior = GhosttyTerminalScrollViewport()
         behavior.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM
         ghostty_terminal_scroll_viewport(terminal, behavior)
+    }
+
+    /// hyperlink is the address a program attached to a viewport cell with OSC 8.
+    func hyperlink(at cell: TerminalSelection.Point) -> String? {
+        guard var ref = ref(GHOSTTY_POINT_TAG_VIEWPORT, row: cell.y, x: cell.x) else { return nil }
+        var length = 0
+        guard ghostty_grid_ref_hyperlink_uri(&ref, nil, 0, &length) == GHOSTTY_OUT_OF_SPACE, length > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: length)
+        guard ghostty_grid_ref_hyperlink_uri(&ref, &bytes, length, &length) == GHOSTTY_SUCCESS else { return nil }
+        return String(decoding: bytes.prefix(length), as: UTF8.self)
+    }
+
+    /// WrappedLine is one soft-wrapped line, its rows numbered from the viewport's top even when off screen.
+    struct WrappedLine {
+        struct Cell {
+            let point: TerminalSelection.Point
+            let wide: Bool
+            let text: String
+        }
+
+        var cells: [Cell] = []
+        /// cut is a line that may go on past its last row here: a program that moves rows, or scrolls the next one away,
+        /// clears their wrap, so any last row full to its end counts.
+        var cut = false
+    }
+
+    // more rows than any address takes
+    private static let longestLine = 200
+
+    func wrappedLine(through y: Int) -> WrappedLine {
+        var bar = GhosttyTerminalScrollbar()
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar)
+        let (top, total) = (Int(bar.offset), Int(bar.total))
+        var row = top + y
+        while row > 0, top + y - row < Self.longestLine, wraps(row - 1) { row -= 1 }
+        var line = WrappedLine()
+        while true {
+            append(row, at: row - top, to: &line)
+            guard wraps(row) else {
+                line.cut = line.cells.last?.text != " "
+                return line
+            }
+            row += 1
+            guard row < total, row - top - y < Self.longestLine else {
+                line.cut = true
+                return line
+            }
+        }
+    }
+
+    private func wraps(_ row: Int) -> Bool {
+        guard var ref = ref(GHOSTTY_POINT_TAG_SCREEN, row: row) else { return false }
+        var raw: GhosttyRow = 0
+        var wrap = false
+        ghostty_grid_ref_row(&ref, &raw)
+        ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &wrap)
+        return wrap
+    }
+
+    private func append(_ row: Int, at y: Int, to line: inout WrappedLine) {
+        guard var ref = ref(GHOSTTY_POINT_TAG_SCREEN, row: row) else { return }
+        var codepoints = [UInt32](repeating: 0, count: 32)
+        for x in 0..<cols {
+            ref.x = UInt16(x)
+            var raw: GhosttyCell = 0
+            var wide = GHOSTTY_CELL_WIDE_NARROW
+            ghostty_grid_ref_cell(&ref, &raw)
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide)
+            if wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD { continue }
+            var count = 0
+            let read = ghostty_grid_ref_graphemes(&ref, &codepoints, codepoints.count, &count) == GHOSTTY_SUCCESS && count > 0
+            let text = read ? String(String.UnicodeScalarView(codepoints[..<count].compactMap(Unicode.Scalar.init))) : " "
+            line.cells.append(.init(point: .init(x: x, y: y), wide: wide == GHOSTTY_CELL_WIDE_WIDE, text: text))
+        }
+    }
+
+    private func ref(_ tag: GhosttyPointTag, row: Int, x: Int = 0) -> GhosttyGridRef? {
+        var point = GhosttyPoint()
+        point.tag = tag
+        point.value.coordinate.x = UInt16(x)
+        point.value.coordinate.y = UInt32(row)
+        var ref = GhosttyGridRef()
+        ref.size = MemoryLayout<GhosttyGridRef>.size
+        return ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS ? ref : nil
     }
 
     var bracketedPaste: Bool { mode(2004) }
@@ -285,10 +428,10 @@ final class VTerminal {
     private static let usKeys: [Character: (code: GhosttyKey, base: Character)] = {
         var keys: [Character: (code: GhosttyKey, base: Character)] = [" ": (GHOSTTY_KEY_SPACE, " ")]
         for (offset, letter) in "abcdefghijklmnopqrstuvwxyz".enumerated() {
-            keys[letter] = (GhosttyKey(rawValue: GHOSTTY_KEY_A.rawValue + Int32(offset)), letter)
+            keys[letter] = (GhosttyKey(rawValue: GHOSTTY_KEY_A.rawValue + GhosttyKey.RawValue(offset)), letter)
         }
         for (offset, (digit, shifted)) in zip("0123456789", ")!@#$%^&*(").enumerated() {
-            let code = GhosttyKey(rawValue: GHOSTTY_KEY_DIGIT_0.rawValue + Int32(offset))
+            let code = GhosttyKey(rawValue: GHOSTTY_KEY_DIGIT_0.rawValue + GhosttyKey.RawValue(offset))
             keys[digit] = (code, digit)
             keys[shifted] = (code, digit)
         }
@@ -419,13 +562,14 @@ final class VTerminal {
             ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wrap)
             wraps.append(wrap)
         }
+        let images = images.placed(in: renderState, of: terminal, cell: Self.cellPixels)
         ghostty_render_state_clean(renderState)
         let shown = cursor.visible && cursor.viewport_has_value
         return VTFrame(cols: cols, rows: rows, cells: cells, wraps: wraps, foreground: Self.pack(colors.foreground),
                        background: Self.pack(colors.background), readable: readable,
                        cursor: shown ? VTFrame.Cursor(x: Int(cursor.viewport_x), y: Int(cursor.viewport_y), shape: Self.shape(cursor.visual_style),
                                                       color: colors.cursor_has_value ? Self.pack(colors.cursor) : nil,
-                                                      blinking: cursor.blinking) : nil, above: above, below: below, ids: ids)
+                                                      blinking: cursor.blinking) : nil, above: above, below: below, ids: ids, images: images)
     }
 
     private static func shape(_ style: GhosttyRenderStateCursorVisualStyle) -> VTFrame.Cursor.Shape {
@@ -453,7 +597,9 @@ final class VTerminal {
                 codepoints.withUnsafeMutableBufferPointer { buffer in
                     _ = ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, buffer.baseAddress)
                 }
-                text = String(String.UnicodeScalarView(codepoints[0..<Int(count)].compactMap(Unicode.Scalar.init)))
+                if codepoints[0] != TerminalImages.placeholder {
+                    text = String(String.UnicodeScalarView(codepoints[0..<Int(count)].compactMap(Unicode.Scalar.init)))
+                }
             }
             var style = GhosttyStyle()
             style.size = MemoryLayout<GhosttyStyle>.size
@@ -466,7 +612,8 @@ final class VTerminal {
                                italic: style.italic, faint: style.faint, inverse: style.inverse,
                                underline: style.underline != Int32(GHOSTTY_SGR_UNDERLINE_NONE.rawValue), invisible: style.invisible,
                                blended: Self.same(style.fg_color, style.bg_color),
-                               wide: wide == GHOSTTY_CELL_WIDE_WIDE, spacer: wide == GHOSTTY_CELL_WIDE_SPACER_TAIL))
+                               wide: wide == GHOSTTY_CELL_WIDE_WIDE, spacer: wide == GHOSTTY_CELL_WIDE_SPACER_TAIL,
+                               filler: wide == GHOSTTY_CELL_WIDE_SPACER_HEAD))
         }
         return line
     }

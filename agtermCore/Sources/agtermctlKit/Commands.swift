@@ -82,15 +82,48 @@ struct SurfaceTargetOptions: ParsableArguments {
     var target: String = "active"
 }
 
+/// Desktop hosts supply their own binding diagnostics while sharing the parser and wire commands.
+public protocol AgtermctlKeymapCommand: ParsableCommand {
+    static func diagnostics(_ text: String) -> [KeymapDiagnostic]
+}
+
+public extension AgtermctlKeymapCommand {
+    static var configuration: CommandConfiguration {
+        CommandConfiguration(commandName: "keymap", abstract: "Keymap commands.",
+                             subcommands: [Keymap.Reload.self, Keymap.List.self, Keymap.Run.self, Keymap.Check<Self>.self])
+    }
+}
+
+/// The shared CLI catalog used by each platform host.
+public enum AgtermctlCommandCatalog {
+    public static var subcommands: [ParsableCommand.Type] { commands(keymap: Keymap.self) }
+
+    private static func commands(keymap: ParsableCommand.Type) -> [ParsableCommand.Type] {
+        [Act.self, Call.self, Tree.self, Events.self, Workspace.self, Session.self, Surface.self, Dashboard.self, Window.self,
+         Quick.self, Sidebar.self, Notify.self, Msg.self, Font.self, keymap, Hooks.self, Browser.self, Config.self, Theme.self,
+         Pick.self, Ask.self, ReviewCommand.self, AgentQuestion.self, Question.self, Phone.self, Restore.self, Recent.self,
+         Remote.self, Zmx.self, Catalog.self, Terminfo.self, Paste.self, Insert.self, Clipboard.self, Update.self, Version.self]
+    }
+
+    public static func rootConfiguration(
+        abstract: String = "Drive agterm over its control socket, and install its terminfo entry on other hosts.",
+        appending additionalSubcommands: [ParsableCommand.Type] = [],
+        keymap: (any AgtermctlKeymapCommand.Type)? = nil
+    ) -> CommandConfiguration {
+        CommandConfiguration(commandName: "agtermctl", abstract: abstract,
+                             subcommands: commands(keymap: keymap ?? Keymap.self) + additionalSubcommands)
+    }
+}
+
 /// Agtermctl is the root `agtermctl` command. The local-only subcommands `control-api.md` lists never open the socket.
 public struct Agtermctl: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "agtermctl",
         abstract: "Drive agterm over its control socket, and install its terminfo entry on other hosts.",
-        subcommands: [Tree.self, Events.self, Workspace.self, Session.self, Surface.self, Dashboard.self, Window.self, Quick.self,
+        subcommands: [Act.self, Call.self, Tree.self, Events.self, Workspace.self, Session.self, Surface.self, Dashboard.self, Window.self, Quick.self,
                       Sidebar.self, Notify.self, Msg.self, Font.self, Keymap.self, Hooks.self, Browser.self, Config.self, Theme.self, Pick.self,
-                      Ask.self, AgentQuestion.self, Question.self, Phone.self, Restore.self,
-                      Recent.self, Remote.self, Zmx.self, Catalog.self, Terminfo.self, Paste.self] + hostSubcommands + [Clipboard.self, Update.self, Version.self]
+                      Ask.self, ReviewCommand.self, AgentQuestion.self, Question.self, Phone.self, Restore.self,
+                      Recent.self, Remote.self, Zmx.self, Catalog.self, Terminfo.self, Paste.self, Insert.self] + hostSubcommands + [Clipboard.self, Update.self, Version.self]
     )
 
     #if os(macOS)

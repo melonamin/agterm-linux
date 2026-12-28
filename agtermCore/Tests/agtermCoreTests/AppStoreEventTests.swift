@@ -4,6 +4,31 @@ import Testing
 
 @MainActor
 final class AppStoreEventTests {
+    @Test func treeChangedReachesTheRingOnlyWhenTheDebounceTimerFires() throws {
+        // The PRODUCTION emission path, with no `flushTreeEvents()` anywhere: a structural mutation must
+        // reach the ring through the `MainTimer` seam. Every other tree-event test flushes by hand, which
+        // is exactly why a never-firing timer looked green here while `agtermctl subscribe` saw nothing.
+        let library = WindowLibrary(directory: directory, controlEventRing: ControlEventRing(runID: run))
+        let window = try #require(library.windows.first)
+        let store = try #require(library.store(for: window.id))
+        library.flushTreeEvents() // drain what seeding scheduled, before the fake seam goes in
+        let anchor = try eventBatch(library.readEvents(ControlEventReadOptions(cursor: nil, kinds: nil, limit: 100)))
+        let cursor = ControlEventCursor(run: anchor.run, after: anchor.next)
+
+        try withFakeMainTimer { timers in
+            _ = store.addWorkspace(name: "one")
+
+            let beforeFire = try eventBatch(library.readEvents(
+                ControlEventReadOptions(cursor: cursor, kinds: [.treeChanged], limit: 100)))
+            #expect(beforeFire.items.isEmpty) // still coalescing — nothing is emitted while the timer is pending
+
+            timers.fire(try #require(timers.index(ofDelay: 0.1)))
+
+            let batch = try eventBatch(library.readEvents(
+                ControlEventReadOptions(cursor: cursor, kinds: [.treeChanged], limit: 100)))
+            #expect(batch.items.map(\.window) == [window.id.uuidString])
+        }
+    }
     private let directory: URL
     private let run = UUID(uuidString: "CBB5E3D0-7A9B-4C96-9EA2-18B14380DDB1")!
 

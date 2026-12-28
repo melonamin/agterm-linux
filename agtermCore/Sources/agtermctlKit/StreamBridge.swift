@@ -1,5 +1,8 @@
 import Foundation
 import agtermCore
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// Bridges a streaming control command between a pair of descriptors and the app's socket: the request
 /// goes out, its one ordinary reply comes back, and after an ok everything is copied both ways untouched.
@@ -14,6 +17,12 @@ struct StreamBridge: Sendable {
     /// Sends `request` and reads its reply. Throws the server's error, or a description of a reply that
     /// never came, and in both cases has written nothing to `output`.
     func open(_ request: ControlRequest) throws {
+        let response = try handshake(request).response
+        guard response.ok else { throw SocketClientError(response.error ?? "the app refused the stream") }
+    }
+
+    /// The generic caller also needs the raw reply, including a refusal, before forwarding frames.
+    func handshake(_ request: ControlRequest) throws -> SocketReply {
         var line = try JSONEncoder().encode(request)
         line.append(UInt8(ascii: "\n"))
         guard Self.sendAll(socket, line) else { throw SocketClientError("could not send the request") }
@@ -24,7 +33,7 @@ struct StreamBridge: Sendable {
         } catch {
             throw SocketClientError("could not decode the reply: \(error.localizedDescription)")
         }
-        guard response.ok else { throw SocketClientError(response.error ?? "the app refused the stream") }
+        return SocketReply(response: response, raw: reply)
     }
 
     /// Copies both ways until either side ends. `input` ending shuts the socket down, which is how the app
@@ -122,7 +131,13 @@ struct StreamBridge: Sendable {
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return true }
             var offset = 0
             while offset < data.count {
+                #if canImport(Glibc)
+                let sent = Glibc.send(fd, base + offset, data.count - offset, Int32(MSG_NOSIGNAL))
+                let count = sent < 0 && errno == ENOTSOCK
+                    ? write(fd, base + offset, data.count - offset) : sent
+                #else
                 let count = write(fd, base + offset, data.count - offset)
+                #endif
                 if count < 0, errno == EINTR { continue }
                 guard count > 0 else { return false }
                 offset += count

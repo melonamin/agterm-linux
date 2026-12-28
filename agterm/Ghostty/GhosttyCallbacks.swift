@@ -46,9 +46,9 @@ final class GhosttyCallbacks: @unchecked Sendable {
                 DispatchQueue.main.async { PaneLead.report(notice, from: view) }
                 return true
             }
-            // the attach wrapper saying ssh lost the connection, never the pane's title
+            // the attach reporting on its connection, never the pane's title
             if let notice = RemoteLinkNotice(title: title) {
-                DispatchQueue.main.async { PaneLead.linkLost(notice, from: view) }
+                DispatchQueue.main.async { PaneLead.linkReport(notice, from: view) }
                 return true
             }
             // a static `title` in the user's config stands in for every title a program sets
@@ -64,7 +64,6 @@ final class GhosttyCallbacks: @unchecked Sendable {
             guard let view = surfaceView(from: target) else { return true }
             DispatchQueue.main.async {
                 view.reportFontSize()
-                view.onGridChange?()
             }
             return true
         case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:

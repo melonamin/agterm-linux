@@ -92,18 +92,21 @@ public struct RecentClosedWorkspace: Codable, Equatable, Sendable {
 }
 
 /// AttachedUndo is an undoable terminate of rows attached from `host`, kept so ⌘Z in their window can undo it there
-/// while the host's grace lasts: the host's undo id, the host sessions it ended (parent first) and when it was asked for.
+/// while the host's grace lasts: the host's undo id, the host sessions it ended (parent first), when it was asked for and
+/// the holds of the reviews that were open here on those rows.
 public struct AttachedUndo: Equatable, Sendable {
     public let host: String
     public let undoID: String
     public let sessions: [String]
     public let initiated: Date
+    public let reviewHolds: [UUID]
 
-    public init(host: String, undoID: String, sessions: [String], initiated: Date) {
+    public init(host: String, undoID: String, sessions: [String], initiated: Date, reviewHolds: [UUID] = []) {
         self.host = host
         self.undoID = undoID
         self.sessions = sessions
         self.initiated = initiated
+        self.reviewHolds = reviewHolds
     }
 }
 
@@ -258,7 +261,8 @@ public struct RecentClosedStore: Sendable {
         save(load().filter { $0.id != id }, remote: loadRemote().filter { $0.id != id && $0.closeID != id })
     }
 
-    public func clear() {
+    @discardableResult
+    public func clear() -> Bool {
         save([], remote: [])
     }
 
@@ -267,15 +271,18 @@ public struct RecentClosedStore: Sendable {
         save(load().filter { $0.window != window }, remote: loadRemote())
     }
 
-    private func save(_ items: [RecentClosedItem], remote: [RemoteRecentClosedItem]) {
+    @discardableResult
+    private func save(_ items: [RecentClosedItem], remote: [RemoteRecentClosedItem]) -> Bool {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let state = RecentClosedState(items: items, remoteItems: remote.isEmpty ? nil : remote)
             try encoder.encode(state).write(to: fileURL, options: .atomic)
+            return true
         } catch {
             NSLog("agterm: save recent closed failed: %@", String(describing: error))
+            return false
         }
     }
 }

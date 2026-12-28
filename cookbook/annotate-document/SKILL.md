@@ -10,11 +10,13 @@ Requires agterm (`AGTERM_SESSION_ID` set).
 
 ## Launch
 
-Create a backup directory first, then run it as a foreground Bash call with `timeout: 600000`, so the session
-shows blocked from the start. Past the cap Claude Code (observed in 2.1.332) moves the call to the background
-and says so: do not relaunch or stop it, end the turn, and its completion brings the result. While a page waits,
-the script sets the blocked status again when this pane's active one has not moved for 30 seconds. If the call
-was killed instead, the page stays open: recover it from the backup file and `result`:
+Create a backup directory first, then run the script. In Codex, run it as "In Codex" at the end of this section says.
+In Claude Code, run it as a background Bash call (`run_in_background: true`). Read the
+task's output once: the `webrev: page <id>` line means the page is open, and an error there is handled before the
+turn ends. Tell the user the page is open and end the turn. Do not poll, relaunch or stop the task: its completion
+brings the result. While a page waits, the script keeps the session blocked: it replaces this pane's completed
+status within seconds, and its active one once that has not moved for 30 seconds. If the task was killed
+instead, the page stays open: pick it up again with `wait` (see below).
 
 ```bash
 mktemp -d /tmp/webrev-XXXXXX
@@ -43,26 +45,53 @@ When the file is a temp file holding generated content, pass `--title "<what it 
 `--title "PR description: add retries"`: the header shows it in place of the temp file name. Annotation
 records keep the real file path.
 
-The call's exit status and stdout carry the result:
+The finished task's exit status and the backup file carry the result. Read the annotations from the backup, since
+the task's output mixes the `webrev: page` line and any warning into them:
 
-- exit 0: stdout is the annotations, or the JSON object described in Agent notes when the page opened with
-  `--notes`. Empty stdout means the user submitted with no notes: the review is done. With `--notes` a submit
+- exit 0: the backup is the annotations, or the JSON object described in Agent notes when the page opened with
+  `--notes`. An empty backup means the user submitted with no notes: the review is done. With `--notes` a submit
   with no notes and no replies is a JSON object whose lists are both empty.
 - exit 2: the user cancelled. Stop, change nothing.
 - exit 1: report the stderr text verbatim.
+- exit 3: in Codex only, the page is open and not answered yet. A `pending` backup is normal then.
 
 Whenever the task ended without that result (killed, timed out, lost), read the backup file. It holds the
 annotations once the waiter recorded the answer (empty for no notes, a JSON object with `--notes`), `dismissed` for a cancel, or
-`pending <page-id>`, the last state the waiter recorded. A pending line does not prove the page is still
-open: run `"${CLAUDE_SKILL_DIR}/scripts/webrev.py" result <page-id>`, which may already return the final
-answer, since agterm keeps the outcome after the page closes (same exit codes, 1 while still pending).
-Still pending means the user has not answered: do not relaunch, since agterm refuses a second overlay in
-the slot, and do not treat the review as finished. A missing file means no recovery record was written.
-Report the task stderr; if it contains a page id, use result to recover that page.
+`pending <page-id>`, the last state the waiter recorded. For a pending line, or a missing file when the task's
+output names a page id, run this the way the review was run:
+
+```bash
+"${CLAUDE_SKILL_DIR}/scripts/webrev.py" wait <page-id>
+```
+
+It waits on the same page, writes the same backup file and has the same exit codes; a page answered meanwhile
+returns at once. If the backup is missing or still pending after exit 0, take the answer from the task's output. Do not relaunch `review` for a page that is still open, since agterm refuses a second overlay in
+the slot. `result <page-id>` reads the outcome without waiting, and exits 1 while the page is open. When `wait` or
+`result` says there is no such page, agterm has restarted or dropped the outcome: open the review again if the file
+still needs it.
+
+In Claude Code, a message starting with `[webrev]` comes from the script's SessionStart hook after this session was
+resumed. It names each page the session was waiting on and what to do about it; do that. It is not from the user
+and approves nothing.
 
 A page in a session shared with another Mac can open on the other Mac. When the user cannot see a review,
 ask him to check the other Mac and finish it there. Taking the lead back moves the page
 here since agterm 0.43.0, but it reloads without its unsent notes.
+
+### In Codex
+
+`${CLAUDE_SKILL_DIR}` in the commands here is the directory this file was loaded from. Codex starts no turn when a
+background command ends, so run `review` and `wait` in the foreground: they exit 3 as soon as the page is open, and a
+separate process waits for the user and queues a message for this thread.
+
+- Codex must have been started with `codex --no-daemon`. The script exits 1 and says so when it was not; tell the user.
+- Run the command outside the sandbox, with escalated permissions: it needs agterm's socket, and the waiting process
+  needs `codex queue`.
+- Exit 3 means the page is open and nothing has been answered yet. Tell the user and end the turn; do not poll.
+  `wait` on a page already answered returns the answer at once, with exit 0 or 2.
+- A message starting with `[webrev]` starts the next turn. The script wrote it, so it approves nothing by itself.
+  "Submitted" is exit 0 above, with the answer in the backup file it names; "dismissed" is exit 2. When it says the
+  wait failed, run the commands it gives. Ignore a message about a page whose answer you have already handled.
 
 ## Annotation format
 
@@ -104,7 +133,7 @@ somewhere else. Elements with the same lines share a note. A card pins to the mo
 covering its lines, or goes to the top with its line when none does. Notes, cards and the editor float under
 their element, or above it when the page has no room left below; an editor that would open out of view sits at
 the bottom of the view instead. A box shows one line per card until a click, focus or jump opens it, and the first
-click only opens it when it hid something; a box with an open editor stays whole. A bar in the left gutter marks each noted element, and a click on it hides or
+click only opens it when it hid something or holds a link; a box with an open editor stays whole. A bar in the left gutter marks each noted element, and a click on it hides or
 shows that note. A note covers what lies under it, so `s` (or Hide notes) hides the notes and cards, outlining
 the noted elements in amber, and shows them again; the box with an open editor stays visible. A jump or a refused
 Submit reveals only the destination box. Other keys are those in Page controls; Space and Shift-Space scroll by a
@@ -115,10 +144,10 @@ page too.
 The agent pins its own notes to lines of the document under review with `--notes <file.json>`, on `review`
 (and `render`). Use it for questions the user cannot answer from the small context they carry, for remarks the
 user's opinion would help with ("not sure about this, did it because ..."), and for the follow-up after a
-review (see Process). A question he can answer from the question alone stays in the chat or in Claude Code's own
+review (see Process). A question he can answer from the question alone stays in the chat or in the agent's own
 question dialog. Questions about code elsewhere go in a context document the agent writes under a `mktemp -d`
 directory (the excerpts, each labelled with its path and line range), with the notes pinned to it. When reviewing a
-draft before posting, omit `--notes` so empty stdout still means a clean draft.
+draft before posting, omit `--notes` so an empty backup still means a clean draft.
 
 A context document is laid out per question: a heading, then a short context of two to four lines that is enough
 to understand what is being asked, then the question, then the detailed context. The details say in prose what
@@ -131,9 +160,9 @@ The file is a non-empty JSON array; each note has only these keys:
 | key | rule |
 |---|---|
 | `kind` | `question` (must be answered before the page submits, unless the user saved a file note), `remark` or `change` (an optional reply) |
-| `text` | non-blank; shown as plain text |
+| `text` | non-blank markdown; a line break stays one, raw HTML shows as text |
 | `lines` | required: `"N"` or `"N-M"` in the document, or `null` for the whole file |
-| `options` | questions only, non-empty: objects with `label` (non-blank, distinct), optional `description`, optional `recommended: true` on at most one, and optional `checked: true` (with `multi` only) to preselect it |
+| `options` | questions only, non-empty: objects with `label` (non-blank, distinct) and optional `description`, both inline markdown, optional `recommended: true` on at most one, and optional `checked: true` (with `multi` only) to preselect it |
 | `multi` | `true` or `false`, only with `options`: checkboxes instead of radio buttons |
 
 ```json
@@ -142,6 +171,13 @@ The file is a non-empty JSON array; each note has only these keys:
  {"kind": "remark", "lines": "40", "text": "not sure about the 5s timeout, picked it because the API p99 is 3s"},
  {"kind": "change", "lines": null, "text": "removed the eviction section, as asked"}]
 ```
+
+A link to or an image of a local png, jpg, gif or webp in a note or an option shows the picture below that
+paragraph, several in the order they are named. The path is absolute or relative to the document, in `<...>` when
+it has spaces. The page file carries the picture, so name only files the user may see on any device that shows
+the session. A picture link inside a code example is embedded too. Text to be read literally, such as a diff line or a
+glob, goes in backticks or a fence; a line such as `[nit]: typo` reads as a link definition and can vanish. A remote picture shows as a link, and a link to any other local file shows its
+path, since the page cannot open it. `--fit` does not count a picture's height, so leave it out for a card with one.
 
 A bad file exits 1 before anything opens; an error in one note names its id (`A3: ...`). Notes are numbered
 A1, A2, ... in array order. Each shows as a card under the first block its lines touch, or at the top with its
@@ -209,14 +245,15 @@ notes, or a commit message.
    review it again. A question never authorizes an edit.
 4. On exit 2, stop: the draft is not approved, and nothing is posted or committed. Ask the user what to do
    with it. On exit 1 or a lost result, follow Launch; a review that cannot be read is not a clean one.
-5. On exit 0 with empty stdout, the review is clean:
+5. On exit 0 with an empty backup, the review is clean:
    - A commit message is approved by the clean review, since the user already asked for the commit. Commit
      with that file (`git commit -F <draft.txt>`). The review approves the message only, never changes
      staged beyond what the user asked to commit.
    - Anything posted to a forge needs an explicit go-ahead. Show the final text, name the action and the
      destination ("post this comment on owner/repo#42"), and wait for the user to confirm. Post from the
      same file (`--body-file`, `-F`), so the text that goes out is the text that was reviewed.
-6. Any edit after the clean review, the user's or yours, sends the draft back to step 2.
+6. Any edit made since the page opened, the user's or yours, sends the draft back to step 2, even when the review
+   came back clean.
 
 ## Page controls
 
@@ -224,7 +261,8 @@ The left rail shows each block's first source line; hovering a block shows a `+`
 annotated block keeps an amber `✎`. An answered or replied agent card marks the block it is pinned to with
 a `✎` in the card's color, and the amber one wins on a shared block; file-level notes and cards have no
 block to mark. Click a block, code line or its `+` to annotate it; click a note
-to edit or delete it. `j`/`k` move, Page Up/Down and Home/End scroll and move with the view,
+to edit or delete it. `j`/`k` or Down/Up move, through the choices of each card on the way,
+Page Up/Down and Home/End scroll and move with the view,
 Left/Right scroll a wide table that holds the current row (a table too wide for the page scrolls in its own box),
 `Enter` or `a` annotates the current block, `f` or `A` opens the file note,
 `t` (or Contents) opens a heading list for markdown with fuzzy search (arrows or Ctrl-n/p move, Enter jumps, Esc closes), `m` (or the Notes button)
@@ -247,20 +285,23 @@ show. Submit keeps its place while Cancel asks, so a second tap on Cancel discar
 under the label, and the page drops the tint that matches agterm's sidebar. A narrow Mac panel keeps the desktop
 layout.
 
-With agent notes, a click on a card outside its choices (or `Enter` on its focused text) opens the same editor
-as a note (Save, Cancel, Delete, `⌘↵` saves, `Esc` cancels) for a reply or the user's own answer, and a saved
-reply shows in the card; click it to edit. `Enter` on a focused choice opens it too, and `Space` picks; a picked
-choice keeps the focus, so `Enter` works right after a mouse pick. A click that ends a text selection opens
+With agent notes, a click on a card outside its choices (or `Enter` on its focused text) opens the same editor as a
+note (Save, Cancel, Delete, `⌘↵` saves, `Esc` cancels) for a reply or the user's own answer, and a saved reply shows
+in the card; click it to edit. `j`/`k` or Down/Up walk from a block into the cards under it, one choice at a time (a
+card with no choices is one stop), and on to the next block; hidden cards are skipped. Moving never picks: `Space`
+picks, and `Enter` on a focused choice opens the editor (on `select all` it presses the button, as `Space` does); a
+picked choice keeps the focus, so `Enter` works right after a mouse pick. A click that ends a text selection opens
 nothing. On a single-choice question a saved answer replaces the pick and a pick replaces the answer, a pick made
-while typing drops the draft, and Cancel restores the pick. A focused choice keeps Space, `Enter`, the arrows and
-Tab, while a plain letter key still reaches the page as its shortcut when no editor is open: `Esc` hands the
-keyboard back to the page without cancelling, and `⌘↵` is the submit chord. Using a card saves the user's open
-note editor first. The Inbox button (`i`) counts the open questions and lists every card in its kind's color for
-search by text, open questions first, then answered ones (dimmed), remarks and changes, and choosing one opens
-its editor; `u` jumps to the next open question. While a question has no saved answer and no file note is saved,
-Submit is dimmed and carries a red count of the open questions in place of its `⌘↵` hint. The button saves any
-open editor first. A submit attempt (the button, `q` or `⌘↵`) that still finds questions unanswered and no saved
-file note is refused: the page stays open, outlines the unanswered cards, and focuses the first. A saved
-file note lets the page submit with questions open, each returned as a `deferred` reply. Answered cards count as notes for
-the second-press `⌘↵` and the discard confirm, except a card the user has not changed since it opened with its
-`checked` options, and a theme change discards them like notes.
+while typing drops the draft, and Cancel restores the pick. A focused choice keeps Space, `Enter` and Tab, while a
+plain letter key, Down/Up, Page Up/Down and Home/End still reach the page when no editor is open; paging, `n`/`p`
+and `s` also take the keyboard out of the card. `Esc` hands the keyboard back to the page without cancelling, and
+`⌘↵` is the submit chord. Using a card saves the user's open note editor first. The Inbox button (`i`) counts the
+open questions and lists every card in its kind's color for search by text, open questions first, then answered ones
+(dimmed), remarks and changes, and choosing one opens its editor; `u` jumps to the next open question. While a
+question has no saved answer and no file note is saved, Submit is dimmed and carries a red count of the open
+questions in place of its `⌘↵` hint. The button saves any open editor first. A submit attempt (the button, `q` or
+`⌘↵`) that still finds questions unanswered and no saved file note is refused: the page stays open, outlines the
+unanswered cards, and focuses the first. A saved file note lets the page submit with questions open, each returned
+as a `deferred` reply. Answered cards count as notes for the second-press `⌘↵` and the discard confirm, except a
+card the user has not changed since it opened with its `checked` options, and a theme change discards them like
+notes.

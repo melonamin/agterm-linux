@@ -68,7 +68,7 @@ extension ControlServer {
         await textPageAction(target, window: window, pane: pane, .wrap(mode))
     }
 
-    /// setSessionOverlayExpand returns expanded or collapsed for the addressed JSON Lines page.
+    /// setSessionOverlayExpand returns expanded or collapsed for the addressed JSON Lines, CSV or TSV page.
     func setSessionOverlayExpand(_ target: String?, window: String?, pane: OverlayPane?,
                                  mode: ControlToggleMode) async -> ControlResponse {
         await textPageAction(target, window: window, pane: pane, .expand(mode))
@@ -109,7 +109,7 @@ extension ControlServer {
     func runTextPageAction(_ action: TextPageAction, in store: AppStore, sessionID id: UUID,
                            pane: OverlayPane?) async -> ControlResponse {
         let actions = TextPageActions(slot: store.htmlOverlay(id, pane: pane), remote: store.pageBelongsRemote(id, pane: pane),
-                                      sessionID: id, sink: store) { HtmlOverlayRegistry.shared.existing($0)?.textPage }
+                                      markdown: true, sessionID: id, sink: store) { HtmlOverlayRegistry.shared.existing($0)?.textSteps }
         return await actions.run(action)
     }
 }

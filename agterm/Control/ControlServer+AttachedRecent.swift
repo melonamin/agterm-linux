@@ -50,9 +50,18 @@ extension ControlServer {
 
     /// undoOriginClose undoes a terminate of attached rows on their origin, then attaches the sessions it brought back
     /// into `window`. An origin past its grace refuses, and the rows stay in Recent Closed. The origin's receipt also
-    /// names group members never attached here, which have no entry and are skipped.
+    /// names group members never attached here, which have no entry and are skipped. A review no row took
+    /// back by then waits a minute for one: even a refusal can come from an origin that has the session open again.
     func undoOriginClose(_ undo: AttachedUndo, window: String, recordsHistory: Bool = false) async -> ControlResponse {
-        let reply = await originCommand(undo.host, ["session", "undo", "--target", undo.undoID])
+        let reply = await runOriginUndo(undo, window: window, recordsHistory: recordsHistory)
+        guard library.holdsAttachedReviews(undo.reviewHolds) else { return reply }
+        library.cancelAttachedReviews(undo.reviewHolds, after: 60)
+        let cause = reply.ok ? "\(undo.host) opened the session again, but it is not attached here" : reply.error ?? "not undone"
+        return ControlResponse(ok: false, error: cause + "\nIts open review is cancelled in a minute unless the session is attached again.")
+    }
+
+    private func runOriginUndo(_ undo: AttachedUndo, window: String, recordsHistory: Bool) async -> ControlResponse {
+        let reply = await originCommand(undo.host, ["session", "undo", "--target", undo.undoID]).reply
         guard reply.ok else { return reply }
         let entry = { (session: String) in
             self.library.remoteRecentClosedItems.first { $0.host == undo.host && $0.originSessionID == session }
@@ -75,18 +84,27 @@ extension ControlServer {
 
     private func reopenOnOrigin(_ item: RemoteRecentClosedItem) async -> OriginReopen {
         let host = item.host
-        var entry = item.originRecentID
-        if entry == nil {
-            let list = await originCommand(host, ["recent", "list"])
-            guard list.ok else { return .refused(list) }
-            entry = list.result?.recent?.first { $0.host == nil && $0.sessionIDs.contains(item.originSessionID) }?.id
+        var refusal: ControlResponse?
+        if let saved = item.originRecentID {
+            let (reply, answered) = await originCommand(host, ["recent", "open"], operands: [saved], attaching: true)
+            // without an answer the entry may have opened, and another one could open more sessions
+            guard answered, !reply.ok else { return reopened(reply, item) }
+            refusal = reply
         }
-        guard let entry else {
+        let list = await originCommand(host, ["recent", "list"]).reply
+        guard list.ok else { return .refused(refusal ?? list) }
+        let entries = list.result?.recent ?? []
+        // a later close there gives the session a new entry; a saved one still listed was refused for its own reason
+        if let refusal, entries.contains(where: { $0.id == item.originRecentID }) { return .refused(refusal) }
+        guard let entry = entries.first(where: { $0.host == nil && $0.sessionIDs.contains(item.originSessionID) })?.id else {
             return .refused(ControlResponse(ok: false, error: "the session on \(host) is gone and \(host) keeps no record of it"))
         }
-        let reply = await originCommand(host, ["recent", "open"], operands: [entry])
+        return reopened(await originCommand(host, ["recent", "open"], operands: [entry], attaching: true).reply, item)
+    }
+
+    private func reopened(_ reply: ControlResponse, _ item: RemoteRecentClosedItem) -> OriginReopen {
         guard reply.ok, let open = reply.result?.recentOpen else {
-            return .refused(ControlResponse(ok: false, error: reply.error ?? "\(host) did not reopen \(item.name)"))
+            return .refused(ControlResponse(ok: false, error: reply.error ?? "\(item.host) did not reopen \(item.name)"))
         }
         return .reopened(open.item.sessionIDs)
     }
@@ -121,6 +139,7 @@ extension ControlServer {
         for session in order {
             if let row = shownRow(session, host: host) {
                 if session == item.originSessionID { shown = row }
+                library.returnAttachedReviews(toRow: row)
                 continue
             }
             let parentWindow = destination(for: session, tree: tree, host: host)
@@ -195,19 +214,18 @@ extension ControlServer {
         }?.id
     }
 
-    private func originCommand(_ host: String, _ words: [String], operands: [String] = []) async -> ControlResponse {
-        let sent: RemoteCommandResult? = if let argv = try? RemoteSession.controlCommand(host: host, arguments: words, operands: operands) {
-            await remoteRunner.run(argv, deadline: Self.remoteCompanionDeadline)
-        } else {
-            nil
+    /// originCommand's `answered` is false when `host` sent no reply, so what it did is unknown unless the error says so.
+    private func originCommand(_ host: String, _ words: [String], operands: [String] = [],
+                               attaching: Bool = false) async -> (reply: ControlResponse, answered: Bool) {
+        guard let result = await runRemoteControl(host: host, arguments: words, operands: operands, attaching: attaching) else {
+            return (ControlResponse(ok: false, error: "\(host) cannot be addressed"), false)
         }
-        guard let result = sent else { return ControlResponse(ok: false, error: "\(host) cannot be addressed") }
         if result.refusedArguments {
-            return ControlResponse(ok: false, error: "the agterm on \(host) refused the command; nothing was done there")
+            return (ControlResponse(ok: false, error: "the agterm on \(host) refused the command; nothing was done there"), false)
         }
         guard let reply = try? JSONDecoder().decode(ControlResponse.self, from: Data(result.stdout.utf8)) else {
-            return ControlResponse(ok: false, error: "\(host) did not answer; whether it did anything is unknown")
+            return (ControlResponse(ok: false, error: "\(host) did not answer; whether it did anything is unknown"), false)
         }
-        return reply
+        return (reply, true)
     }
 }

@@ -50,6 +50,36 @@ struct AppStoreReplicaPageTests {
         return seen.pairs
     }
 
+    @Test(arguments: [("http://127.0.0.1:8792/", true), ("https://example.com/", false)])
+    func anOriginTurnsFileDropsOnOnlyForALoopbackPage(_ url: String, _ taken: Bool) throws {
+        let (store, session) = try attached()
+        var request = page(.url(url))
+        (request.chromeless, request.navigation, request.fileDrops) = (true, false, true)
+
+        #expect(store.presentReplicaPage(request, forSession: session.id) == nil)
+
+        #expect(session.htmlOverlay?.fileDrops == taken)
+    }
+
+    @Test func aRefusedReviewIsAskedForOnceItsSlotIsFree() async throws {
+        let (store, session) = try attached()
+        var asked: [UUID] = []
+        store.onReviewRoom = { asked.append($0) }
+        let review = page(.review(id: UUID(), title: "plan", format: .text(path: "/tmp/plan.txt")))
+        #expect(store.openOverlay(session.id, command: "top"))
+
+        #expect(store.presentReplicaPage(review, forSession: session.id) != nil)
+        #expect(asked.isEmpty)
+        store.closeOverlay(session.id)
+        for _ in 0..<100 where asked.isEmpty { await Task.yield() }
+
+        #expect(asked == [session.id])
+        #expect(store.presentReplicaPage(review, forSession: session.id) == nil)
+        store.closeOverlay(session.id)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(asked == [session.id])
+    }
+
     @Test func closingAUrlReplicaHereTellsItsOriginOnce() throws {
         let (store, session) = try attached()
         #expect(store.presentReplicaPage(page(.url("https://example.com/")), forSession: session.id) == nil)
@@ -61,5 +91,27 @@ struct AppStoreReplicaPageTests {
         }
 
         #expect(seen == [[local, Self.origin]])
+    }
+
+    enum RowClose: CaseIterable { case hard, undoable, workspace, undoableWorkspace }
+
+    // regression: the page's close reached the origin over a stream still up, which ended the page there too
+    @Test(arguments: RowClose.allCases)
+    func aLeavingRowStopsItsStreamBeforeItsPageCloses(_ close: RowClose) throws {
+        let (store, session) = try attached()
+        #expect(store.presentReplicaPage(page(), forSession: session.id) == nil)
+        let workspace = try #require(store.workspace(forSession: session.id)?.id)
+        var pageAtStop: [Bool] = []
+        store.onRemoteRowVisibility = { row, shown in if !shown { pageAtStop.append(row.htmlOverlay != nil) } }
+
+        switch close {
+        case .hard: store.closeSession(session.id)
+        case .undoable: store.softCloseSession(session.id)
+        case .workspace: store.removeWorkspace(workspace)
+        case .undoableWorkspace: store.softRemoveWorkspace(workspace)
+        }
+
+        #expect(pageAtStop == [true])
+        #expect(session.htmlOverlay == nil)
     }
 }

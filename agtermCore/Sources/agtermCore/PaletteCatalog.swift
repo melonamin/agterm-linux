@@ -1,6 +1,7 @@
-/// The UI facts behind `PaletteCommand.isVisible(in:)` (which rows are relevant at all) and
+/// The UI facts behind `Action.isVisible(in:)` (which rows are relevant at all) and
 /// `isEnabled(in:)` (which of them can run right now).
-public struct PaletteContext: Sendable, Equatable {
+public struct ActionContext: Sendable, Equatable {
+    public let canRemoveWindow: Bool
     public let canRemoveWorkspace: Bool
     public let hasFlaggedSessions: Bool
     public let sidebarShowsWorkspaceTree: Bool
@@ -8,6 +9,8 @@ public struct PaletteContext: Sendable, Equatable {
     /// layout. Wider than `sidebarShowsWorkspaceTree`, which workspace stepping still keys on. An init call
     /// that omits it takes `sidebarShowsWorkspaceTree`, so a caller with no flagged tree keeps its fold commands.
     public let sidebarShowsWorkspaceRows: Bool
+    /// sidebarShowsFlaggedOnly is whether the sidebar shows less than the ordinary tree, the flagged view or a projection,
+    /// so the flagged toggle reads Show All Sessions and leads back to the tree.
     public let sidebarShowsFlaggedOnly: Bool
     public let activeSessionFlagged: Bool
     /// Whether ANY workspace is MARKED in the focus set — membership, NOT whether the filter is applied
@@ -53,10 +56,16 @@ public struct PaletteContext: Sendable, Equatable {
     public let hasDashboardContent: Bool
     /// pickerActive covers either a control picker or an ask dialog in the window.
     public let pickerActive: Bool
+    /// otherWindowHasKey says a window that is not a terminal window has the keyboard, such as Settings.
+    public let otherWindowHasKey: Bool
     /// activeSessionHasOverlay says the active session holds a program or page that can be hidden or shown.
     public let activeSessionHasOverlay: Bool
+    /// activeSessionShowsPage says the active session shows a page that takes the reload chord (`Session.reloadablePage`).
+    public let activeSessionShowsPage: Bool
     /// activeSessionIsPage says the active session is a page session, which has no terminal.
     public let activeSessionIsPage: Bool
+    /// activeSessionPageHasFind says the active session shows a page with its own Find (`Session.searchablePage`).
+    public let activeSessionPageHasFind: Bool
     /// activeSessionIsCompanion says the active session already sits under a parent.
     public let activeSessionIsCompanion: Bool
     /// activeSessionIsRemote says the active session is attached from another Mac.
@@ -82,10 +91,10 @@ public struct PaletteContext: Sendable, Equatable {
     /// focusNoun is what the focus commands name.
     public var focusNoun: String { activeWorkspaceIsRoot ? ControlWorkspaceNode.rootLabel : "Workspace" }
     /// Any cover over the deck. Behind it a keystroke or a menu pick must not mutate what it hides, so all
-    /// but a handful of commands go dead; `PaletteCommand.isEnabled(in:)` owns which.
+    /// but a handful of commands go dead; `Action.isEnabled(in:)` owns which.
     public var modalActive: Bool { terminalZoomActive || dashboardOpen || pickerActive }
 
-    public init(canRemoveWorkspace: Bool = false,
+    public init(canRemoveWindow: Bool = false, canRemoveWorkspace: Bool = false,
                 hasFlaggedSessions: Bool = false,
                 sidebarShowsWorkspaceTree: Bool = false, sidebarShowsWorkspaceRows: Bool? = nil,
                 sidebarShowsFlaggedOnly: Bool = false,
@@ -110,8 +119,11 @@ public struct PaletteContext: Sendable, Equatable {
                 dashboardOpen: Bool = false,
                 hasDashboardContent: Bool = true,
                 pickerActive: Bool = false,
+                otherWindowHasKey: Bool = false,
                 activeSessionHasOverlay: Bool = false,
+                activeSessionShowsPage: Bool = false,
                 activeSessionIsPage: Bool = false,
+                activeSessionPageHasFind: Bool = false,
                 activeSessionIsCompanion: Bool = false,
                 activeSessionIsRemote: Bool = false,
                 remoteWindow: Bool = false,
@@ -125,6 +137,7 @@ public struct PaletteContext: Sendable, Equatable {
         self.hasSnoozed = hasSnoozed
         self.hasNavigableSessions = hasNavigableSessions
         self.activeSessionIsPage = activeSessionIsPage
+        self.activeSessionPageHasFind = activeSessionPageHasFind
         self.activeSessionIsCompanion = activeSessionIsCompanion
         self.activeSessionIsRemote = activeSessionIsRemote
         self.remoteWindow = remoteWindow
@@ -133,6 +146,7 @@ public struct PaletteContext: Sendable, Equatable {
         self.marksBlocked = marksBlocked
         self.activeWorkspaceIsRoot = activeWorkspaceIsRoot
         self.hasRootWorkspace = hasRootWorkspace
+        self.canRemoveWindow = canRemoveWindow
         self.canRemoveWorkspace = canRemoveWorkspace
         self.hasFlaggedSessions = hasFlaggedSessions
         self.sidebarShowsWorkspaceTree = sidebarShowsWorkspaceTree
@@ -159,45 +173,40 @@ public struct PaletteContext: Sendable, Equatable {
         self.dashboardOpen = dashboardOpen
         self.hasDashboardContent = hasDashboardContent
         self.pickerActive = pickerActive
+        self.otherWindowHasKey = otherWindowHasKey
         self.activeSessionHasOverlay = activeSessionHasOverlay
+        self.activeSessionShowsPage = activeSessionShowsPage
     }
 }
 
-/// Static action-palette rows, in the same order the macOS palette presents them before dynamic rows.
-public enum PaletteCommand: String, CaseIterable, Sendable {
-    case newSession, newRootSession, newWorkspace, openDirectory
-    case renameSession, duplicateSession, newCompanion, duplicateCompanion, convertCompanion, renameWorkspace, closeSession, reopenRecent, undoClose, clearStatus
-    case previousSession, nextSession, previousAttentionSession, nextAttentionSession
-    case previousWorkspace, nextWorkspace
-    case previousWindow, nextWindow
-    case firstSession, lastSession, sessionBack, sessionForward, showAttention
-    case toggleSplit, toggleHorizontalSplit, closeSplit, swapPanes, toggleScratch, toggleOverlay, toggleTerminalZoom
-    case toggleSidebar, toggleFlag, focusWorkspace
-    case find, quickTerminal, dashboard, toggleFullscreen
-    case increaseFontSize, decreaseFontSize, resetFontSize, selectTheme
-    case attachRemote, attachRemoteAttention, openRemoteWindow, detachedSessions, newRemoteSession
-    case editKeymap, reloadKeymap, editHooks, reloadHooks, editGhosttyConfig, reloadConfig, editRemotes
-    case deleteWorkspace, toggleFlaggedView, clearFlagged, editFlaggedSessions, clearFocus, editFocusedWorkspaces
-    case addWorkspaceToFocus, toggleWorkspaceFilter
-    case expandWorkspaces, collapseWorkspaces, toggleWorkspaceCollapse, focusLeftPane, focusRightPane
-    case snooze1h, snooze4h, snooze8h, snooze1d, snooze2d, snooze1w, goToSnoozed
+extension Action {
+    /// Palette launchers are shortcuts for opening a palette, never rows within it.
+    public var appearsInPalette: Bool {
+        switch self {
+        case .sessionPalette, .commandPalette, .customCommandPalette: false
+        default: true
+        }
+    }
 
     /// Whether the command can RUN right now — the single owner of menu enablement, read by the menu item's
     /// `.disabled(…)`, by the palette row (which stays listed but renders inert) and by the key monitor's
-    /// `AppActions.perform(_:in:)`, so a built-in's menu chord and its `keymap.conf` alternatives cannot
+    /// `ActionRunner.run(_:in:)`, so a built-in's menu chord and its `keymap.conf` alternatives cannot
     /// diverge. Relevance, then the modal cover, then the presence terms.
-    public func isEnabled(in context: PaletteContext) -> Bool {
+    public func isEnabled(in context: ActionContext) -> Bool {
         guard isVisible(in: context), !isCoveredByModal(context) else { return false }
         if context.activeSessionIsPage, Self.terminalOnly.contains(self) { return false }
         if context.remoteWindow, Self.localOnly.contains(self) { return false }
         if context.remoteWindow, !context.remoteConnected, Self.sentToServer.contains(self) { return false }
+        if context.otherWindowHasKey, Self.awaitsTyping.contains(self) { return false }
         if context.marksBlocked, self == .toggleFlag || self == .clearFlagged { return false }
         switch self {
         case .renameSession, .duplicateSession, .clearStatus, .toggleFlag, .toggleSplit,
              .toggleHorizontalSplit, .toggleScratch,
-             .find, .snooze1h, .snooze4h, .snooze8h, .snooze1d, .snooze2d, .snooze1w:
+             .snooze1h, .snooze4h, .snooze8h, .snooze1d, .snooze2d, .snooze1w:
             return context.hasActiveSession
-        case .previousSession, .nextSession, .firstSession, .lastSession:
+        case .toggleSearch:
+            return context.hasActiveSession && (!context.activeSessionIsPage || context.activeSessionPageHasFind)
+        case .previousSession, .nextSession, .previousVisibleSession, .nextVisibleSession, .firstSession, .lastSession:
             return context.hasActiveSession || context.hasNavigableSessions
         case .goToSnoozed:
             return context.hasSnoozed
@@ -215,6 +224,8 @@ public enum PaletteCommand: String, CaseIterable, Sendable {
             return context.hasActiveSession && context.activeSessionHasSplit
         case .toggleOverlay:
             return context.hasActiveSession && context.activeSessionHasOverlay
+        case .reloadPage:
+            return context.hasActiveSession && context.activeSessionShowsPage
         case .renameWorkspace, .toggleWorkspaceCollapse:
             return context.hasCurrentWorkspace && !context.activeWorkspaceIsRoot
         case .deleteWorkspace:
@@ -249,28 +260,34 @@ public enum PaletteCommand: String, CaseIterable, Sendable {
     }
 
     /// sentToServer are the actions a remote window asks its server for; close stays, since detaching needs no server.
-    private static let sentToServer: Set<PaletteCommand> = [
+    private static let sentToServer: Set<Action> = [
         .newSession, .newRootSession, .newWorkspace, .renameSession, .duplicateSession, .newCompanion, .renameWorkspace,
         .toggleSplit, .toggleHorizontalSplit, .closeSplit, .swapPanes, .toggleScratch, .duplicateCompanion, .convertCompanion,
     ]
 
     /// localOnly make a shell or a row on this Mac, which a remote window shows only from its server.
-    private static let localOnly: Set<PaletteCommand> = [.openDirectory, .attachRemote, .attachRemoteAttention, .reopenRecent, .newRemoteSession]
+    private static let localOnly: Set<Action> = [.openDirectory, .attachRemote, .attachRemoteAttention, .reopenRecent, .newRemoteSession]
 
     // terminal zoom stays: it exits a zoom of another session's terminal, and entering one over a page finds none
-    private static let terminalOnly: Set<PaletteCommand> = [
-        .toggleSplit, .toggleHorizontalSplit, .closeSplit, .swapPanes, .toggleScratch, .find,
+    private static let terminalOnly: Set<Action> = [
+        .toggleSplit, .toggleHorizontalSplit, .closeSplit, .swapPanes, .toggleScratch,
         .focusLeftPane, .focusRightPane, .duplicateCompanion,
         .editKeymap, .editHooks, .editGhosttyConfig, .editRemotes,
     ]
 
+    /// awaitsTyping lists the actions whose palette or name field in the terminal window needs the keyboard.
+    private static let awaitsTyping: Set<Action> = [
+        .sessionPalette, .commandPalette, .customCommandPalette, .showAttention, .goToSnoozed, .selectTheme,
+        .editFlaggedSessions, .editFocusedWorkspaces, .renameSession, .renameWorkspace,
+    ]
+
     /// Whether a cover blocks the command. Most menu items mirror the whole cover; the font sizes, both
-    /// reloads, terminal zoom and Close Session carry no modal term at all, and Dashboard carries every
+    /// reloads, terminal zoom, full screen and Close Session carry no modal term, and Dashboard carries every
     /// cover but its own grid, its item being that grid's escape hatch.
-    private func isCoveredByModal(_ context: PaletteContext) -> Bool {
+    private func isCoveredByModal(_ context: ActionContext) -> Bool {
         switch self {
         case .increaseFontSize, .decreaseFontSize, .resetFontSize,
-             .reloadKeymap, .reloadHooks, .reloadConfig, .toggleTerminalZoom, .closeSession:
+             .reloadKeymap, .reloadHooks, .reloadConfig, .toggleTerminalZoom, .toggleFullscreen, .closeSession:
             return false
         case .dashboard:
             return context.terminalZoomActive || context.pickerActive
@@ -283,8 +300,9 @@ public enum PaletteCommand: String, CaseIterable, Sendable {
 
     /// Whether the command's row is worth listing at all. Deliberately WIDER than `isEnabled(in:)`: the
     /// palette lists Rename Session with no session open, showing it inert, while the menu item disables.
-    public func isVisible(in context: PaletteContext) -> Bool {
+    public func isVisible(in context: ActionContext) -> Bool {
         switch self {
+        case .deleteWindow: return context.canRemoveWindow
         case .deleteWorkspace:
             return context.canRemoveWorkspace
         case .toggleFlaggedView:
@@ -324,11 +342,17 @@ public enum PaletteCommand: String, CaseIterable, Sendable {
     }
 
     public var title: String {
-        title(in: PaletteContext())
+        title(in: ActionContext())
     }
 
-    public func title(in context: PaletteContext) -> String {
+    public func title(in context: ActionContext) -> String {
         switch self {
+        case .newWindow: return "New Window"
+        case .renameWindow: return "Rename Window"
+        case .deleteWindow: return "Delete Window"
+        case .sessionPalette: return "Go to Session"
+        case .commandPalette: return "Command Palette"
+        case .customCommandPalette: return "Custom Commands"
         case .newSession: return "New Session"
         case .newRootSession: return "New Top-Level Session"
         case .newWorkspace: return "New Workspace"
@@ -345,6 +369,8 @@ public enum PaletteCommand: String, CaseIterable, Sendable {
         case .clearStatus: return "Clear Status"
         case .previousSession: return "Previous Session"
         case .nextSession: return "Next Session"
+        case .previousVisibleSession: return "Previous Visible Session"
+        case .nextVisibleSession: return "Next Visible Session"
         case .previousAttentionSession: return "Previous Attention Session"
         case .nextAttentionSession: return "Next Attention Session"
         case .previousWorkspace: return "Previous Workspace"
@@ -362,11 +388,12 @@ public enum PaletteCommand: String, CaseIterable, Sendable {
         case .swapPanes: return "Swap Panes"
         case .toggleScratch: return "Toggle Scratch"
         case .toggleOverlay: return "Toggle Overlays"
+        case .reloadPage: return "Reload Page"
         case .toggleTerminalZoom: return "Toggle Terminal Zoom"
         case .toggleSidebar: return "Toggle Sidebar"
         case .toggleFlag: return context.activeSessionFlagged ? "Unflag Session" : "Flag Session"
         case .focusWorkspace: return "Focus \(context.focusNoun)"
-        case .find: return "Find…"
+        case .toggleSearch: return "Find…"
         case .quickTerminal: return "Quick Terminal"
         case .dashboard: return "Dashboard"
         case .toggleFullscreen: return "Toggle Full Screen"
@@ -404,81 +431,9 @@ public enum PaletteCommand: String, CaseIterable, Sendable {
         case .goToSnoozed: return "Go to Snoozed…"
         }
     }
-
-    public var builtinAction: BuiltinAction? {
-        switch self {
-        case .newSession: return .newSession
-        case .newRootSession: return .newRootSession
-        case .newWorkspace: return .newWorkspace
-        case .openDirectory: return .openDirectory
-        case .renameSession: return .renameSession
-        case .duplicateSession: return .duplicateSession
-        case .newCompanion: return .newCompanion
-        case .duplicateCompanion: return .duplicateCompanion
-        case .convertCompanion: return .convertCompanion
-        case .renameWorkspace: return .renameWorkspace
-        case .closeSession: return .closeSession
-        case .reopenRecent: return .reopenRecent
-        case .undoClose: return .undoClose
-        case .clearStatus: return .clearStatus
-        case .previousSession: return .previousSession
-        case .nextSession: return .nextSession
-        case .previousAttentionSession: return .previousAttentionSession
-        case .nextAttentionSession: return .nextAttentionSession
-        case .previousWorkspace: return .previousWorkspace
-        case .previousWindow: return .previousWindow
-        case .nextWindow: return .nextWindow
-        case .nextWorkspace: return .nextWorkspace
-        case .toggleWorkspaceCollapse: return .toggleWorkspaceCollapse
-        case .firstSession: return .firstSession
-        case .lastSession: return .lastSession
-        case .sessionBack: return .sessionBack
-        case .sessionForward: return .sessionForward
-        case .showAttention: return .showAttention
-        case .toggleSplit: return .toggleSplit
-        case .toggleHorizontalSplit: return .toggleHorizontalSplit
-        case .toggleScratch: return .toggleScratch
-        case .toggleOverlay: return .toggleOverlay
-        case .toggleTerminalZoom: return .toggleTerminalZoom
-        case .toggleSidebar: return .toggleSidebar
-        case .toggleFlag: return .toggleFlag
-        case .focusWorkspace: return .focusWorkspace
-        case .find: return .toggleSearch
-        case .quickTerminal: return .quickTerminal
-        case .dashboard: return .dashboard
-        case .toggleFullscreen: return .toggleFullscreen
-        case .increaseFontSize: return .increaseFontSize
-        case .decreaseFontSize: return .decreaseFontSize
-        case .resetFontSize: return .resetFontSize
-        case .selectTheme: return .selectTheme
-        case .deleteWorkspace: return .deleteWorkspace
-        case .toggleFlaggedView: return .toggleFlaggedView
-        case .toggleWorkspaceFilter: return .toggleWorkspaceFilter
-        case .focusLeftPane: return .focusLeftPane
-        case .focusRightPane: return .focusRightPane
-        case .attachRemote: return .attachRemote
-        case .attachRemoteAttention: return .attachRemoteAttention
-        case .openRemoteWindow: return .openRemoteWindow
-        case .detachedSessions: return .detachedSessions
-        case .newRemoteSession: return .newRemoteSession
-        case .editFlaggedSessions: return .editFlaggedSessions
-        case .editFocusedWorkspaces: return .editFocusedWorkspaces
-        case .snooze1h: return .snooze1h
-        case .snooze4h: return .snooze4h
-        case .snooze8h: return .snooze8h
-        case .snooze1d: return .snooze1d
-        case .snooze2d: return .snooze2d
-        case .snooze1w: return .snooze1w
-        case .goToSnoozed: return .goToSnoozed
-        case .editKeymap, .reloadKeymap, .editHooks, .reloadHooks, .editGhosttyConfig, .reloadConfig, .editRemotes,
-             .clearFlagged, .clearFocus, .addWorkspaceToFocus, .expandWorkspaces, .collapseWorkspaces,
-             .closeSplit, .swapPanes:
-            return nil
-        }
-    }
 }
 
-extension PaletteCommand {
+extension Action {
     /// snoozePreset is the `SessionSnooze.presets` name a snooze row applies; nil for every other row.
     public var snoozePreset: String? {
         switch self {

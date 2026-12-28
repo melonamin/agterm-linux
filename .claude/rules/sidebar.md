@@ -15,19 +15,23 @@ paths:
 - `WorkspaceSidebar` is an AppKit `NSOutlineView`, chosen over SwiftUI `List` for native
   cross-workspace drag-and-drop. Its `@MainActor` Coordinator caches reference-type `SidebarNode`s so
   reloads retain identity, expansion, and selection.
+- The `RowContent` reload-scoping below has a GTK counterpart — a keyed snapshot diff that updates one
+  row's widgets in place — whose contract is `agterm-linux/docs/sidebar.md`.
 - `SidebarDensity` ([[settings]]) sets row padding, indent, info-line spacing, the name's lift and the selection
   inset. Rows sit edge to edge, so the padding is the only gap between items and the selection pill shrinks with
   the row. A density change re-applies `rowHeight` and `indentationPerLevel` and rebuilds; cells are reused, so
   `viewFor` resets `titleCenter` and `SidebarInfoCellView.apply` resets `infoTop` on every configure.
 - macOS 27 reserves a wider leading strip than the disclosure triangle occupies, stranding the row icon
   mid-gap. `SidebarOutlineView.frameOfCell` trims the surplus, gated on that version; its doc comment owns
-  the reasoning. While the strip is reserved, `frameOfOutlineCell` is native: the triangle keeps its place and
-  `handleSingleClick` reads that frame. Earlier layouts must stay untouched: do not re-gate.
+  the reasoning. While the strip is reserved, `frameOfOutlineCell` is native except on an empty workspace: the
+  triangle keeps its place and `handleSingleClick` reads that frame. Earlier layouts must stay untouched: do not re-gate.
   An aligned top-level leaf (Top-level sessions) is the one row placed on every version while the strip is reserved.
 - `reservesDisclosureColumn` drops that strip on every version while `InterfaceElement.workspaceChevrons` is
   hidden and in the flat and plain flagged lists, which never draw a level-0 triangle. Level-0 triangles then get
   an empty frame and a companion parent's ends at its content; never hide one through
-  `shouldShowOutlineCellForItem`, which makes AppKit refuse to collapse that item. A dropped strip also narrows
+  `shouldShowOutlineCellForItem`, which makes AppKit refuse to collapse that item. A workspace row with no rows
+  under it gets the empty frame with the strip kept. An in-place row edit leaves the triangle as it was, so
+  `RowContent.hasRows` reloads the workspace row on its first or last session. A dropped strip also narrows
   the scroll view's left inset from 8 to 6, keyed on the flag, never the setting.
   The flat and plain lists (`listsSessionsFlat`) also start the selection pill at the row edge and their cells at 6,
   so the icon keeps the tree's 8pt padding inside it; a hidden-chevron tree keeps the 8pt pill except on rows whose
@@ -65,19 +69,23 @@ paths:
   is enabled.
 - A workspace-row click toggles expansion through the outline action, excluding the disclosure frame.
   Defer by `NSEvent.doubleClickInterval` and cancel on double-click so rename does not flicker through a
-  toggle. This click routing is keep-in-sync exempt. `GhosttyApp.workspaceRowClickExpands` (default on)
-  gates the whole-row target only; the disclosure triangle toggles natively and stays unconditional.
+  toggle. Clicks on several names within that interval are kept per workspace and applied together after the last one;
+  a rename, an icon click or "+" cancels only its own workspace's. This click routing is keep-in-sync exempt.
+  `GhosttyApp.workspaceRowClickExpands` (default on) gates the whole-row target only; the disclosure triangle toggles natively and stays unconditional.
   The deferred item re-reads that mirror when it fires, so turning the setting off inside the deferral
-  window cancels the pending toggle.
+  window cancels every pending toggle.
   The row icon acts like the triangle: a click toggles at once whatever the setting, and the second click of
   a double-click arrives only as `doubleAction`, which toggles back instead of renaming.
+  A workspace with no rows ignores row and icon clicks in both directions, since no triangle would show the fold; the
+  menu item, the key and the control commands still fold it.
   Route the row-click toggle through `outline.animator()` so it animates
   like the triangle; a bare `expandItem`/`collapseItem` silently drops the animation. Do not gate that on
   Reduce Motion — both hit targets reach the same AppKit animation, so a gate would re-split them. Every
   other expand/collapse site stays unanimated: bulk or programmatic. Control expansion instead persists through
   `AppActions.setWorkspaceExpanded`, then posts `.agtermSetWorkspaceExpanded` to synchronize a live outline.
 - A session-row click selects, then asynchronously calls `revealActiveBlockedPane` with the captured
-  pre-reset indicator. Blocked/completed pane tags reveal split, scratch, or primary; idle and active use
+  pre-reset indicator. Blocked/completed pane tags reveal split, scratch, or primary, unless a hidden split
+  keeps the pane the user chose (see [[menu-actions]]); idle and active use
   ordinary focus and never dismiss a merely shown scratch.
 - Accessibility IDs are `session-row`, `workspace-row`, `edit-field`, and `add-session`. Rename appears
   as `TextField` for sessions but `StaticText` for workspaces, so tests match the identifier across types.
@@ -122,7 +130,9 @@ paths:
 - Session rows drag in every flagged layout; workspace rows drag only in the ordinary tree. A flat or plain
   drop is a `moveFlagged` resolved by `SidebarDrop.resolveFlaggedReorder`, and a gap arrives with no item.
   A flagged-tree drop maps its visible slot through `flaggedTreeChildIndex` into the ordinary `moveSessions`
-  path and is refused when `FlaggedTree.changesView` sees no visible change. A drop ON a session row there
+  path and is refused when `FlaggedTree.changesView` sees no visible change. A top-level drop lands before a whole
+  group: above a group's first shown member it goes before the parent the view hides, and a gap between two shown
+  members of one group is refused, since the move would place it after the group. A drop ON a session row there
   keeps that row as the drop item, since `acceptDrop` reads back what `validateDrop` set.
 - `SidebarScrollView.layout()` owns placement of the non-scrolling empty-state stack.
   The link calls `perform(.editFlaggedSessions, in:)`, asking `isEnabled(in:)` at the click, and declines first
@@ -175,6 +185,7 @@ paths:
   minimum, lifted 6 points into the plain row's bottom padding. The title row centers in a band of plain
   row height, so the name sits where a plain row puts it. `heightOfRowByItem` and the cell read the same `sessionInfo(forSession:)` gate.
   `RowContent.info` reloads the row and calls `noteHeightOfRows`, which a reload alone does not do.
+  The height change is never animated: a reload during the animation leaves the cell misplaced for good.
 - `SidebarInfoCellView` rebuilds its colors on every `setColors`. A colored fragment keeps its `TintColor`
   on a selected row, as a row tint does, and uncolored text follows the selection foreground. Color emoji
   are drawn at 0.7 of the line's size, centered on cap height, because a full-size glyph reads oversized
@@ -182,6 +193,32 @@ paths:
 - `AppSettings.sessionInfoDisplay` (`always`|`flagged`|`off`, nil = always) decides where the line shows,
   mirrored to `GhosttyApp.sessionInfoDisplay`. `flagged` shows it in the flagged view only. Hiding never
   clears the line. The picker takes the Settings ▸ Interface Sidebar section's last row alone.
+
+## Projections
+
+- A projection is a per-window named set of session ids (`sidebarProjections`) the sidebar can show in place of the
+  tree (`activeProjection`), over a base `sidebarMode` of `.tree`. Control-only in v1 ([[control-api]]); in memory only.
+- Two predicates and no inline spelling: `showsOrdinaryTree` (tree mode and no projection) gates everything that
+  belongs to the full tree, and `projectedSessions`/`projectedSessionIDs` say what the projection shows: its listed
+  sessions a snooze leaves shown, plus each such companion's parent, so it keeps the tree's shape.
+  `showsOrdinaryTree` guards the focus override and reveal, `canStepWorkspaces`, the forced focus expansion and
+  workspace-row drags. The flag setters and `commitFocus` skip their reselect while
+  `activeProjection != nil`, since neither changes what a projection shows; close reselection counts a projection as
+  narrowing.
+- Members survive the loss of their session (an undoable close, a remote catalog reload) and are intersected with
+  live sessions at display time; `tree` reports live members only. `set` on the shown projection prunes the
+  multi-selection but never moves the selection, so a script republishing on events cannot redirect typing.
+- It renders as the tree filtered: `flaggedLayout` is `.tree` under a projection, `rowFilter` (the projection's rows,
+  else `flagged` in Flagged, less snoozed sessions) drives `workspaceProjection`, `displayedUnseen` and every drop
+  index, and `nestsCompanions` (tree mode, so a projection too) nests companions with their `displayName` and fold
+  state. Drops take the ordinary tree's paths over rendered rows; `FlaggedTree.changesView` refuses a reorder that
+  moves only unlisted sessions, and a nest compares the listed companions. Focus does not apply.
+  A Finder directory drop is refused, since the session it makes would not be listed.
+- Every toggle leaves a projection for the tree through `AppStore.applySidebarViewMode(.toggle)`: footer, View menu,
+  palette, keymap and `sidebar.mode`. `ActionContext.sidebarShowsFlaggedOnly` is `!showsOrdinaryTree`, so they read
+  Show All Sessions and stay enabled with nothing flagged; `sidebar mode flagged` is what enters Flagged from one.
+- A remote catalog reload that leaves no selection picks from `navigableSessions` before the whole tree
+  (`RemoteCatalogMirror.selectRow`).
 
 ## Workspace focus
 
@@ -191,7 +228,7 @@ paths:
 - Route every mutation through `commitFocus(ids:enabled:)`, which clamps empty sets, avoids unchanged
   writes/saves, prunes sidebar selection, and saves:
   - `setFocusedWorkspace` replaces the set with one ID and enables it. It backs row Focus/Unfocus,
-    `focusActiveWorkspace`, `BuiltinAction.focusWorkspace`, and `workspace.focus on/toggle`.
+    `focusActiveWorkspace`, `Action.focusWorkspace`, and `workspace.focus on/toggle`.
   - `clearFocus` empties and disables; it backs the plain Clear Focus menu/palette item.
   - `setFocusMembership` changes one member without disturbing others.
   - `setFocusEnabled` changes only the flag; it backs the footer, menu, built-in, and `workspace.filter`.
@@ -207,8 +244,10 @@ paths:
   2. removing the last member disables;
   3. restore prunes stale IDs and disables if none remain.
 - The complete row-visibility contract is
-  `sidebarVisible && ((sidebarMode == "tree" && (!workspaceFilter || focused)) ||
-  (sidebarMode == "flagged" && sidebarFlaggedLayout == "tree" && one of its sessions is flagged))`.
+  `sidebarVisible && ((sidebarMode == "tree" && activeProjection == null && (!workspaceFilter || focused)) ||
+  (activeProjection != null && one of its sessions is listed in that projection and survives snooze filtering) ||
+  (sidebarMode == "flagged" && sidebarFlaggedLayout == "tree" && one of its sessions is flagged and survives snooze
+  filtering))`.
   Do not shorten it, and keep the parentheses: focus restricts the ordinary tree only.
   `focused && workspaceFilter` fails when filtering is off, while `!workspaceFilter || focused` ignores
   hidden-sidebar and flat-list rendering.
@@ -235,15 +274,15 @@ paths:
 
 ## Navigation and selection
 
-- `navigableSessions` is flagged sessions in flagged mode, sessions of visible workspaces in filtered
-  tree mode, otherwise all sessions. All next/previous/first/last and attention navigation use this live
+- `navigableSessions` is the shown projection's members, else flagged sessions in flagged mode, sessions of visible
+  workspaces in filtered tree mode, otherwise all sessions, less what a snooze hides. All next/previous/first/last and attention navigation use this live
   set; next/previous wrap, and missing/invalid selection chooses its first item.
 - The same scope drives `session.go`, menu/palette navigation, Ctrl-Tab candidates (while preserving MRU
   order), and the Ctrl-P session palette. This supersedes global navigation that revealed hidden targets.
 - `selectSession` calls `disableFocusIfSelectionOutsideSet`. An explicit hidden selection, notification,
   move, or close disables filtering but keeps the set, keeping active session and
-  `currentWorkspaceID` visible. It is a no-op while filtering is off, selection is nil/in-set, or mode is
-  flagged; flagged mode is cross-workspace and sticky.
+  `currentWorkspaceID` visible. It is a no-op while filtering is off, selection is nil/in-set, mode is
+  flagged, or a projection is shown; flagged mode is cross-workspace and sticky.
 - Narrowing calls `reselectIfSelectionHidden` from `commitFocus`, `setSidebarMode`, both flag setters, and
   the end of restore after MRU seeding. Choose the most recent navigable session, then the first. Nil
   selection stays nil; with an empty visible set the selection stays unless a snooze hides it, which moves it to the
@@ -278,9 +317,12 @@ paths:
 - `TreeShape` reflects the `workspaceProjection` rows wherever workspace rows render, and one stable
   `flaggedShapeID` group under the flat flagged list. Mode and effective-layout changes always rebuild; the
   effective layout is nil under the ordinary tree, so a setting change there rebuilds nothing.
-  Observation must read mode, both focus fields, `flaggedOrder`, and every session flag: membership redraws icons; enabled
+  `ViewKey` (mode, effective layout, shown projection) is what a switch compares, so moving between two projections
+  rebuilds and reveals the selection like a mode flip.
+  Observation must read mode, `activeProjection`, `sidebarProjections`, both focus fields, `flaggedOrder`, and every
+  session flag: membership redraws icons; enabled
   state reshapes the tree. The layout is not observable and arrives on `.agtermAppearanceChanged`.
-- `rebuildAndReload` records what it rendered (`lastMode`, `lastFlaggedLayout`, `lastShape`, the row-content
+- `rebuildAndReload` records what it rendered (`lastView`, `lastShape`, the row-content
   snapshot) itself, not `reconcile`: the mount builds directly, and an unrecorded first build makes the next
   reconcile rebuild for a change that never happened.
 - A rebuild that only adds or removes session rows under unchanged containers, each visible and expanded or the outline
@@ -301,13 +343,20 @@ paths:
   leave the data source, so expand/collapse delegate callbacks and `expandAll` update the set and
   `rebuildAndReload` reapplies it after flagged-mode round trips, where the flat list drops every workspace
   node and the flagged tree drops the ones holding nothing flagged.
-- Expand Workspaces opens all. Collapse Workspaces closes all except the active workspace and scrolls it
-  visible. Collapse/Expand Workspace (singular, `toggle_workspace_collapse`) folds the active one alone,
+- Expand Workspaces opens all. Collapse Workspaces closes all except the current workspace, which it
+  shows open and scrolls visible when listed; that one keeps its saved fold, so it can still fold behind the selection.
+  Collapse/Expand Workspace (singular, `toggle_workspace_collapse`) folds the active one alone,
   which is the row those two never fold; it routes through `AppActions.setWorkspaceExpanded(_:expanded:in:)`,
   the same persist-then-notify path as `workspace.collapse`/`.expand`. Scope notifications by the target `AppStore` object so only that window's Coordinator acts.
   Both no-op under the flat flagged list. In either tree layout they apply to all workspaces, including
   those the view omits. Menus/palette target frontmost; `sidebar.expand`/`sidebar.collapse` resolve
   `--window` and can target background windows.
+- The singular toggle and its palette title read `AppStore.isCurrentWorkspaceCollapsed`, which answers
+  from `sidebarExpandedWorkspaceIDs` whenever the sidebar is visible.
+  Both frontends mirror every workspace into it, not only rendered rows
+  (`WorkspaceSidebar.swift:499-500`), so a current workspace the focus filter hid — which
+  `currentWorkspaceID`'s unfiltered `workspaces.last` fallback can name — still reads its reveal
+  instead of pinning the toggle at "Expand Workspace".
 
 ## Top-level sessions
 
@@ -320,7 +369,7 @@ paths:
 - A root leaf (an outline row with no children) follows the same layout while both workspace glyphs show. Once either
   is hidden (`alignsTopLevelLeaves`), the leaf's icon lines up with the workspace row's first visible glyph, the
   chevron, the workspace icon or the name, on every version: under the chevron its x comes from AppKit's native
-  level-0 triangle frame, never a constant.
+  level-0 triangle frame, never a constant. It keeps that column while every workspace is empty and draws no triangle.
   While a top-level session draws a disclosure triangle in the current tree, the leaf keeps the sibling icon column
   instead, since a leaf under that chevron reads as its parent; `triangleAnchor`, refreshed by every full reload,
   answers it, and a first or last companion always reloads fully (`rowLayout`).
@@ -339,8 +388,9 @@ paths:
 
 ## Companions
 
-- In the ordinary tree a companion row nests under its parent's row (`sessionNodes(for:)`); every flagged layout
-  lists companions unindented. `TreeShape.parentIDs` carries the nesting, so a regroup rebuilds.
+- In the ordinary tree and a projection a companion row nests under its parent's row (`sessionNodes(for:)`); every
+  flagged layout lists companions unindented as `parent › companion`, since it hides part of the tree.
+  `TreeShape.parentIDs` carries the nesting, so a regroup rebuilds.
 - `expandedParentIDs` tracks open parents the way `expandedWorkspaceIDs` tracks workspaces: only a genuine
   toggle persists, through `setSessionExpanded`. A selection reveal opens the workspace, then the parent, with
   persistence suppressed. `applyParentExpansion(under:)` re-applies parents when their workspace opens.
@@ -362,8 +412,8 @@ paths:
   (`AppActions.moveCompanions`: slots from `nestSlots` locally and on attached rows, while a server window sends the
   rows in reverse at one mapped index); a refused nest refuses the drop rather than reordering. No flagged drag changes a parent: the flagged tree keeps
   siblings, and the flat and plain lists reorder `flaggedOrder` (`moveFlagged`). Move Under is the reparenting path there.
-- `syncSelection` reveals on a change of the selected row's parent as well as of the selection
-  (`lastRevealedParent`), so a companion moved under a folded parent or into another workspace stays in view.
+- `syncSelection` reveals on a change of the selected row's parent or workspace as well as of the selection, so a
+  session moved into a folded group stays in view.
   A `reveals: false` open (`AppStore.suppressesReveal`) holds every reveal off until another selection or a parent
   change, a mode switch's included; an expand re-syncs only such a held selection, so its row gets its highlight.
 - Companion rows keep the `session-row` identifier with accessibility label `companion`; the value stays the name.
@@ -389,7 +439,19 @@ paths:
 - Persist only genuine user toggles through per-workspace `setWorkspaceExpanded` or one
   `setWorkspacesExpanded` save. Wrap programmatic expansion/collapse during restore, rebuild, selection
   reveal, and sole-focus force expansion in `suppressExpansionPersist`.
+- The GTK counterpart of `suppressExpansionPersist` is a positive-only transient overlay over
+  `Workspace.isExpanded` (`agterm-linux/docs/sidebar.md`), sufficient because every Linux visual collapse
+  is a persisted action.
+- The GTK reveal gate follows this outline's flagged mode: a listed selection advances it with no owner
+  to reveal and an unlisted one clears it, so a fold survives a flagged round trip on both platforms.
 - Force expansion only for a sole focused workspace. For a multi-workspace set, repeatedly expanding
   every member after tree changes would undo deliberate collapses and diverge from `tree` read-back.
-  Revealing a session may expand visually without changing disk state; launch still reveals the active
-  session, and its row may re-collapse next launch.
+- A reveal opens a saved-folded group without changing the saved fold, and the group is open only while it holds a
+  selected session: on each selection move `foldBackAfterMove` closes `AppStore.leftRevealedGroupIDs`
+  (`WorkspaceSidebar+Reveal.swift`). The multi-selection and, in the ordinary tree, a sole focused workspace count as
+  holding it, and a workspace a successful drop opened stays until the next move.
+  Within `NSEvent.doubleClickInterval` of a click on a session or workspace row, its "+" included, any move folds only after
+  that interval, and waits out a drag, a rename and a pending workspace-name click, since rows moving under the pointer
+  would take the second click. Until then Visible steps still enter the group, which is still shown.
+  Outside that interval a keyboard or control move folds at once when no drag, rename or workspace-name click is pending.
+  A name click applies what it asked for when it was made, saving it even when a selection move already opened the row.

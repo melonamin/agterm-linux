@@ -35,7 +35,20 @@ public struct ControlTextFilesNode: Codable, Sendable, Equatable {
     }
 }
 
-/// ControlTextOverlayNode is a text page's source: the file, the highlight.js language its name maps to
+/// ControlMarkdownViewNode is what a native markdown page shows beside its `markdown` source: its search, omitted with
+/// no query and counting 0 until the page reports, and its headings as `files`, `path` being the heading's text, omitted
+/// until the page reports one in view. Both are omitted while a viewer that has neither shows the page.
+public struct ControlMarkdownViewNode: Codable, Sendable, Equatable {
+    public let search: ControlTextSearchNode?
+    public let files: ControlTextFilesNode?
+
+    public init(search: ControlTextSearchNode?, files: ControlTextFilesNode?) {
+        self.search = search
+        self.files = files
+    }
+}
+
+/// ControlTextOverlayNode is a text page's source: the file (the title for a reviewed diff, which has none), the highlight.js language its name maps to
 /// (omitted when unmapped, and still reported for a file too large to highlight), and the line it was
 /// opened at, not the line in view.
 public struct ControlTextOverlayNode: Codable, Sendable, Equatable {
@@ -57,7 +70,7 @@ public struct ControlTextOverlayNode: Codable, Sendable, Equatable {
     public let files: ControlTextFilesNode?
     /// wrap is true while the page wraps long lines, omitted while it does not.
     public let wrap: Bool?
-    /// expand is true while a JSON Lines page lays its records out, omitted while it shows them as written.
+    /// expand is true while a JSON Lines, CSV or TSV page lays its records out, omitted while it shows them as written.
     public let expand: Bool?
 
     public init(file: String, language: String?, line: Int?, tail: Int? = nil, following: Bool? = nil, lines: Int? = nil,

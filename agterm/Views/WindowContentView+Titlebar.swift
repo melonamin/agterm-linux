@@ -182,7 +182,7 @@ extension WindowContentView {
         let hasSplit = store.activeSession?.hasSplit ?? false
         let splitFocused = store.activeSession?.splitFocused ?? false
         let axis = store.activeSession?.splitAxis ?? .leftRight
-        let shortcutAction: BuiltinAction = axis == .topBottom ? .toggleHorizontalSplit : .toggleSplit
+        let shortcutAction: Action = axis == .topBottom ? .toggleHorizontalSplit : .toggleSplit
         // filled = pane visible, outline = hidden: no split is an empty two-pane outline, a shown split fills
         // both, and a collapsed one fills the visible leading or trailing half on the current axis.
         // `splitFocused` identifies that visible pane. `a11y` mirrors all seven states for XCUITest, which
@@ -242,7 +242,7 @@ extension WindowContentView {
             Label("Overlays", systemImage: anyHidden ? "rectangle.on.rectangle.slash" : InterfaceElement.overlayToggle.symbolName!)
         }
         .toolTip(helpHint(anyShown ? "Hide Overlays" : "Show Overlays", .toggleOverlay), isShown: titlebarTipsShown)
-        // this window's own covers, the set `PaletteContext.modalActive` holds for the frontmost window
+        // this window's own covers, the set `ActionContext.modalActive` holds for the frontmost window
         .disabled(slots.isEmpty || pick.modalPending || terminalZoom.target != nil || dashboard.isOpen)
         .accessibilityLabel(anyShown ? "Hide Overlays" : "Show Overlays")
         .accessibilityValue(anyHidden ? "hidden" : (slots.isEmpty ? "none" : "shown"))
@@ -334,7 +334,7 @@ struct TitlebarLabel: View {
                         Image(systemName: InterfaceElement.remoteHost.symbolName!)
                             .fixedSize()
                             .accessibilityHidden(true)
-                        RemoteHostTextLayout {
+                        CappedTextLayout {
                             Text(verbatim: host)
                                 .truncationMode(.middle)
                         }
@@ -420,8 +420,8 @@ private struct HistoryButton: View {
     }
 }
 
-/// Caps the host without expanding short names or preventing compression beside the sidebar.
-private struct RemoteHostTextLayout: Layout {
+/// Caps a name without expanding a short one or preventing compression.
+struct CappedTextLayout: Layout {
     static let ceiling: CGFloat = 240
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

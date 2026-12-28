@@ -27,6 +27,8 @@ public protocol PageServeHost: AnyObject, SendableMetatype {
     func isCurrentPageClaim(_ page: UUID, token: String) -> Bool
     /// dispatchPageBridge runs one bridge request as a local page's would run; nil when control is unavailable.
     func dispatchPageBridge(_ request: ControlRequest) async -> ControlResponse?
+    /// Callback bridge entry point for hosts whose main loop does not drain Swift's main-actor executor.
+    func dispatchPageBridge(_ request: ControlRequest, completion: @escaping @MainActor (ControlResponse?) -> Void)
     /// pageMimeType names a served file's type, read off the main actor.
     nonisolated static func pageMimeType(_ path: String) -> String
 
@@ -35,6 +37,8 @@ public protocol PageServeHost: AnyObject, SendableMetatype {
     func dropPageAttachmentClaim(_ claim: UUID) -> Bool
     func pageAttachmentPlace(_ attachment: PageServeStream.Attachment, page: UUID) -> (session: UUID, pane: OverlayPane?, window: UUID?)?
     func pageAttachmentClosed(_ attachment: PageServeStream.Attachment)
+    /// pageAttachmentPanel is the window whose sidebar panel `attachment` serves, nil for a page row's attachment.
+    func pageAttachmentPanel(_ attachment: PageServeStream.Attachment, page: UUID) -> HtmlBridgePanel?
     /// isPageCandidateClaim is whether `token` is the claimed offer of page `page` to the viewer it moves to.
     func isPageCandidateClaim(_ page: UUID, token: String) -> Bool
     /// commitPageCandidate confirms that offer, sending nothing; nil once it no longer stands.
@@ -43,8 +47,10 @@ public protocol PageServeHost: AnyObject, SendableMetatype {
     func finishPageMove(_ move: PageMove)
     /// pageCandidateFailed drops the offer `token` names, false when it names none.
     func pageCandidateFailed(_ page: UUID, token: String) -> Bool
-    /// snapshotOffers are the files this host offered for viewers' `open` rules, claimed through the same command;
-    /// nil for a host that offers none.
+    /// closeReview ends review `id` or takes it home, as the viewer showing it asked; nil when that is done.
+    func closeReview(_ id: UUID, _ exit: ReviewExit) -> ReviewFailure?
+    /// snapshotOffers are the files this host offered for viewers' `open` rules and saves, claimed through the same
+    /// command; nil for a host that offers none.
     var snapshotOffers: SnapshotOfferBook? { get }
 }
 
@@ -55,6 +61,9 @@ public struct PendingPageClaim: Sendable {
 }
 
 extension PageServeHost {
+    public func dispatchPageBridge(_ request: ControlRequest, completion: @escaping @MainActor (ControlResponse?) -> Void) {
+        Task { completion(await dispatchPageBridge(request)) }
+    }
     public func pageChannelLost(_ page: UUID) {
         guard !reofferLostPage(page) else { return }
         endRemotePage(page)
@@ -67,11 +76,13 @@ extension PageServeHost {
         nil
     }
     public func pageAttachmentClosed(_ attachment: PageServeStream.Attachment) {}
+    public func pageAttachmentPanel(_ attachment: PageServeStream.Attachment, page: UUID) -> HtmlBridgePanel? { nil }
     public func isPageCandidateClaim(_ page: UUID, token: String) -> Bool { false }
     public func commitPageCandidate(_ page: UUID, token: String) -> PageMove? { nil }
     public func finishPageMove(_ move: PageMove) {}
     public func pageCandidateFailed(_ page: UUID, token: String) -> Bool { false }
     public func reofferLostPage(_ page: UUID) -> Bool { false }
+    public func closeReview(_: UUID, _: ReviewExit) -> ReviewFailure? { .refused("reviews are not supported here") }
     public var snapshotOffers: SnapshotOfferBook? { nil }
 }
 
@@ -129,18 +140,19 @@ public final class PageServeStream {
     public let attachment: Attachment?
     public let resourceSlots = PageServeAdmission(limit: PageServeStream.resourceLimit)
     public let bridgeSlots = PageServeAdmission(limit: PageServeStream.bridgeLimit)
-    private let source: HtmlSource
+    let source: HtmlSource
     private let links: MarkdownLinkGrant?
     private let log: TextLog?
-    private let owner: ControlStreamOwner
-    private weak var host: (any PageServeHost)?
+    let owner: ControlStreamOwner
+    weak var host: (any PageServeHost)?
     private let mimeType: @Sendable (String) -> String
     // bridge calls have their own slots and queue, so they wait behind at most the chunks already queued for
     // the writer, never behind a whole file
     private let files = DispatchQueue(label: "com.umputun.agterm.pageserve.files")
     private let replies = DispatchQueue(label: "com.umputun.agterm.pageserve.replies")
     private let transfers = Locked(Transfers())
-    private var ending = false
+    private(set) var ending = false
+    let review = ReviewChannelState()
 
     init(page: UUID, source: HtmlSource, links: MarkdownLinkGrant? = nil, log: TextLog? = nil, owner: ControlStreamOwner,
          host: any PageServeHost, mimeType: @escaping @Sendable (String) -> String, attachment: Attachment?) {
@@ -170,7 +182,7 @@ public final class PageServeStream {
         owner.start(
             onLine: { [weak stream] line in stream?.take(Data(line)) },
             onClose: { [weak stream] in
-                DispatchQueue.main.async { MainActor.assumeIsolated { stream?.closed() } }
+                MainActorHop.enqueue { stream?.closed() }
             }
         )
         return stream
@@ -187,11 +199,11 @@ public final class PageServeStream {
         case .resource(let id, _), .logTail(let id, _):
             guard resourceSlots.tryAcquire() else { return refuse(id) }
             transfers.withLock { _ = $0.active.insert(id) }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.receive(frame) } }
-        case .bridge(let id, _):
+            MainActorHop.enqueue { self.receive(frame) }
+        case .bridge(let id, _), .review(let id, _):
             guard bridgeSlots.tryAcquire() else { return refuse(id) }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.receive(frame) } }
-        case .head, .chunk, .end, .failure, .reply, .logHead, .logUnchanged:
+            MainActorHop.enqueue { self.receive(frame) }
+        case .head, .chunk, .end, .failure, .reply, .logHead, .logUnchanged, .reviewPush:
             failOnMain("a frame only this host sends")
         }
     }
@@ -199,16 +211,19 @@ public final class PageServeStream {
     /// receive runs one admitted request; its slot is released once its last frame is queued for the writer.
     func receive(_ frame: PageServeFrame) {
         switch frame {
+        case .resource(let id, let name) where source.reviewID != nil: serveReview(id: id, name: name)
         case .resource(let id, let path): serve(id: id, path: path)
+        case .review(let id, let data): takeReview(id: id, data: data)
         case .logTail(let id, let stamp): serveLog(id: id, stamp: stamp)
         case .bridge(let id, let request): relay(id: id, request: request)
-        case .cancel, .head, .chunk, .end, .failure, .reply, .logHead, .logUnchanged: break
+        case .cancel, .head, .chunk, .end, .failure, .reply, .logHead, .logUnchanged, .reviewPush: break
         }
     }
 
     /// shutdown closes the channel without ending the page, which the caller already did or is doing.
     public func shutdown() {
         ending = true
+        reviewChannelEnded()
         owner.shutdown()
     }
 
@@ -221,6 +236,7 @@ public final class PageServeStream {
     }
 
     func closed() {
+        reviewChannelEnded()
         if let attachment {
             host?.pageAttachmentClosed(attachment)
             return
@@ -233,7 +249,7 @@ public final class PageServeStream {
     }
 
     private nonisolated func failOnMain(_ reason: String) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { self.fail(reason) } }
+        MainActorHop.enqueue { self.fail(reason) }
     }
 
     private func fail(_ reason: String) {
@@ -319,13 +335,7 @@ public final class PageServeStream {
             case .failure(let refusal):
                 _ = sendWaiting(.failure(id: id, error: refusal.message), owner)
             case .success(let body):
-                guard sendWaiting(.head(id: id, mimeType: body.mimeType), owner) else { return }
-                for start in stride(from: 0, to: body.data.count, by: PageServeCodec.maxChunkBytes) {
-                    guard !cancelled() else { return stop() }
-                    let end = min(start + PageServeCodec.maxChunkBytes, body.data.count)
-                    guard sendWaiting(.chunk(id: id, data: body.data.subdata(in: start..<end)), owner) else { return }
-                }
-                _ = sendWaiting(.end(id: id), owner)
+                send(body.data, mimeType: body.mimeType, id: id, owner: owner, cancelled: cancelled)
             }
             return
         }
@@ -356,32 +366,77 @@ public final class PageServeStream {
         stop()
     }
 
-    private func relay(id: Int, request: String) {
-        Task {
-            let frame = await answer(id: id, request: request)
-            let owner = owner, slots = bridgeSlots
-            replies.async {
-                _ = Self.sendWaiting(frame, owner)
-                slots.release()
+    nonisolated private static func send(_ data: Data, mimeType: String, id: Int, owner: ControlStreamOwner, cancelled: () -> Bool) {
+        guard sendWaiting(.head(id: id, mimeType: mimeType), owner) else { return }
+        for start in stride(from: 0, to: data.count, by: PageServeCodec.maxChunkBytes) {
+            guard !cancelled() else {
+                _ = sendWaiting(.failure(id: id, error: PageServeFrame.cancelled), owner)
+                return
             }
+            let end = min(start + PageServeCodec.maxChunkBytes, data.count)
+            guard sendWaiting(.chunk(id: id, data: data.subdata(in: start..<end)), owner) else { return }
         }
+        _ = sendWaiting(.end(id: id), owner)
+    }
+
+    /// serve sends what `body` reads off the main actor as the answer to resource request `id`, nil as a refusal.
+    func serve(id: Int, mimeType: String, body: (@Sendable () -> Data?)?) {
+        let owner = owner, transfers = transfers, slots = resourceSlots
+        files.async {
+            if let data = body?() {
+                Self.send(data, mimeType: mimeType, id: id, owner: owner, cancelled: { transfers.withLock { $0.cancelled.contains(id) } })
+            } else {
+                _ = Self.sendWaiting(.failure(id: id, error: "the review cannot be read"), owner)
+            }
+            transfers.withLock {
+                $0.active.remove(id)
+                $0.cancelled.remove(id)
+            }
+            slots.release()
+        }
+    }
+
+    private func relay(id: Int, request: String) {
+        Task { reply(await answer(id: id, request: request)) }
+    }
+
+    /// reply sends the answer to a bridge or review request and frees its slot.
+    func reply(_ frame: PageServeFrame) {
+        let owner = owner, slots = bridgeSlots
+        replies.async {
+            _ = Self.sendWaiting(frame, owner)
+            slots.release()
+        }
+    }
+
+    /// push sends a frame that answers no request.
+    func push(_ frame: PageServeFrame) {
+        let owner = owner
+        replies.async { _ = Self.sendWaiting(frame, owner) }
     }
 
     /// answer resolves the page where it sits now and dispatches in the same main-actor turn, so a request
     /// queued before its page closed or moved never runs against the old place.
     private func answer(id: Int, request: String) async -> PageServeFrame {
         if attachment != nil, case .url = source { return .failure(id: id, error: "a URL page has no bridge") }
-        if [.image, .markdown, .text, .document, .pdf, .unreadable].contains(source.kind) {
+        if [.image, .markdown, .text, .document, .pdf, .unreadable, .review].contains(source.kind) {
             return .failure(id: id, error: "this page has no bridge")
         }
         // a retired channel's queued request must not act on the page its replacement now serves
         if attachment == nil, host?.pageServeStreams[page] !== self || ending { return .failure(id: id, error: "page closed") }
-        guard let host, let place = attachment.map({ host.pageAttachmentPlace($0, page: page) }) ?? host.remotePagePlace(page) else {
-            return .failure(id: id, error: "page closed")
-        }
-        let origin = HtmlBridgePage(window: place.window?.uuidString, session: place.session, pane: place.pane)
+        guard let host else { return .failure(id: id, error: "page closed") }
         let built: ControlRequest
-        switch HtmlBridge.request(from: Data(request.utf8), page: origin) {
+        let requested: Result<ControlRequest, HtmlBridgeError>
+        if let attachment, let panel = host.pageAttachmentPanel(attachment, page: page) {
+            requested = HtmlBridge.request(from: Data(request.utf8), panel: panel)
+        } else {
+            guard let place = attachment.map({ host.pageAttachmentPlace($0, page: page) }) ?? host.remotePagePlace(page) else {
+                return .failure(id: id, error: "page closed")
+            }
+            let origin = HtmlBridgePage(window: place.window?.uuidString, session: place.session, pane: place.pane)
+            requested = HtmlBridge.request(from: Data(request.utf8), page: origin)
+        }
+        switch requested {
         case .success(let value): built = value
         case .failure(let refusal): return .failure(id: id, error: refusal.message)
         }

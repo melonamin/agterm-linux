@@ -12,12 +12,36 @@ public struct ControlDispatcher {
         self.bus = bus
     }
 
+    /// Hosts whose UI loop cannot drive Swift's main-actor executor can route these synchronous
+    /// command families through the same validators as the asynchronous entry point.
+    public func dispatchSynchronous(_ request: ControlRequest) -> ControlResponse? {
+        switch request.cmd {
+        case .msgSend, .msgRead, .msgAck: return dispatchMessageCommand(request)
+        case .sessionInfo: return dispatchSessionInfo(request)
+        case .sessionCloseChecked: return dispatchCheckedClose(request)
+        case .sessionProgress: return dispatchSessionProgress(request)
+        case .sidebarDensity, .sidebarWorkspaceWeight, .keymapRunPane: return dispatchAppCommand(request)
+        case .sessionSnooze: return dispatchSessionSnooze(request)
+        case .sessionUnsnooze: return actions.unsnoozeSession(request.target, window: request.args?.window)
+        case .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload, .sidebarPanelCollapse, .sidebarPanelExpand:
+            return dispatchSidebarPanelCommand(request)
+        case .sessionReconnect: return actions.reconnectSession(request.target, window: request.args?.window)
+        case .windowRemoteReconnect: return dispatchDetachCommand(request)
+        case .sessionTint, .workspaceTint: return dispatchTint(request)
+        case .pickOpen, .pickResult, .pickCancel: return dispatchPickCommand(request)
+        case .askOpen, .askAgent, .askResult, .askCancel: return dispatchAskCommand(request)
+        case .questionAnswer, .questionPresence: return dispatchQuestionCommand(request)
+        default: return nil
+        }
+    }
+
     public func dispatch(_ request: ControlRequest) async -> ControlResponse? {
         // a receipt the host never keeps would read as a durable answer
         if request.args?.opID != nil, !actions.takesOperationReceipts {
             return ControlResponse(ok: false, error: "operation receipts are not taken by this agterm")
         }
         switch request.cmd {
+        case .actionRun: return dispatchAction(request)
         case .tree:
             return actions.controlTree(window: request.args?.window)
         case .eventsRead:
@@ -36,7 +60,7 @@ public struct ControlDispatcher {
             return actions.unsnoozeSession(request.target, window: request.args?.window)
         case .sessionRestart:
             return await dispatchSessionRestart(request)
-        case .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus,
+        case .sessionSplit, .sessionSplitClose, .sessionSplitClosePane, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus,
                 .sessionResize, .surfaceZoom, .surfaceCursor, .sessionType,
                 .sessionCopy, .sessionPaste, .sessionPasteText, .sessionSelectAll, .sessionSearch, .sessionOverlayOpen,
                 .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayReload, .sessionOverlayNavigate,
@@ -47,7 +71,9 @@ public struct ControlDispatcher {
                 .sessionText:
             return await dispatchSessionSurfaceCommand(request)
         case .sessionOverlayJobRun, .sessionOverlayPageServe:
-            return dispatchSessionOverlayCommand(request)
+            return await dispatchSessionOverlayCommand(request)
+        case .reviewOpen, .reviewShow, .reviewNote, .reviewAnswer, .reviewSubmit, .reviewCancel, .reviewResult, .reviewMove, .reviewLater:
+            return await dispatchReviewCommand(request)
         case .sessionCompanionNew, .sessionCompanionPage, .sessionPage, .sessionCompanionDuplicate, .sessionCompanionConvert,
                 .sessionCompanionMove, .sessionCompanionPromote, .sessionCompanionPageAttach, .sessionCollapse, .sessionExpand:
             return await dispatchCompanionCommand(request)
@@ -67,8 +93,11 @@ public struct ControlDispatcher {
             return dispatchAppCommand(request)
         case .restoreMode, .zmxList, .zmxPrune, .zmxKill, .zmxKillPane, .zmxReset, .zmxTree, .zmxAttach, .zmxAttachGroup, .zmxPresent, .zmxScreen:
             return await dispatchZmxCommand(request)
-        case .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload, .sidebarPanelCollapse, .sidebarPanelExpand:
+        case .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload, .sidebarPanelCollapse, .sidebarPanelExpand, .sidebarPanelHeight,
+                .sidebarPanelAttach:
             return dispatchSidebarPanelCommand(request)
+        case .sidebarProjectionSet, .sidebarProjectionShow, .sidebarProjectionDelete:
+            return dispatchSidebarProjectionCommand(request)
         case .sessionDetach, .sessionReattach, .workspaceDetach, .workspaceReattach, .windowRemoteDismiss,
              .windowRemoteReconnect:
             return dispatchDetachCommand(request)
@@ -114,6 +143,8 @@ public struct ControlDispatcher {
             return dispatchAskCommand(request)
         case .questionAnswer, .questionPresence:
             return dispatchQuestionCommand(request)
+        case .insert, .insertSubmit:
+            return await dispatchInsert(request)
         case .msgSend, .msgRead, .msgAck:
             return dispatchMessageCommand(request)
         case .sessionHudOpen, .sessionHudUpdate, .sessionHudClose:
@@ -248,7 +279,7 @@ public struct ControlDispatcher {
             return actions.selectSession(request.target, window: request.args?.window, reveal: request.args?.noReveal != true)
         case .sessionGo:
             guard let dir = (request.args?.to).flatMap(SessionNavigation.init(wire:)) else {
-                return ControlResponse(ok: false, error: "session.go requires --to next|prev|first|last|next-attention|prev-attention|back|forward|N")
+                return ControlResponse(ok: false, error: "session.go requires --to next|prev|next-visible|prev-visible|first|last|next-attention|prev-attention|back|forward|N")
             }
             return actions.goSession(window: request.args?.window, direction: dir)
         case .sessionClose:
@@ -361,7 +392,7 @@ public struct ControlDispatcher {
 
     /// Non-nil when `text` carries a NUL: libghostty's key-text field is NUL-terminated and slices at the
     /// first zero, dropping the run's tail while the Return after it still submits the shortened line (#455).
-    private func nulRejection(_ text: String) -> ControlResponse? {
+    func nulRejection(_ text: String) -> ControlResponse? {
         guard text.unicodeScalars.contains(where: { $0.value == 0 }) else { return nil }
         return ControlResponse(ok: false, error: "text must not contain a NUL byte")
     }
@@ -374,70 +405,6 @@ public struct ControlDispatcher {
             return actions.moveSession(first, window: window, move: move)
         }
         return actions.moveSessions(targets, window: window, move: move)
-    }
-
-    private func dispatchWorkspaceCommand(_ request: ControlRequest) -> ControlResponse {
-        switch request.cmd {
-        case .workspaceNew:
-            switch Self.creationTint(request.args) {
-            case .failure(let rejection):
-                return ControlResponse(ok: false, error: rejection.message)
-            case .success(let tint):
-                return actions.createWorkspace(window: request.args?.window, name: request.args?.name,
-                                               collapsed: request.args?.collapsed ?? false, tint: tint)
-            }
-        case .workspaceSelect:
-            return actions.selectWorkspace(request.target, window: request.args?.window)
-        case .workspaceGo:
-            guard let dir = (request.args?.to).flatMap(WorkspaceNavigation.init(wire:)) else {
-                return ControlResponse(ok: false, error: "workspace.go requires --to next|prev")
-            }
-            return actions.goWorkspace(window: request.args?.window, direction: dir)
-        case .workspaceRename:
-            guard let name = request.args?.name?.trimmedOrNil else {
-                return ControlResponse(ok: false, error: "workspace.rename requires a name")
-            }
-            return actions.renameWorkspace(request.target, window: request.args?.window, name: name)
-        case .workspaceDelete:
-            return actions.deleteWorkspace(request.target, window: request.args?.window)
-        case .workspaceMove:
-            guard let to = request.args?.to else {
-                return ControlResponse(ok: false, error: "workspace.move requires --to")
-            }
-            guard let direction = ReorderDirection(rawValue: to) else {
-                return ControlResponse(ok: false, error: "workspace.move --to must be up|down|top|bottom")
-            }
-            return actions.moveWorkspace(request.target, window: request.args?.window, direction: direction)
-        case .workspaceFocus:
-            // parsed + rejected BEFORE the host runs, so an unknown mode can never half-apply; the
-            // accepted list is derived from `allCases`, so it cannot go stale when a mode is added.
-            let raw = request.args?.mode ?? ControlWorkspaceFocusMode.toggle.rawValue
-            guard let mode = ControlWorkspaceFocusMode(rawValue: raw) else {
-                return ControlResponse(ok: false,
-                                       error: "invalid focus mode: \(raw) (\(ControlWorkspaceFocusMode.validNamesList))")
-            }
-            return actions.focusWorkspace(request.target, window: request.args?.window, mode: mode)
-        case .workspaceFilter:
-            // window-scoped: no workspace target, only the flag. Same on/off/toggle vocabulary and shared
-            // parser as `sidebar`, defaulting to `toggle`.
-            guard let mode = ControlToggleMode.parse(request.args?.mode) else {
-                return ControlResponse(ok: false,
-                                       error: "invalid workspace filter mode: \(request.args?.mode ?? "toggle")")
-            }
-            return actions.setWorkspaceFilter(window: request.args?.window, mode: mode)
-        case .workspaceCollapse:
-            return actions.setWorkspaceExpansion(request.target, window: request.args?.window, expanded: false)
-        case .workspaceExpand:
-            return actions.setWorkspaceExpansion(request.target, window: request.args?.window, expanded: true)
-        case .workspaceFlag:
-            guard let mode = ControlToggleMode.parse(request.args?.mode) else {
-                return ControlResponse(ok: false,
-                                       error: "invalid workspace flag mode: \(request.args?.mode ?? "toggle")")
-            }
-            return actions.setWorkspaceFlag(request.target, window: request.args?.window, mode: mode)
-        default:
-            preconditionFailure("unexpected workspace command: \(request.cmd.rawValue)")
-        }
     }
 
     private func dispatchSessionSurfaceCommand(_ request: ControlRequest) async -> ControlResponse {
@@ -453,9 +420,14 @@ public struct ControlDispatcher {
                 axis = nil
             }
             return actions.splitSession(request.target, window: request.args?.window,
-                                        mode: request.args?.mode, axis: axis)
+                                        mode: request.args?.mode, axis: axis, focus: request.args?.attachPending != true)
         case .sessionSplitClose:
             return actions.closeSessionSplit(request.target, window: request.args?.window)
+        case .sessionSplitClosePane:
+            guard let paneID = request.args?.paneID?.trimmedOrNil else {
+                return ControlResponse(ok: false, error: "session.split.close.pane requires --pane-id")
+            }
+            return actions.closeSessionPane(request.target, window: request.args?.window, paneID: paneID)
         case .sessionSwap:
             return await actions.swapSessionPanes(request.target, window: request.args?.window)
         case .sessionLead:
@@ -473,16 +445,7 @@ public struct ControlDispatcher {
         case .sessionFocus:
             return actions.focusSessionPane(request.target, window: request.args?.window, pane: request.args?.pane)
         case .sessionResize:
-            switch (request.args?.ratio, request.args?.ratioDelta) {
-            case (nil, nil):
-                return ControlResponse(ok: false, error: "session.resize requires --split-ratio, --grow-left, or --grow-right")
-            case (.some, .some):
-                return ControlResponse(ok: false, error: "session.resize: --split-ratio is mutually exclusive with --grow-left/--grow-right")
-            case (.some(let ratio), nil):
-                return actions.resizeSplit(request.target, window: request.args?.window, resize: .ratio(ratio))
-            case (nil, .some(let delta)):
-                return actions.resizeSplit(request.target, window: request.args?.window, resize: .delta(delta))
-            }
+            return dispatchSessionResize(request)
         case .surfaceZoom:
             guard let mode = ControlToggleMode.parse(request.args?.mode, on: "show", off: "hide") else {
                 return ControlResponse(ok: false, error: "invalid surface zoom mode: \(request.args?.mode ?? "toggle")")
@@ -549,7 +512,7 @@ public struct ControlDispatcher {
         case .sessionOverlayOpen, .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayReload,
              .sessionOverlayNavigate, .sessionOverlayResult, .sessionOverlaySubmit, .sessionOverlayCopy,
              .sessionOverlayText, .sessionOverlayHide, .sessionOverlayShow, .sessionOverlayToggle:
-            return dispatchSessionOverlayCommand(request)
+            return await dispatchSessionOverlayCommand(request)
         case .sessionBackground:
             return dispatchSessionBackground(request)
         case .sessionText:
@@ -609,7 +572,7 @@ public struct ControlDispatcher {
             guard let mode = ControlSidebarViewMode.parse(request.args?.mode) else {
                 return ControlResponse(ok: false, error: "invalid sidebar mode: \(request.args?.mode ?? "toggle")")
             }
-            return actions.setSidebarViewMode(mode)
+            return actions.setSidebarViewMode(mode, window: request.args?.window)
         case .sidebarFlaggedLayout:
             guard let mode = ControlFlaggedLayoutMode.parse(request.args?.mode) else {
                 return ControlResponse(ok: false, error: "invalid flagged layout: \(request.args?.mode ?? "toggle")")
@@ -832,5 +795,86 @@ public struct ControlDispatcher {
         default:
             preconditionFailure("unexpected window command: \(request.cmd.rawValue)")
         }
+    }
+}
+
+extension ControlDispatcher {
+    private func dispatchWorkspaceCommand(_ request: ControlRequest) -> ControlResponse {
+        switch request.cmd {
+        case .workspaceNew:
+            let args = request.args
+            if args?.after != nil, args?.before != nil {
+                return ControlResponse(ok: false, error: "use either --after or --before, not both")
+            }
+            switch Self.creationTint(args) {
+            case .failure(let rejection):
+                return ControlResponse(ok: false, error: rejection.message)
+            case .success(let tint):
+                return actions.createWorkspace(ControlWorkspaceCreateOptions(
+                    window: args?.window, name: args?.name, collapsed: args?.collapsed ?? false,
+                    after: args?.after, before: args?.before, tint: tint))
+            }
+        case .workspaceSelect:
+            return actions.selectWorkspace(request.target, window: request.args?.window)
+        case .workspaceGo:
+            guard let dir = (request.args?.to).flatMap(WorkspaceNavigation.init(wire:)) else {
+                return ControlResponse(ok: false, error: "workspace.go requires --to next|prev")
+            }
+            return actions.goWorkspace(window: request.args?.window, direction: dir)
+        case .workspaceRename:
+            guard let name = request.args?.name?.trimmedOrNil else {
+                return ControlResponse(ok: false, error: "workspace.rename requires a name")
+            }
+            return actions.renameWorkspace(request.target, window: request.args?.window, name: name)
+        case .workspaceDelete:
+            return actions.deleteWorkspace(request.target, window: request.args?.window)
+        case .workspaceMove:
+            guard let to = request.args?.to else {
+                return ControlResponse(ok: false, error: "workspace.move requires --to")
+            }
+            guard let direction = ReorderDirection(rawValue: to) else {
+                return ControlResponse(ok: false, error: "workspace.move --to must be up|down|top|bottom")
+            }
+            return actions.moveWorkspace(request.target, window: request.args?.window, direction: direction)
+        case .workspaceFocus:
+            // parsed + rejected BEFORE the host runs, so an unknown mode can never half-apply; the
+            // accepted list is derived from `allCases`, so it cannot go stale when a mode is added.
+            let raw = request.args?.mode ?? ControlWorkspaceFocusMode.toggle.rawValue
+            guard let mode = ControlWorkspaceFocusMode(rawValue: raw) else {
+                return ControlResponse(ok: false,
+                                       error: "invalid focus mode: \(raw) (\(ControlWorkspaceFocusMode.validNamesList))")
+            }
+            return actions.focusWorkspace(request.target, window: request.args?.window, mode: mode)
+        case .workspaceFilter:
+            // window-scoped: no workspace target, only the flag. Same on/off/toggle vocabulary and shared
+            // parser as `sidebar`, defaulting to `toggle`.
+            guard let mode = ControlToggleMode.parse(request.args?.mode) else {
+                return ControlResponse(ok: false,
+                                       error: "invalid workspace filter mode: \(request.args?.mode ?? "toggle")")
+            }
+            return actions.setWorkspaceFilter(window: request.args?.window, mode: mode)
+        case .workspaceCollapse:
+            return actions.setWorkspaceExpansion(request.target, window: request.args?.window, expanded: false)
+        case .workspaceExpand:
+            return actions.setWorkspaceExpansion(request.target, window: request.args?.window, expanded: true)
+        case .workspaceFlag:
+            guard let mode = ControlToggleMode.parse(request.args?.mode) else {
+                return ControlResponse(ok: false,
+                                       error: "invalid workspace flag mode: \(request.args?.mode ?? "toggle")")
+            }
+            return actions.setWorkspaceFlag(request.target, window: request.args?.window, mode: mode)
+        default:
+            preconditionFailure("unexpected workspace command: \(request.cmd.rawValue)")
+        }
+    }
+
+    private func dispatchAction(_ request: ControlRequest) -> ControlResponse {
+        guard let name = request.args?.name, let action = Action(rawValue: name) else {
+            return ControlResponse(ok: false, error: "unknown action: \(request.args?.name ?? "")")
+        }
+        guard request.target == nil, request.args == ControlArgs(name: name) else {
+            return ControlResponse(ok: false, error: "action.run takes only a name and acts on the current UI")
+        }
+        return actions.runAction(action)
     }
 }

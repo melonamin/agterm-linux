@@ -13,25 +13,37 @@ extension AppStore {
         var pane: OverlayPane?
         if page.pane != nil {
             guard let role = localPane(page.pane, in: session), session.rendersPane(role) else {
+                session.refusedReview = session.refusedReview || source.reviewID != nil
                 return PaneOverlayError.paneNotVisible
             }
             pane = role
         }
         let overlay = Self.seeded(HtmlOverlay(source: source, navigation: page.navigation, javascript: page.javascript,
-                                              acceptFiles: page.acceptFiles == true, chromeless: page.chromeless, persistent: page.persistent, browse: page.browse,
-                                              replicaOf: origin, textLog: page.textLog, markdownLinks: page.markdownLinks),
-                                  page.textSeed)
+                                              acceptFiles: page.acceptFiles == true, fileDrops: page.fileDrops == true, chromeless: page.chromeless,
+                                              persistent: page.persistent, browse: page.browse,
+                                              esc: page.esc.flatMap(PageEscape.init), replicaOf: origin, textLog: page.textLog, markdownLinks: page.markdownLinks),
+                                  page.textSeed, markdown: Self.searchesMarkdown)
         if let failure = openHtmlOverlay(id, pane: pane, overlay: overlay, sizePercent: page.sizePercent, points: page.points,
                                          backgroundColor: page.backgroundColor) {
+            session.refusedReview = session.refusedReview || source.reviewID != nil
             return failure.message(pane: pane)
         }
         if page.follow { followSession(id) }
         return nil
     }
 
-    // a page offered again opens with the following, query, wrap and expand it had; a step is never replayed
-    public static func seeded(_ overlay: HtmlOverlay, _ seed: PresentationTextState?) -> HtmlOverlay {
-        guard let seed, overlay.source.kind == .text else { return overlay }
+    // a page offered again opens with the following, query, wrap and expand it had; a step is never replayed. A markdown
+    // page or a review takes its query only where `markdown` says this viewer searches it.
+    public static func seeded(_ overlay: HtmlOverlay, _ seed: PresentationTextState?, markdown: Bool = false) -> HtmlOverlay {
+        guard let seed else { return overlay }
+        let kind = markdown ? overlay.source.viewer : overlay.source.kind
+        if markdown, kind == .markdown {
+            var page = overlay
+            page.searchRevision = seed.revision
+            page.textSearch = seed.query.flatMap { $0.isEmpty ? nil : TextSearch(query: $0) }
+            return page
+        }
+        guard kind == .text else { return overlay }
         var page = overlay
         if let following = seed.following, page.logState != nil { page.logState?.following = following }
         page.searchRevision = seed.revision
@@ -50,6 +62,7 @@ extension AppStore {
         case .text(let path, let line): return .replica(path: path, content: .text(line: line))
         case .document(let path): return .replica(path: path, content: .document)
         case .pdf(let path): return .replica(path: path, content: .pdf)
+        case .review(let id, let title, let format): return .review(id, title: title, format: format)
         // the presenter's own forward decides the URL, so a forwarded source is rewritten before it gets here
         case .forwarded: return nil
         }
@@ -199,11 +212,19 @@ extension AppStore {
                                      canGoBack: page.current?.canGoBack ?? false,
                                      canGoForward: page.current?.canGoForward ?? false,
                                      hidden: slot.session.overlayHidden(slot.pane),
-                                     appliedSeq: appliedSeq, text: Self.textState(page))
+                                     appliedSeq: appliedSeq, text: Self.textState(page, markdown: Self.searchesMarkdown))
     }
 
-    public static func textState(_ page: HtmlOverlay) -> PresentationTextState? {
-        guard page.source.kind == .text else { return nil }
+    /// textState is what a page's viewer reports of its text state; a markdown page or a review has one only where
+    /// `markdown` says this viewer searches it and lists its places.
+    public static func textState(_ page: HtmlOverlay, markdown: Bool = false) -> PresentationTextState? {
+        let kind = markdown ? page.source.viewer : page.source.kind
+        if markdown, kind == .markdown {
+            return PresentationTextState(following: nil, log: nil, query: page.textSearch?.query, revision: page.searchRevision,
+                                         matches: page.textSearch?.matches, current: page.textSearch?.current, wrap: false,
+                                         changes: nil, files: page.textFiles, expand: nil)
+        }
+        guard kind == .text else { return nil }
         return PresentationTextState(following: page.logState?.following, log: page.logState?.report,
                                      query: page.textSearch?.query, revision: page.searchRevision,
                                      matches: page.textSearch?.matches, current: page.textSearch?.current,
@@ -211,8 +232,8 @@ extension AppStore {
                                      expand: page.textExpand ? true : nil)
     }
 
-    /// closeReplicaPages takes down every page `session` shows for its origin: with the stream gone the origin
-    /// has ended them, and nothing could reach it from them.
+    /// closeReplicaPages takes down every page `session` shows for its origin: with the stream gone nothing
+    /// could reach the origin from them.
     func closeReplicaPages(of session: Session) {
         for slot in session.replicaPages {
             // a page companion's own page is the row: its close released it, and closing it again closes the row again
@@ -227,6 +248,9 @@ extension AppStore {
 }
 
 extension Session {
+    /// shownReplicas are the reviews in this session's slots that another machine keeps.
+    public var shownReplicas: [HtmlOverlay] { replicaPages.map(\.page).filter { $0.source.reviewID != nil } }
+
     /// replicaPages are the pages in this session's slots shown for its origin, session-wide first.
     var replicaPages: [(pane: OverlayPane?, page: HtmlOverlay)] {
         let local: OverlayPane? = nil

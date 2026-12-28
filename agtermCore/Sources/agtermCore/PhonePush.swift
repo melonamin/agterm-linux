@@ -193,6 +193,9 @@ public final class PhonePush {
     }
     /// windowOf is the window holding a session; an alert for a session in none is dropped.
     public var windowOf: (UUID) -> UUID? = { _ in nil }
+    /// A host with synchronous visibility checks can drive attempts entirely on its own main loop.
+    public var immediatePaneQuiet: (@MainActor (UUID, UUID) -> Bool)?
+    private var awayTimer: (@MainActor () -> Void)?
     /// paneQuiet is the host's check that nobody views a session's pane; a host whose check waits on I/O does that
     /// off the main actor.
     public var paneQuiet: @MainActor (UUID, UUID) async -> Bool = { _, _ in false }
@@ -245,10 +248,21 @@ public final class PhonePush {
         guard away() else { return waitForAway(session, target: target) }
         guard inFlight < Self.inFlightLimit else { return }
         inFlight += 1
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard let first = target() else { return release() }
-            let quiet = await paneQuiet(session, first.pane)
+        if let immediatePaneQuiet {
+            MainTimer.schedule(after: 0) { [weak self] in
+                guard let self else { return }
+                guard let first = target() else { return release() }
+                checked(immediatePaneQuiet(session, first.pane), first: first)
+            }
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let first = target() else { return release() }
+                checked(await paneQuiet(session, first.pane), first: first)
+            }
+        }
+
+        func checked(_ quiet: Bool, first: Target) {
             guard episodes[session]?.generation == episode, let current = target(), current.pane == first.pane,
                   let window = windowOf(session) else { return release() }
             guard away() else {
@@ -267,24 +281,39 @@ public final class PhonePush {
     /// waitForAway holds `session`'s alert until no Mac is in use, checking every `awayCheck` while any alert waits.
     private func waitForAway(_ session: UUID, target: @escaping @MainActor () -> Target?) {
         episodes[session]?.waitsForAway = target
+        if immediatePaneQuiet != nil { return scheduleAwayCheck() }
         guard awayWatch == nil else { return }
         awayWatch = Task { @MainActor [weak self] in
             while let pause = self?.pause {
                 await pause(Self.awayCheck)
                 guard let self, !Task.isCancelled else { return }
-                let waiting = episodes.compactMap { id, episode in episode.waitsForAway.map { (id, episode.generation, $0) } }
-                if waiting.isEmpty {
+                if !resumeWaiting() {
                     awayWatch = nil
                     return
                 }
-                guard away() else { continue }
-                for (id, _, target) in waiting.sorted(by: { $0.1 < $1.1 }) {
-                    guard inFlight < Self.inFlightLimit else { break }
-                    episodes[id]?.waitsForAway = nil
-                    attempt(id, target: target)
-                }
             }
         }
+    }
+
+    private func scheduleAwayCheck() {
+        guard awayTimer == nil else { return }
+        awayTimer = MainTimer.schedule(after: Double(Self.awayCheck.components.seconds)) { [weak self] in
+            guard let self else { return }
+            awayTimer = nil
+            if resumeWaiting() { scheduleAwayCheck() }
+        }
+    }
+
+    private func resumeWaiting() -> Bool {
+        let waiting = episodes.compactMap { id, episode in episode.waitsForAway.map { (id, episode.generation, $0) } }
+        guard !waiting.isEmpty else { return false }
+        guard away() else { return true }
+        for (id, _, target) in waiting.sorted(by: { $0.1 < $1.1 }) {
+            guard inFlight < Self.inFlightLimit else { break }
+            episodes[id]?.waitsForAway = nil
+            attempt(id, target: target)
+        }
+        return true
     }
 
     /// unblocked is the session's status leaving `blocked`; the episode ends unless a hold remains.
@@ -332,7 +361,7 @@ public final class PhonePush {
         let (book, phones, send) = (book, phones, send)
         Task.detached {
             let sent = await Self.deliver(template, book: book, phones: phones, send: send)
-            await MainActor.run { [weak self] in
+            MainActorHop.enqueue { [weak self] in
                 guard let self else { return }
                 record(target.session, send: id, at: at, question: target.question, sent: sent)
                 release()

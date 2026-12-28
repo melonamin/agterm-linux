@@ -2,10 +2,7 @@ import Foundation
 import Testing
 @testable import agtermCore
 
-/// `AppStore.setRestoreCommand` — the store half of the control channel's `session.restore`. The contract
-/// under test: per-pane tri-state writes to the PERSISTED field only, an eager save so a hook's write
-/// survives a SIGKILL, and no re-save when nothing changed. Split out of AppStoreTests to keep that file
-/// within the line budget.
+/// `AppStore.setRestoreCommand`, the store half of the control channel's `session.restore`.
 @MainActor
 final class AppStoreRestoreTests {
     private let directory: URL
@@ -20,8 +17,6 @@ final class AppStoreRestoreTests {
     }
 
     @Test func setRestoreCommandNeverPopulatesThePendingSlots() {
-        // a write during this run must not execute during this run — only an app-bootstrap restore arms
-        // the pending slots the surface factories consume.
         let store = makeStore()
         let ws = store.addWorkspace(name: "work")
         let session = store.addSession(toWorkspace: ws.id, cwd: "/a")!
@@ -33,6 +28,32 @@ final class AppStoreRestoreTests {
         #expect(session.pendingSplitRestoreCommand == nil)
         #expect(session.takePendingRestoreOverride(pane: .left) == nil)
         #expect(session.takePendingRestoreOverride(pane: .right) == nil)
+    }
+
+    // an unpinned hidden split kept its capture and creation command after `--none` answered ok
+    @Test func aPinStopsWhatAnUnpinnedRestoredSplitWasAboutToRun() {
+        let store = makeStore()
+        let saved = SessionSnapshot(id: UUID(), customName: nil, cwd: "/a", isSplit: false, hasSplit: true,
+                                    splitForegroundCommand: ["htop"], splitInitialCommand: "tail -f /var/log/x")
+        store.restore(from: Snapshot(workspaces: [WorkspaceSnapshot(id: UUID(), name: "work", sessions: [saved])]),
+                      launchRestore: true)
+
+        #expect(store.setRestoreCommand("", pane: .right, forSession: saved.id))
+
+        #expect(store.session(withID: saved.id)?.takePendingRestoreOverride(pane: .right)?.isEmpty == true)
+    }
+
+    // undo turned a waiting plain shell back into the split's creation command
+    @Test func undoingACloseKeepsAPaneWaitingForAPlainShell() throws {
+        let store = makeStore()
+        let ws = store.addWorkspace(name: "work")
+        let session = try #require(store.addSession(toWorkspace: ws.id, cwd: "/a"))
+        session.pendingSplitRestoreCommand = ""
+
+        #expect(store.softCloseSession(session.id, grace: 60))
+        #expect(store.undoPendingClose(try #require(store.pendingCloseSummary?.id)))
+
+        #expect(session.takePendingRestoreOverride(pane: .right)?.isEmpty == true)
     }
 
     @Test func softClosedSessionUndoneWithinGraceHasNothingPending() throws {

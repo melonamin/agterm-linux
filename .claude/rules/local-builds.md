@@ -120,6 +120,10 @@ paths:
   After an agent-browser update, the next call restarts its daemon (`Daemon version mismatch detected, restarting...`)
   and drops the login.
   Computer use cannot do it: it grants browsers view-only access.
+- After an upload, wait for `Ready to Submit` under the version's own heading on the TestFlight builds page: a
+  processed build leaves the Build Uploads table, so a wait on its `Processing` row there never ends.
+  Then Add Group on that build ▸ `Beta testers` opens What to Test, and Submit for Review there finishes it.
+  What to Test is an editable `div`, not a `textarea`: `agent-browser fill` works on its snapshot ref only.
 - A TestFlight upload (`-exportArchive` with method `app-store-connect`, destination `upload`) runs with
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`: Homebrew's `rsync` earlier in PATH fails the export with `Copy failed`.
   `Failed to Use Accounts` with Xcode ▸ Settings ▸ Accounts signed in means the command line sees no account
@@ -145,5 +149,7 @@ paths:
   newer than it answers "too old". Give the fixture a `ForceCommand` script that prepends the Debug bundle's
   `Contents/MacOS` and runs `"$SSH_ORIGINAL_COMMAND"` with `/bin/sh -c`; a running phone link keeps the old config
   until the app reconnects.
+  `phone pair` refuses an sshd with `ForceCommand`: pair against a copy of the config without it, then restart sshd
+  with the full config.
 - Before creating the sessions the phone should open, run the Debug `agtermctl restore mode live --socket
   <state>/agterm.sock` and relaunch: a Mac host must be in Live mode, and a pane joins zmx only when it is created.

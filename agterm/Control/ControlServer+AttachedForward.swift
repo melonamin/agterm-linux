@@ -5,7 +5,8 @@ import agtermCore
 /// from a worker, so the accept thread never waits on ssh and an origin that is this Mac cannot deadlock it.
 enum AttachedPlan: Sendable {
     /// attaches is the forward's own `attachesPane`, false for a restart of a pane this window does not lay out.
-    case forward(AttachedForward, origin: AttachedOrigin, row: UUID, then: AttachedFollowUp, attaches: Bool)
+    /// relayed marks a request another Mac sent here, whose user picked any pane there.
+    case forward(AttachedForward, origin: AttachedOrigin, row: UUID, then: AttachedFollowUp, attaches: Bool, relayed: Bool = false)
     case terminate(TerminatePlan)
 }
 
@@ -45,7 +46,8 @@ extension ControlServer {
     func attachedRoute(_ request: ControlRequest) -> RemoteRoute? {
         if request.cmd == .sessionTerminate { return terminateRoute(request) }
         let forwarded: Set<Command> = [.sessionRestart, .zmxKill, .zmxKillPane, .sessionCompanionConvert, .sessionCompanionMove,
-                                       .sessionCompanionPromote, .sessionDuplicate, .sessionSplit, .sessionSplitClose, .sessionScratch, .sessionRestore]
+                                       .sessionCompanionPromote, .sessionDuplicate, .sessionSplit, .sessionSplitClose, .sessionSplitClosePane,
+                                       .sessionScratch, .sessionRestore]
         // a request the command's own checks refuse goes on to the dispatcher, which answers it in its own words
         guard forwarded.contains(request.cmd), !ControlDispatcher.refusesArguments(request) else { return nil }
         // zmx.kill refuses `active` itself; resolving it here would aim the kill at whatever is in front
@@ -53,6 +55,8 @@ extension ControlServer {
            request.target == "active" || request.args?.window == "active" { return nil }
         guard case .success(let (store, id)) = resolver.resolveSessionTarget(request.target, window: request.args?.window),
               let row = store.session(withID: id), let origin = AttachedOrigin(row) else { return nil }
+        // no split here is the idempotent ok the command gives a local session
+        if request.cmd == .sessionSplitClose, !row.hasSplit { return nil }
         if request.cmd == .sessionScratch, let refusal = originScratchRefusal(row, origin: origin) {
             return .refused(ControlResponse(ok: false, error: refusal))
         }
@@ -62,7 +66,8 @@ extension ControlServer {
         case .failure(let refusal): return .refused(ControlResponse(ok: false, error: refusal.message))
         case .success(let (forward, then)):
             let attaches = forward.attachesPane && restartedPaneIsMounted(request, row: row, origin: origin)
-            return .attached(.forward(forward, origin: origin, row: id, then: then, attaches: attaches))
+            return .attached(.forward(forward, origin: origin, row: id, then: then, attaches: attaches,
+                                      relayed: request.args?.attachPending == true))
         }
     }
 
@@ -113,6 +118,17 @@ extension ControlServer {
         return layout.scratchShown == nil ? "the agterm on \(origin.host) is too old to show its scratch here" : nil
     }
 
+    /// missingPaneRefusal is why a pane closed here cannot come back: without a layout from the origin, it would answer
+    /// and nothing would show.
+    private func missingPaneRefusal(_ row: Session, origin: AttachedOrigin) -> String? {
+        let state = row.remotePresentation
+        switch state?.connection {
+        case .connected where state?.layout != nil: return nil
+        case .connected, .unsupported: return "the agterm on \(origin.host) is too old to bring its split back here"
+        default: return "the session on \(origin.host) is not connected; its split did not come back"
+        }
+    }
+
     /// AttachedRefusal is why a request on an attached row is refused before anything is sent.
     struct AttachedRefusal: Error {
         let message: String
@@ -142,9 +158,23 @@ extension ControlServer {
         case .sessionDuplicate:
             return .success((.duplicate(after: session, cwd: row.focusedCwd), .attachAfter))
         case .sessionSplit:
-            return .success((.split(session: session, mode: args?.mode ?? "toggle", axis: args?.axis), .none))
+            let mode = splitMode(args, row: row)
+            if mode == ControlToggleMode.on.rawValue, library.store(forSession: row.id)?.missesOriginPane(forSession: row.id) == true,
+               let refusal = missingPaneRefusal(row, origin: origin) {
+                return .failure(AttachedRefusal(message: refusal))
+            }
+            return .success((.split(session: session, mode: mode, axis: args?.axis), .none))
         case .sessionSplitClose:
-            return .success((.closeSplit(session: session), .none))
+            return originPane(ControlArgs(pane: "right"), of: row, origin: origin, token: .strict).map {
+                (.closeSplit(session: session, paneID: $0.token), .none)
+            }
+        case .sessionSplitClosePane:
+            guard row.hasSplit else {
+                return .failure(AttachedRefusal(message: AppStore.closePaneRefusal(args?.paneID ?? "")))
+            }
+            return originPane(args, of: row, origin: origin, token: .strict).map {
+                (.closeSplit(session: session, paneID: $0.token), .none)
+            }
         case .sessionScratch:
             return .success((.scratch(session: session, mode: args?.mode ?? "toggle", command: args?.command),
                              args?.follow == true ? .select : .none))
@@ -255,9 +285,25 @@ extension ControlServer {
         switch plan {
         case .terminate(let terminate):
             return await runTerminate(terminate)
-        case .forward(let forward, let origin, let row, let then, let attaches):
+        case .forward(let forward, let origin, let row, let then, let attaches, let relayed):
+            let choosesPane = relayed ? nil : choiceByHiding(forward, row: row)
+            let expected = expectSplit(forward, row: row, leads: !relayed)
             let outcome = await runOnOrigin(forward, origin: origin, attaches: attaches)
-            guard case .done(let reply) = outcome else { return Self.failure(outcome) }
+            guard case .done(let reply) = outcome else {
+                if let expected { library.store(forSession: row)?.dropExpectedSplit(expected, forSession: row) }
+                return Self.failure(outcome)
+            }
+            if reply.ok {
+                choosesPane?()
+                if case .split(_, ControlToggleMode.off.rawValue, _) = forward { library.store(forSession: row)?.applyMissedHide(forSession: row) }
+            }
+            if let expected, let store = library.store(forSession: row), let layout = store.grantExpectedSplit(expected, forSession: row) {
+                applyOriginLayout(layout, to: row, in: store)
+            }
+            if let expected, let store = library.store(forSession: row), store.missesOriginPane(forSession: row),
+               !store.awaitsSplit(expected, forSession: row) {
+                return ControlResponse(ok: false, error: "the connection to \(origin.host) dropped; its split did not come back here")
+            }
             let response = await follow(then, reply: reply, origin: origin, row: row, recordsHistory: recordsHistory)
             if reply.ok, let pane = response.result?.restart.flatMap({ UUID(uuidString: $0.paneID) }) {
                 leadRestartedPane(pane, session: row)
@@ -266,12 +312,41 @@ extension ControlServer {
         }
     }
 
+    /// applyOriginLayout applies `layout` to `row` and focuses the split it brought, if this Mac asked for it.
+    func applyOriginLayout(_ layout: PresentationLayout, to row: UUID, in store: AppStore) {
+        let requested = store.session(withID: row)?.remotePresentation?.splitRequested == true
+        agtermApp.applyRemoteLayout(layout, store: store, sessionID: row, attach: self)
+        guard requested, let session = store.session(withID: row), session.isSplit,
+              session.remotePresentation?.splitRequested == false else { return }
+        actions.focusRequestedSplit(session)
+    }
+
     private func runOnOrigin(_ forward: AttachedForward, origin: AttachedOrigin, attaches: Bool) async -> AttachedOutcome {
         guard let result = await runRemoteControl(host: origin.host, arguments: forward.words, operands: forward.operands,
                                               attaching: attaches) else {
             return .refused("invalid host")
         }
         return forward.outcome(of: result, host: origin.host)
+    }
+
+    /// splitMode is the mode sent to the origin. A toggle goes as what it does to the split shown here, since the origin's
+    /// own can differ: one it hid, or one it opened that this Mac has not heard of. An unknown mode is left for it to refuse.
+    private func splitMode(_ args: ControlArgs?, row: Session) -> String {
+        guard ControlToggleMode.parse(args?.mode) == .toggle else { return args?.mode ?? "toggle" }
+        let hides = row.isSplit && (args?.axis == nil || args?.axis == row.splitAxis.rawValue)
+        return (hides ? ControlToggleMode.off : .on).rawValue
+    }
+
+    /// choiceByHiding is `Session.choiceByHiding` for a `forward` that hides the row's shown split, nil for any other.
+    private func choiceByHiding(_ forward: AttachedForward, row: UUID) -> (@MainActor () -> Void)? {
+        guard case .split(_, ControlToggleMode.off.rawValue, _) = forward else { return nil }
+        return library.store(forSession: row)?.session(withID: row)?.choiceByHiding()
+    }
+
+    /// expectSplit notes a `forward` that asks for a split the row does not show, nil for any other.
+    private func expectSplit(_ forward: AttachedForward, row: UUID, leads: Bool) -> UUID? {
+        guard case .split(_, let mode, _) = forward, let mode = ControlToggleMode.parse(mode), mode != .off else { return nil }
+        return library.store(forSession: row)?.expectSplit(forSession: row, leads: leads)
     }
 
     private static func failure(_ outcome: AttachedOutcome) -> ControlResponse {
@@ -361,13 +436,15 @@ extension ControlServer {
                 failures.append(Self.failure(outcome).error ?? "the terminate failed on \(group.origin.host)")
                 continue
             }
-            closed += closeAttachedRows(ended: Set(reply.result?.closed ?? group.sessions), origin: group.origin)
+            let undoID = reply.result?.undoable == true && plan.window != nil ? reply.result?.undoID : nil
+            let rows = closeAttachedRows(ended: Set(reply.result?.closed ?? group.sessions), origin: group.origin, keepsReviews: undoID != nil)
+            closed += rows.closed
             if group.sessions.count == 1, let recentID = reply.result?.recentID {
                 library.noteOriginRecentID(recentID, host: group.origin.host, sessionID: group.sessions[0])
             }
-            if reply.result?.undoable == true, let undoID = reply.result?.undoID, let window = plan.window {
+            if let undoID, let window = plan.window {
                 library.noteAttachedUndo(AttachedUndo(host: group.origin.host, undoID: undoID, sessions: reply.result?.closed ?? group.sessions,
-                                                      initiated: plan.initiated), window: window)
+                                                      initiated: plan.initiated, reviewHolds: rows.reviewHolds), window: window)
             }
             if plan.undoable { undoable = (undoable ?? true) && reply.result?.undoable == true }
         }
@@ -380,23 +457,31 @@ extension ControlServer {
     }
 
     /// closeAttachedRows closes every row here showing a session `origin` reports it ended, in any window, and no other.
-    private func closeAttachedRows(ended: Set<String>, origin: AttachedOrigin) -> [String] {
+    /// With `keepsReviews` their open reviews stay open for an undo, and their holds are answered.
+    private func closeAttachedRows(ended: Set<String>, origin: AttachedOrigin, keepsReviews: Bool) -> (closed: [String], reviewHolds: [UUID]) {
         var rows: [ObjectIdentifier: (store: AppStore, ids: Set<UUID>)] = [:]
+        var holds: [UUID] = []
         for row in library.allOpenSessions() {
             guard let shown = AttachedOrigin(row), shown.shares(origin), ended.contains(shown.session),
                   let store = library.store(forSession: row.id) else { continue }
             rows[ObjectIdentifier(store), default: (store, [])].ids.insert(row.id)
+            if keepsReviews { holds += library.keepAttachedReviews(of: row, in: store) }
         }
-        return rows.values.flatMap { $0.store.closeExactly($0.ids) }.map(\.uuidString)
+        return (rows.values.flatMap { $0.store.closeExactly($0.ids) }.map(\.uuidString), holds)
     }
 }
 
 extension ControlServer: RemoteAttachLines {
-    /// paneAttach never claims the lead: the pane was added on the origin, whose surface keeps it until a key here.
     func paneAttach(_ origin: RemoteBinding.Origin, daemon: String, local: UUID) -> String {
-        let lead = ZmxLeadAttachment(claim: false)
+        paneAttach(origin, daemon: daemon, local: local, claim: false)
+    }
+
+    /// paneAttach claims the lead only for a split asked for here: the origin's surface keeps one added there until a
+    /// key here.
+    func paneAttach(_ origin: RemoteBinding.Origin, daemon: String, local: UUID, claim: Bool) -> String {
+        let lead = ZmxLeadAttachment(claim: claim)
         guard let line = try? RemoteSession.attachPaneCommand(host: origin.host, endpoint: origin.endpoint, daemon: daemon,
-                                                              session: origin.sessionName, pane: .right, lead: lead) else {
+                                                              session: origin.sessionName, pane: .right, lead: lead, awaitsDaemon: true) else {
             return Self.unaddressable(origin.host, what: "pane")
         }
         ZmxLeadBook.shared.begin(lead, pane: local)
@@ -408,10 +493,13 @@ extension ControlServer: RemoteAttachLines {
         scratchAttach(origin, daemon: daemon, local: local, reclaim: nil)
     }
 
+    /// A Mac origin publishes its scratch before starting it. agterm-server's scratch runs first, and one lost with its
+    /// host never starts again, so that one is not waited for.
     func scratchAttach(_ origin: RemoteBinding.Origin, daemon: String, local: UUID, reclaim: String?) -> String {
         let lead = ZmxLeadAttachment(claim: false, reclaim: reclaim)
         guard let line = try? RemoteSession.attachPaneCommand(host: origin.host, endpoint: origin.endpoint, daemon: daemon,
-                                                              session: "scratch", pane: .left, lead: lead) else {
+                                                              session: "scratch", pane: .left, lead: lead,
+                                                              awaitsDaemon: !ZmxSupport.isScratchDaemonName(daemon)) else {
             return Self.unaddressable(origin.host, what: "scratch")
         }
         ZmxLeadBook.shared.begin(lead, pane: local)

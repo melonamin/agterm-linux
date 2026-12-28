@@ -2,7 +2,8 @@ import Foundation
 import Observation
 
 /// RemoteSessionPlacement is where `RemoteOperation.moveSession` puts a session: another workspace, beside an
-/// anchor session, or one step within its own workspace (`up`, `down`, `top`, `bottom`).
+/// anchor session, or one step within its own workspace (`up`, `down`, `top`, `bottom`). A new workspace takes only
+/// `after` and `before`, naming a workspace.
 public enum RemoteSessionPlacement: Equatable, Sendable {
     case workspace(UUID)
     case after(UUID)
@@ -111,7 +112,8 @@ public enum RemoteOperation: Equatable, Sendable {
     case setSplit(UUID, shown: Bool, axis: String?)
     /// setScratch shows or hides the server's scratch; a command replaces the one there is with a scratch running it.
     case setScratch(UUID, shown: Bool, command: String? = nil)
-    case closeSplit(UUID)
+    /// closeSplit ends the right pane, or the one of two panes `paneID` names.
+    case closeSplit(UUID, paneID: String? = nil)
     case swap(UUID)
     case renameSession(UUID, name: String)
     case moveSession(UUID, to: RemoteSessionPlacement)
@@ -126,8 +128,8 @@ public enum RemoteOperation: Equatable, Sendable {
     case setTint(UUID, ControlTintUpdate)
     case setWorkspaceFlag(UUID, on: Bool)
     case setWorkspaceTint(UUID, ControlTintUpdate)
-    /// newWorkspace starts collapsed on this Mac when `collapsed` is set; folds are each Mac's own.
-    case newWorkspace(name: String?, collapsed: Bool = false, tint: SidebarTint? = nil)
+    /// newWorkspace starts collapsed on this Mac when `collapsed` is set; folds are each Mac's own. A nil placement appends.
+    case newWorkspace(name: String?, collapsed: Bool = false, tint: SidebarTint? = nil, placement: RemoteSessionPlacement? = nil)
     case renameWorkspace(UUID, name: String)
     case deleteWorkspace(UUID)
     case moveWorkspace(UUID, to: String)
@@ -186,7 +188,7 @@ public enum RemoteOperation: Equatable, Sendable {
     public var target: RemoteOperationTarget? {
         switch self {
         case .newSession(let workspace, _, _): .workspace(workspace)
-        case .newCompanion(let id, _), .newPage(let id, _, _), .setSplit(let id, _, _), .setScratch(let id, _, _), .closeSplit(let id), .swap(let id),
+        case .newCompanion(let id, _), .newPage(let id, _, _), .setSplit(let id, _, _), .setScratch(let id, _, _), .closeSplit(let id, _), .swap(let id),
              .renameSession(let id, _), .moveSession(let id, _), .closeSession(let id, _), .setFlag(let id, _), .setTint(let id, _), .restart(let id, _, _),
              .duplicateCompanion(let id), .convertCompanion(let id), .moveCompanion(let id, _, _), .promoteCompanion(let id, _),
              .killDaemon(let id, _, _): .session(id)
@@ -222,12 +224,13 @@ public enum RemoteOperation: Equatable, Sendable {
     }
 
     /// attachesPane is whether the operation can start a program in a pane this Mac attaches, so the server holds it
-    /// for the attach; an operation that starts only a plain shell needs no hold.
+    /// for the attach; an operation that starts only a plain shell needs no hold. A reopen asks a Mac to start the
+    /// hidden splits it brings back.
     var attachesPane: Bool {
         switch self {
         case .newSession(_, _, let shell), .newSessionInNamedWorkspace(_, _, let shell), .newCompanion(_, let shell):
             shell.command != nil
-        case .restart, .duplicateCompanion: true
+        case .restart, .duplicateCompanion, .reopenRecent: true
         case .setScratch(_, let shown, let command): shown && command != nil
         default: false
         }
@@ -253,7 +256,8 @@ public enum RemoteOperation: Equatable, Sendable {
             ["session", "split", "visibility", shown ? "on" : "off", "--target", id.uuidString] + (axis.map { ["--axis", $0] } ?? [])
         case .setScratch(let id, let shown, let command):
             ["session", "scratch", shown ? "on" : "off", "--target", id.uuidString] + (command.map { ["--command=" + $0] } ?? [])
-        case .closeSplit(let id): ["session", "split", "close", "--target", id.uuidString]
+        case .closeSplit(let id, let paneID):
+            ["session", "split", "close", "--target", id.uuidString] + (paneID.map { ["--pane-id", $0] } ?? [])
         case .swap(let id): ["session", "swap", "--target", id.uuidString]
         case .renameSession(let id, _): ["session", "rename", "--target", id.uuidString]
         case .moveSession(let id, let placement): ["session", "move", "--target", id.uuidString] + placement.words
@@ -269,7 +273,8 @@ public enum RemoteOperation: Equatable, Sendable {
         case .setTint(let id, let update): ["session", "tint"] + update.words + ["--target", id.uuidString]
         case .setWorkspaceFlag(let id, let on): ["workspace", "flag", on ? "on" : "off", "--target", id.uuidString]
         case .setWorkspaceTint(let id, let update): ["workspace", "tint"] + update.words + ["--target", id.uuidString]
-        case .newWorkspace(_, let collapsed, let tint): ["workspace", "new"] + (collapsed ? ["--collapsed"] : []) + (tint?.creationWords ?? [])
+        case .newWorkspace(_, let collapsed, let tint, let placement):
+            ["workspace", "new"] + (collapsed ? ["--collapsed"] : []) + (placement?.words ?? []) + (tint?.creationWords ?? [])
         case .renameWorkspace(let id, _): ["workspace", "rename", "--target", id.uuidString]
         case .deleteWorkspace(let id): ["workspace", "delete", "--target", id.uuidString]
         case .moveWorkspace(let id, let step): ["workspace", "move", "--target", id.uuidString, "--to", step]
@@ -289,7 +294,7 @@ public enum RemoteOperation: Equatable, Sendable {
     var operands: [String] {
         switch self {
         case .renameSession(_, let name), .renameWorkspace(_, let name): [name]
-        case .newWorkspace(let name, _, _): name.map { [$0] } ?? []
+        case .newWorkspace(let name, _, _, _): name.map { [$0] } ?? []
         case .moveSession(_, .workspace(let workspace)), .moveSessions(_, .workspace(let workspace)),
              .promoteCompanion(_, .workspace(let workspace)): [workspace.uuidString]
         case .reopenRecent(let id?): [id]
@@ -331,11 +336,14 @@ public struct PreparedRemoteOperation: Equatable, Sendable {
     let panes: [UUID]?
     /// scratch is the session's scratch identity, or `none`, when the operation replaces it.
     let scratch: String?
-    /// selection is the window's selected row when the operation was asked for.
-    let selection: UUID?
+    /// choice is the window's selected row, target and filter when the operation was asked for.
+    let choice: WorkspaceChoice?
     /// attachesPane is the operation's own, false for a restart of a pane this window does not lay out, which no
     /// terminal would attach to release.
     let attachesPane: Bool
+    /// choosesPane is false for a request relayed from another Mac or with `--attach-pending`: a hide records no pane and
+    /// a new split takes no focus here.
+    public var choosesPane = true
 }
 
 /// RemotePreparation is `RemoteCatalogActions.prepare`'s answer: an operation ready to send, or the refusal to report.
@@ -374,6 +382,8 @@ public final class RemoteCatalogActions {
         let sent: CatalogPosition
         let order: Int
         var state: State
+        /// choosesPane records the pane a hide left on screen, once the server applied it.
+        var choosesPane: (@MainActor () -> Void)?
 
         var holdsRepeat: Bool {
             switch state {
@@ -396,6 +406,7 @@ public final class RemoteCatalogActions {
     @ObservationIgnored private let runner: RemoteCatalogClient.Runner
     @ObservationIgnored private let restartRunner: RemoteCatalogClient.Runner
     @ObservationIgnored private let pool: SshConnectionPool?
+    @ObservationIgnored private let automaticLookups: Bool
     private var entries: [String: Entry] = [:] {
         didSet { onChange?() }
     }
@@ -418,11 +429,12 @@ public final class RemoteCatalogActions {
     /// `restartRunner` sends a pane restart, whose reply waits on the far pane's attach, its kill and its new shell;
     /// nil sends it through `runner`.
     public init(mirror: RemoteCatalogMirror, runner: @escaping RemoteCatalogClient.Runner, pool: SshConnectionPool? = nil,
-                restartRunner: RemoteCatalogClient.Runner? = nil) {
+                restartRunner: RemoteCatalogClient.Runner? = nil, automaticLookups: Bool = true) {
         self.mirror = mirror
         self.runner = runner
         self.restartRunner = restartRunner ?? runner
         self.pool = pool
+        self.automaticLookups = automaticLookups
         mirror.onCatalogMoved = { [weak self] snapshot in self?.catalogMoved(snapshot: snapshot) }
     }
 
@@ -478,7 +490,7 @@ public final class RemoteCatalogActions {
             attaches = OverlayPane(rawValue: pane.rawValue).map { row?.rendersPane($0) == true } ?? false
         }
         return .ready(PreparedRemoteOperation(operation: operation, sent: CatalogPosition(epoch: catalog.epoch, rev: catalog.rev),
-                                              panes: panes, scratch: scratch, selection: mirror.selectedSessionID,
+                                              panes: panes, scratch: scratch, choice: mirror.workspaceChoice,
                                               attachesPane: attaches))
     }
 
@@ -498,7 +510,11 @@ public final class RemoteCatalogActions {
         if let scratch = prepared.scratch { words += ["--expect-scratch", scratch] }
         let opID = UUID().uuidString
         nextOrder += 1
-        entries[opID] = Entry(opID: opID, operation: operation, sent: prepared.sent, order: nextOrder, state: .sending)
+        var entry = Entry(opID: opID, operation: operation, sent: prepared.sent, order: nextOrder, state: .sending)
+        if prepared.choosesPane, case .setSplit(let id, false, _) = operation {
+            entry.choosesPane = mirror.store?.session(withID: id)?.choiceByHiding()
+        }
+        entries[opID] = entry
         let newSplit = operation.newSplit(in: mirror.store)
         // read before the request: the offer can expire while an undo it allowed is in flight
         let undone = if case .undoClose(let undoID) = operation { undoRows[undoID] ?? [] } else { [UUID]() }
@@ -520,12 +536,13 @@ public final class RemoteCatalogActions {
             return ControlResponse(ok: false, error: "no connection to \(host)")
         case .reply(let reply) where reply.result?.receipt?.opID == opID:
             settle(opID, reply.result?.receipt)
-            if reply.ok { claimLead(operation.claimedRows(reply.result) + undone, newSplit: newSplit) }
+            if reply.ok { claimLead(operation.claimedRows(reply.result) + undone, newSplit: newSplit, rev: reply.result?.receipt?.rev, focuses: prepared.choosesPane) }
             if selectingCreated, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)) {
-                mirror.selectWhenShown(id, from: prepared.selection, recordsHistory: recordsHistory)
+                mirror.selectWhenShown(id, from: prepared.choice?.selection, recordsHistory: recordsHistory)
             }
-            if case .newWorkspace(_, true, _) = operation, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)) {
-                mirror.collapseWhenShown(id)
+            if case .newWorkspace(_, let collapsed, _, _) = operation, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)) {
+                if collapsed { mirror.collapseWhenShown(id) } else if let asked = prepared.choice { mirror.adoptWhenShown(id, since: asked) }
+                await untilShown(workspace: id)
             }
             if reply.ok, reply.result?.undoable == true, let undoID = reply.result?.undoID {
                 noteUndo(undoID, rows: reply.result?.closed?.compactMap(UUID.init(uuidString:)) ?? [])
@@ -537,6 +554,99 @@ public final class RemoteCatalogActions {
         }
     }
 
+    /// Callback transport entry point for GLib hosts. It mirrors the async operation path without scheduling work on
+    /// Swift's main-actor executor, which the GTK main loop does not drain.
+    public func send(_ prepared: PreparedRemoteOperation, selectingCreated: Bool = false, recordsHistory: Bool = true,
+                     launch: @escaping @MainActor ([String], @escaping @MainActor (RemoteCommandResult) -> Void) -> Void,
+                     completion: @escaping @MainActor (ControlResponse) -> Void) {
+        let operation = prepared.operation
+        guard !stopped, mirror.state == .connected else { return completion(ControlResponse(ok: false, error: "\(host) is not connected")) }
+        guard !entries.values.contains(where: { $0.operation.key == operation.key && $0.holdsRepeat }) else {
+            return completion(ControlResponse(ok: false, error: "\(operation.label) is still pending on \(host)"))
+        }
+        var words = operation.words
+        if let panes = prepared.panes { words += ["--expect-panes", panes.map(\.uuidString).joined(separator: ",")] }
+        if let scratch = prepared.scratch { words += ["--expect-scratch", scratch] }
+        let opID = UUID().uuidString
+        nextOrder += 1
+        entries[opID] = Entry(opID: opID, operation: operation, sent: prepared.sent, order: nextOrder, state: .sending)
+        let newSplit = operation.newSplit(in: mirror.store)
+        let undone = if case .undoClose(let undoID) = operation { undoRows[undoID] ?? [] } else { [UUID]() }
+        let requestWords = words + ["--op-id", opID, "--epoch", prepared.sent.epoch]
+        let finish: @MainActor (RemoteCommandResult) -> Void = { [weak self] result in
+            guard let self else { return }
+            let outcome = Self.outcome(result)
+            if prepared.attachesPane, case .refusedArguments = outcome {
+                guard let argv = try? RemoteSession.controlCommand(host: self.host, arguments: requestWords,
+                                                                     operands: operation.operands,
+                                                                     controlPath: nil) else { return completion(ControlResponse(ok: false, error: "no connection to \(self.host)")) }
+                return launch(argv) { [weak self] retry in
+                    self?.finishCallback(retry, operation: operation, prepared: prepared, opID: opID,
+                                         selectingCreated: selectingCreated, recordsHistory: recordsHistory,
+                                         newSplit: newSplit, undone: undone, completion: completion)
+                }
+            }
+            self.finishCallback(result, operation: operation, prepared: prepared, opID: opID, selectingCreated: selectingCreated,
+                                recordsHistory: recordsHistory, newSplit: newSplit, undone: undone, completion: completion)
+        }
+        let sendWords = requestWords + (prepared.attachesPane ? ["--attach-pending"] : [])
+        guard let argv = try? RemoteSession.controlCommand(host: host, arguments: sendWords, operands: operation.operands,
+                                                            controlPath: nil) else { return completion(ControlResponse(ok: false, error: "no connection to \(host)")) }
+        launch(argv, finish)
+    }
+
+    // SwiftLint counts this callback context as parameters because the Linux callback transport preserves the
+    // host-free async result shape. Keep the bridge explicit at this boundary.
+    // swiftlint:disable:next function_parameter_count
+    private func finishCallback(_ result: RemoteCommandResult, operation: RemoteOperation, prepared: PreparedRemoteOperation,
+                                opID: String, selectingCreated: Bool, recordsHistory: Bool, newSplit: UUID?, undone: [UUID],
+                                completion: @escaping @MainActor (ControlResponse) -> Void) {
+        let outcome = Self.outcome(result)
+        if let what = Self.tooOld(outcome, for: operation) {
+            entries[opID] = nil
+            return completion(ControlResponse(ok: false, error: "the \(mirror.originIsMac ? "agterm" : "agterm-server") on \(host) is too old for \(what)"))
+        }
+        switch outcome {
+        case .reply(let reply) where reply.result?.receipt?.opID == opID:
+            settle(opID, reply.result?.receipt)
+            if reply.ok { claimLead(operation.claimedRows(reply.result) + undone, newSplit: newSplit, rev: reply.result?.receipt?.rev, focuses: prepared.choosesPane) }
+            if selectingCreated, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)) {
+                mirror.selectWhenShown(id, from: prepared.choice?.selection, recordsHistory: recordsHistory)
+            }
+            if case .newWorkspace(_, let collapsed, _, _) = operation, reply.ok, let id = reply.result?.id.flatMap(UUID.init(uuidString:)), collapsed {
+                mirror.collapseWhenShown(id)
+            }
+            if reply.ok, reply.result?.undoable == true, let undoID = reply.result?.undoID {
+                noteUndo(undoID, rows: reply.result?.closed?.compactMap(UUID.init(uuidString:)) ?? [])
+            }
+            completion(reply)
+        case .notSent:
+            entries[opID] = nil
+            completion(ControlResponse(ok: false, error: "no connection to \(host)"))
+        case .reply, .lost, .refusedArguments:
+            settle(opID, nil)
+            completion(ControlResponse(ok: false, error: "\(host) did not answer \(operation.label); its outcome is unknown until \(host) can be asked"))
+        }
+    }
+
+    private static func outcome(_ result: RemoteCommandResult) -> Outcome {
+        if result.status == 64, result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .refusedArguments }
+        guard let reply = try? JSONDecoder().decode(ControlResponse.self, from: Data(result.stdout.utf8)) else { return .lost }
+        return .reply(reply)
+    }
+
+    /// untilShown holds a create's answer until the window shows the workspace, so the next command can name it or land
+    /// in it. The reply can come before the catalog change; a late one is answered as created without it.
+    private func untilShown(workspace id: UUID) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            // GTK hosts observe catalog changes on the same GLib turn. A short seam hop is sufficient here and keeps
+            // this shared code independent of Swift's main-actor executor.
+            MainTimer.schedule(after: 0.01) { continuation.resume() }
+        }
+    }
+
+    private static let showLimit: Duration = .seconds(5)
+
     /// takeUndo removes and answers the newest undo id whose grace can still be running on the server.
     public func takeUndo() -> String? {
         undoIDs.popLast()
@@ -545,8 +655,7 @@ public final class RemoteCatalogActions {
     private func noteUndo(_ undoID: String, rows: [UUID]) {
         undoIDs = Array((undoIDs + [undoID]).suffix(Self.undoDepth))
         undoRows[undoID] = rows
-        Task { @MainActor [weak self, grace = undoGrace] in
-            try? await Task.sleep(for: .seconds(grace))
+        MainTimer.schedule(after: undoGrace) { [weak self] in
             self?.undoIDs.removeAll { $0 == undoID }
             self?.undoRows[undoID] = nil
         }
@@ -554,9 +663,9 @@ public final class RemoteCatalogActions {
 
     /// claimLead takes the lead of what an operation this Mac sent brought into the window: rows it created, reopened
     /// or undid, and a split that did not exist when it was sent.
-    private func claimLead(_ rows: [UUID], newSplit: UUID?) {
+    private func claimLead(_ rows: [UUID], newSplit: UUID?, rev: Int?, focuses: Bool) {
         rows.forEach(mirror.claimLeadWhenShown)
-        if let newSplit { mirror.claimSplitWhenShown(newSplit) }
+        if let newSplit { mirror.claimSplitWhenShown(newSplit, rev: rev, focuses: focuses) }
     }
 
     /// listRecent answers the window's Recent Closed. A Mac window's comes from its catalog, which lists only that
@@ -620,6 +729,8 @@ public final class RemoteCatalogActions {
         case .applied:
             // a marker answered before its command finished carries no revision; ask again later
             guard let rev = receipt.rev else { return settle(opID, nil) }
+            entry.choosesPane?()
+            entry.choosesPane = nil
             let target = CatalogPosition(epoch: receipt.epoch, rev: rev)
             guard let catalog = mirror.catalog else { return }
             if catalog.epoch == target.epoch {
@@ -657,7 +768,7 @@ public final class RemoteCatalogActions {
     /// startLookups asks about every lost reply once per round. A reply lost while a batch runs joins it; a `round`
     /// (a new snapshot) asks about every one again after it, so a lookup that failed is retried only then.
     private func startLookups(round: Bool = false) {
-        guard !stopped, mirror.state == .connected, entries.values.contains(where: { $0.state == .lookup }) else { return }
+        guard automaticLookups, !stopped, mirror.state == .connected, entries.values.contains(where: { $0.state == .lookup }) else { return }
         guard lookupTask == nil else {
             lookupAgain = true
             lookupRound = lookupRound || round
@@ -690,10 +801,26 @@ public final class RemoteCatalogActions {
         return asked
     }
 
-    // what an origin too old for `operation` lacks: its own command, or a page row flag its CLI refused;
-    // an older running server can silently ignore --accept-files, so only a CLI refusal settles that case
+    /// Lost operations exposed for callback-driven Linux transports, which perform their own GLib-safe SSH launch.
+    public var pendingLookups: [String: [String]] {
+        guard !stopped, mirror.state == .connected else { return [:] }
+        return Dictionary(uniqueKeysWithValues: entries.values.filter { $0.state == .lookup }.map { entry in
+            (entry.opID, ["catalog", "op", entry.opID, "--epoch", entry.sent.epoch, "--rev", String(entry.sent.rev)]
+                + (mirror.originWindow.map { ["--window", $0.uuidString] } ?? []))
+        })
+    }
+
+    public func acceptLookup(_ result: RemoteCommandResult, operation opID: String) {
+        guard case .reply(let reply) = Self.outcome(result), let receipt = reply.result?.receipt,
+              receipt.opID == opID, entries[opID]?.state == .lookup else { return }
+        settle(opID, receipt)
+    }
+
+    // what an origin too old for `operation` lacks: its own command, or a page row or workspace placement flag its
+    // CLI refused; an older running server can silently ignore those flags, so only a CLI refusal settles that case
     private static func tooOld(_ outcome: Outcome, for operation: RemoteOperation) -> String? {
         if let (command, what) = operation.ownCommand, tooOld(outcome, for: command) { return what }
+        if case .refusedArguments = outcome, case .newWorkspace(_, _, _, _?) = operation { return "workspace new --after or --before" }
         if case .refusedArguments = outcome, case .newPage(_, let companion, let page) = operation {
             if page.options.acceptFiles { return "--accept-files" }
             if case .markdown = page.source { return companion ? "--markdown with --companion" : "--markdown with --page" }
@@ -743,6 +870,7 @@ extension RemoteOperation {
         switch self {
         case .moveCompanion: (.sessionCompanionMove, "companion moves")
         case .promoteCompanion: (.sessionCompanionPromote, "companion promotion")
+        case .closeSplit(_, _?): (.sessionSplitClosePane, "closing a pane by its id")
         default: nil
         }
     }

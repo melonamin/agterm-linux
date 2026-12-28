@@ -19,12 +19,14 @@ public enum PresentationPageSource: Codable, Equatable, Sendable {
     /// forwarded is a URL on a headless origin's own loopback, which the presenter reaches through an ssh forward
     /// it opens; only a presenter listing `page.forward` is sent one.
     case forwarded(String)
+    /// review goes only to a presenter listing `PresentationHub.pageReviewKind`; its channel carries the review itself.
+    case review(id: UUID, title: String, format: ReviewFormat)
 
     /// usesChannel says the viewer fetches this page over a page channel, which a single-use claim opens.
     public var usesChannel: Bool {
         switch self {
         case .url, .forwarded: return false
-        case .file, .image, .markdown, .text, .document, .pdf: return true
+        case .file, .image, .markdown, .text, .document, .pdf, .review: return true
         }
     }
 
@@ -32,7 +34,7 @@ public enum PresentationPageSource: Codable, Equatable, Sendable {
     public var isContent: Bool {
         switch self {
         case .file, .url, .forwarded: return false
-        case .image, .markdown, .text, .document, .pdf: return true
+        case .image, .markdown, .text, .document, .pdf, .review: return true
         }
     }
 }
@@ -61,20 +63,27 @@ public struct PresentationPage: Codable, Equatable, Sendable {
     public var markdownLinks: MarkdownLinkGrant?
     /// textLog makes a text page a log page; sent only to a presenter listing `page.text`, which an older one ignores.
     public var textLog: TextLog?
-    /// textSeed is the text state a re-offered page resumes with, applied before its first render and report.
+    /// textSeed is the text state a page opens or, offered again, resumes with, applied before its first render and report.
     public var textSeed: PresentationTextState?
     /// offer numbers this hand-over under `offer.id`; every reply about it echoes it.
     public var offer: Int?
     /// acceptFiles is true for a page that takes dropped and pasted files as paths, and left out otherwise; only a
     /// presenter listing `page.accept` is handed one.
     public var acceptFiles: Bool?
+    /// fileDrops is `HtmlOverlay.fileDrops`, left out when false; an older presenter ignores it and refuses file drops.
+    public var fileDrops: Bool?
+    /// esc is the page's `PageEscape`, left out for a page that keeps Esc; an older presenter ignores it.
+    public var esc: String?
 
     public init(page: String, token: String, source: PresentationPageSource, identity: String, chromeless: Bool,
                 javascript: Bool, navigation: Bool, browse: Bool, persistent: Bool, backgroundColor: String?,
                 pane: PresentationPane?, sizePercent: Int?, points: OverlayPointSize = OverlayPointSize(),
                 follow: Bool, markdownLinks: MarkdownLinkGrant? = nil, textLog: TextLog? = nil,
-                textSeed: PresentationTextState? = nil, acceptFiles: Bool = false) {
+                textSeed: PresentationTextState? = nil, acceptFiles: Bool = false, fileDrops: Bool = false,
+                esc: PageEscape? = nil) {
+        self.esc = esc?.rawValue
         self.acceptFiles = acceptFiles ? true : nil
+        self.fileDrops = fileDrops ? true : nil
         self.markdownLinks = markdownLinks
         self.textLog = textLog
         self.textSeed = textSeed
@@ -204,7 +213,7 @@ public struct PresentationPageState: Codable, Equatable, Sendable {
     public var canGoForward: Bool
     public var hidden: Bool
     public var appliedSeq: Int
-    /// text is a text page's live state; an origin predating `page.text` ignores the key.
+    /// text is a text or markdown page's live state; an origin predating `page.text` ignores the key.
     public var text: PresentationTextState?
     public var offer: Int?
 
@@ -225,8 +234,8 @@ public struct PresentationPageState: Codable, Equatable, Sendable {
     }
 }
 
-/// PresentationTextState is a text page's live state on the presenter: a log page's following and last read, the
-/// search query under the presenter's revision with its counts, wrap, expand, and a diff page's changes.
+/// PresentationTextState is a text or markdown page's live state on the presenter: a log page's following and last
+/// read, the search query under the presenter's revision with its counts, wrap, expand, a diff page's changes, and `files`.
 public struct PresentationTextState: Codable, Equatable, Sendable {
     public var following: Bool?
     public var log: TextLogReport?
@@ -235,11 +244,11 @@ public struct PresentationTextState: Codable, Equatable, Sendable {
     public var matches: Int?
     public var current: Int?
     public var wrap: Bool
-    /// expand is true while a JSON Lines page is laid out; nil means off, and is all a presenter predating
+    /// expand is true while a JSON Lines, CSV or TSV page is laid out; nil means off, and is all a presenter predating
     /// `page.expand` ever sends.
     public var expand: Bool?
     public var changes: TextChanges?
-    /// files is a diff page's file in view; an origin predating `page.files` ignores the key.
+    /// files is a diff page's file or a markdown page's heading in view; an origin predating `page.files` ignores the key.
     public var files: TextFiles?
 
     public init(following: Bool? = nil, log: TextLogReport? = nil, query: String? = nil, revision: Int = 0,

@@ -86,7 +86,7 @@ private struct GeneralSettingsView: View {
 
     private var closeSessionHelp: String {
         let keys = model.keymap.glyphHint(for: .closeSession).map { "\($0), " } ?? ""
-        return "Ask first when \(keys)the menu or the sidebar closes a session. agtermctl never asks"
+        return "Ask first when \(keys)the menu or the sidebar closes a session. agtermctl session close never asks"
     }
 
     private var undoCloseHelp: String {
@@ -742,7 +742,7 @@ private struct AgentStatusSettingsView: View {
 
 /// Key Mapping tab: the config directory holding `keymap.conf` (picker + "Use Default"), a read-only
 /// parse-diagnostics list, and Reload. Both route through `SettingsModel`, which re-reads and re-parses the
-/// keymap and posts the change, updating the menu shortcuts, custom-command runner and action palette.
+/// keymap and posts the change to update menu shortcuts, KeyboardMonitor bindings and palette items.
 private struct KeyMappingSettingsView: View {
     let model: SettingsModel
     @State private var enabledInputSources = TerminalInputSource.enabledSources()

@@ -7,6 +7,29 @@ import agtermCore
 /// reload, theme slots, the app-wide quick terminal. Split out of the session-, workspace- and surface-scoped
 /// `ControlServer+SessionActions.swift` for the file size limit.
 extension ControlServer {
+    func runAction(_ action: Action) -> ControlResponse {
+        guard NSApp.modalWindow == nil else {
+            return ControlResponse(ok: false, error: "modal dialog is open")
+        }
+        if RunLoop.main.currentMode == .eventTracking {
+            return ControlResponse(ok: false, error: "event tracking in progress")
+        }
+        if action == .toggleFullscreen, NSApp.keyWindow == nil {
+            return ControlResponse(ok: false, error: "no key window")
+        }
+        guard action.isEnabled(in: actions.actionContext) else {
+            return ControlResponse(ok: false, error: "action disabled: \(action.rawValue)")
+        }
+        // A modal action starts a nested event loop. Run it outside the serial main queue
+        // so that loop can still service control requests and Ghostty ticks.
+        RunLoop.main.perform { [actions] in
+            MainActor.assumeIsolated {
+                _ = actions.runPaletteCommand(action)
+            }
+        }
+        return ControlResponse(ok: true)
+    }
+
     func controlTree(window: String?) -> ControlResponse {
         resolver.resolvePlacementStore(window) { store in
             ControlResponse(ok: true, result: ControlResult(tree: buildTree(in: store)))
@@ -30,20 +53,28 @@ extension ControlServer {
         return ControlResponse(ok: true)
     }
 
-    /// Set the frontmost window's sidebar VIEW mode (tree vs the flagged view), distinct from
-    /// `setSidebarVisibility`. Delta-computed so a no-op mode skips the write; unknown mode + no window error.
     func setSidebarViewMode(_ mode: ControlSidebarViewMode) -> ControlResponse {
-        guard let store = library.activeStore else {
-            return ControlResponse(ok: false, error: "no open window")
+        setSidebarViewMode(mode, window: nil)
+    }
+
+    /// setSidebarViewMode sets a window's sidebar view mode, the frontmost window's when `window` is nil.
+    func setSidebarViewMode(_ mode: ControlSidebarViewMode, window: String?) -> ControlResponse {
+        resolver.resolveOpenPlacementStore(window) { store in
+            store.applySidebarViewMode(mode)
+            return ControlResponse(ok: true)
         }
-        let want: SidebarMode
-        switch mode {
-        case .tree: want = .tree
-        case .flagged: want = .flagged
-        case .toggle: want = store.sidebarMode == .tree ? .flagged : .tree
-        }
-        store.setSidebarMode(want)
-        return ControlResponse(ok: true)
+    }
+
+    func setSidebarProjection(_ name: String, sessions: [String], window: String?) -> ControlResponse {
+        resolver.resolveOpenPlacementStore(window) { $0.setProjection(name, targets: sessions) }
+    }
+
+    func showSidebarProjection(_ name: String, window: String?) -> ControlResponse {
+        resolver.resolveOpenPlacementStore(window) { store in ProjectionError.response { () throws(ProjectionError) in try store.showProjection(name) } }
+    }
+
+    func deleteSidebarProjection(_ name: String, window: String?) -> ControlResponse {
+        resolver.resolveOpenPlacementStore(window) { store in ProjectionError.response { () throws(ProjectionError) in try store.deleteProjection(name) } }
     }
 
     /// Set how EVERY window's flagged view arranges its sessions. App-wide state, so unlike `setSidebarViewMode`
@@ -127,7 +158,8 @@ extension ControlServer {
         let payload = ControlKeymap.project(keymap: settingsModel.keymap,
                                             diagnostics: settingsModel.keymapDiagnostics,
                                             path: settingsModel.keymapPath,
-                                            menu: ControlServer.liveMenuKeyEquivalents())
+                                            menu: ControlServer.liveMenuKeyEquivalents(),
+                                            paneFallbacks: KeyboardMonitor.paneFallbacks(for: settingsModel.keymap))
         return ControlResponse(ok: true, result: ControlResult(keymap: payload))
     }
 
@@ -136,7 +168,7 @@ extension ControlServer {
         guard let command = settingsModel.keymap.commands.first(where: { $0.name == name }) else {
             return ControlResponse(ok: false, error: "no custom command named \(name)")
         }
-        guard let runner = actions.customCommandRunner else {
+        guard let runner = actions.actionRunner else {
             return ControlResponse(ok: false, error: "custom commands are not available")
         }
         return resolver.resolveSession(target, window: window) { store, id in
@@ -210,16 +242,6 @@ extension ControlServer {
     private static func liveMenuKeyEquivalents(in mainMenu: NSMenu? = NSApp.mainMenu) -> [ControlKeymapMenuItem] {
         (mainMenu?.items ?? []).flatMap { topItem in
             topItem.submenu.map { collectKeyEquivalents(in: $0, menu: topItem.title) } ?? []
-        }
-    }
-
-    /// Whether a disabled agterm menu-bar item, at any depth, carries `chord` as its key equivalent. SwiftUI drops a
-    /// disabled item's action, so agterm's own report `menuAction:` or none, while a stock item keeps its selector.
-    @MainActor
-    static func menuDisables(_ chord: Chord, in mainMenu: NSMenu?) -> Bool {
-        let wanted = chord.displayString
-        return liveMenuKeyEquivalents(in: mainMenu).contains {
-            $0.chord == wanted && $0.enabled == false && ($0.selector == nil || $0.selector == "menuAction:")
         }
     }
 

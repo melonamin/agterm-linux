@@ -16,10 +16,10 @@ public struct Modifier: OptionSet, Hashable, Sendable {
 /// The base keys a chord may name beyond a single printable character — exactly the named keys the app-side
 /// runner can produce from an `NSEvent`, so `parseKeybind` rejects any name the runner could never fire.
 /// `esc` is reserved as the leader abort and is NOT bindable. The arrows are here because the six
-/// arrow-bound built-ins ship their defaults on them, so the grammar must spell `BuiltinAction.defaultChord`.
+/// arrow-bound built-ins ship their defaults on them, so the grammar must spell `Action.defaultChord`.
 ///
 /// Adding a name means updating five sites, two inbound and three outbound:
-/// - `CustomCommandRunner` and `UndoCloseShortcut` resolve `NSEvent` → name via `namedKey(forKeyCode:)`, so
+/// - `KeyboardMonitor` resolves `NSEvent` → name via `namedKey(forKeyCode:)`, so
 ///   a name with no keycode parses in the file yet never fires;
 /// - `namedKey(forKeyEquivalent:)` maps a live `NSMenuItem` key-equivalent CHARACTER back for `keymap.list`;
 ///   a name missing there renders the key absent and breaks comparison with the resolved chord;
@@ -208,16 +208,14 @@ public func namedKey(forKeyEquivalent character: String) -> String? {
     }
 }
 
-/// Whether a chord is owned by the app's always-on `NSEvent` monitors (NOT a menu key-equivalent), so a
-/// keybind starting with it would dead-race the monitor and must be rejected. MIRRORS the monitors' real
-/// predicates, not a fixed list:
-/// - the Ctrl-Tab session switcher (`SessionSwitcher`) consumes Tab whenever Control is held, with ANY other modifiers;
-/// - the Ctrl-1/2 pane shortcuts (`PaneShortcuts`) consume 1/2 only when Control is the SOLE modifier.
-/// Used by the built-in `map` check and the custom-command cross-section validation, so neither can rebind one.
+/// the session switcher takes Ctrl-Tab even with additional modifiers.
+func isSwitcherChord(_ chord: Chord) -> Bool {
+    chord.mods.contains(.control) && chord.key == "tab"
+}
+
+/// agterm-linux refuses these chords in its keymap. The parser here reserves only `isSwitcherChord`.
 public func isReservedMonitorChord(_ chord: Chord) -> Bool {
-    if chord.mods.contains(.control), chord.key == "tab" { return true }
-    if chord.mods == [.control], chord.key == "1" || chord.key == "2" { return true }
-    return false
+    isSwitcherChord(chord) || (chord.mods == .control && (chord.key == "1" || chord.key == "2"))
 }
 
 /// A single key press: zero or more modifiers plus a base key (a lowercased single character or one
@@ -289,7 +287,7 @@ public extension Array where Element == Chord {
 /// monitor-bound binds, and the conflict pass names whichever side lost.
 public enum KeybindTarget: Hashable, Sendable {
     case command(UUID)
-    case builtin(BuiltinAction)
+    case builtin(Action)
 }
 
 /// Parse a keybind string into a `Keybind`, or `nil` when it is empty, malformed, or names an unknown modifier.
@@ -297,7 +295,7 @@ public enum KeybindTarget: Hashable, Sendable {
 /// The grammar is chords separated by `>`, each a `+`-joined list of modifier words and a final base key,
 /// case-insensitive: `cmd+shift+e`, `ctrl+a>b`, `ctrl + a > b`. The base key is a single printable character
 /// or one of `bindableNamedKeys`; any other multi-char word (`esc`, `f21`) is rejected. Returns `nil` for an
-/// empty input, an empty chord (a trailing `>` or `+`), a chord with no base key or more than one, an
+/// empty input, an empty chord, a chord with no base key or more than one, an
 /// unrecognized modifier word, or an unproducible named key.
 public func parseKeybind(_ s: String) -> Keybind? {
     let chordStrings = s.split(separator: ">", omittingEmptySubsequences: false)
@@ -358,12 +356,14 @@ func alternativeKeybinds(_ s: String) -> [(raw: String, keybind: Keybind)]? {
 /// Parse a single chord (a `+`-joined list of modifier words plus one base key), or `nil` when it is empty,
 /// has no or multiple base keys, names an unknown modifier, or a multi-char key outside `bindableNamedKeys`.
 private func parseChord(_ s: String) -> Chord? {
-    let tokens = s.split(separator: "+", omittingEmptySubsequences: false)
+    // In ctrl++ the first + separates the modifier and the second is the unshifted key.
+    let literalPlus = s.hasSuffix("++")
+    let tokens = s.dropLast(literalPlus ? 2 : 0).split(separator: "+", omittingEmptySubsequences: false)
         .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
     guard !tokens.isEmpty, !tokens.contains(where: { $0.isEmpty }) else { return nil }
 
     var mods: Modifier = []
-    var key: String?
+    var key: String? = literalPlus ? "+" : nil
     for token in tokens {
         if let mod = modifier(for: token) {
             mods.insert(mod)

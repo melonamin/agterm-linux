@@ -11,45 +11,52 @@ extension HtmlOverlay {
         case .failure(let failure): return .failure(.page(failure))
         }
         guard page.logState != nil else {
-            return .failure(page.replicaOf == nil || page.source.kind == .text ? .notLog : .page(.replica))
+            return .failure(page.replicaOf == nil || page.source.viewer == .text ? .notLog : .page(.replica))
         }
         return .success(page)
     }
 
     /// textSearchPage is the text page `slot` holds, for a search, wrap or step request; `remote` is a slot the placement
-    /// rule hands to the presenting Mac.
-    public static func textSearchPage(_ slot: Result<HtmlOverlay, HtmlOverlayCommandFailure>,
-                                      remote: Bool) -> Result<HtmlOverlay, TextSearchFailure> {
+    /// rule hands to the presenting Mac. A markdown page counts only where `markdown` says its renderer searches it.
+    public static func textSearchPage(_ slot: Result<HtmlOverlay, HtmlOverlayCommandFailure>, remote: Bool,
+                                      markdown: Bool = false) -> Result<HtmlOverlay, TextSearchFailure> {
         if remote { return .failure(.remote) }
         switch slot {
         case .failure(let failure): return .failure(.page(failure))
-        case .success(let page): return page.source.kind == .text ? .success(page) : .failure(.notText)
+        case .success(let page):
+            if page.source.viewer == .markdown { return markdown ? .success(page) : .failure(.unsupported) }
+            return page.source.viewer == .text ? .success(page) : .failure(.notText)
         }
     }
 
-    /// textChangesPage is the diff page `slot` holds, for a change step or a file jump, with the refusals of
-    /// `textSearchPage`.
+    /// textFilesPage is the page `slot` holds for a file jump: a diff page, or a markdown page, whose headings are its
+    /// files, where `markdown` says its renderer lists them.
+    public static func textFilesPage(_ slot: Result<HtmlOverlay, HtmlOverlayCommandFailure>, remote: Bool,
+                                     markdown: Bool) -> Result<HtmlOverlay, TextChangesFailure> {
+        if remote { return .failure(.remote) }
+        if case .success(let page) = slot, page.source.viewer == .markdown { return markdown ? .success(page) : .failure(.unsupported) }
+        switch textChangesPage(slot, remote: remote) {
+        case .failure(.notDiff): return .failure(.notFiles)
+        case let other: return other
+        }
+    }
+
+    /// textChangesPage is the diff page `slot` holds, for a change step, with the refusals of `textSearchPage`.
     public static func textChangesPage(_ slot: Result<HtmlOverlay, HtmlOverlayCommandFailure>,
                                        remote: Bool) -> Result<HtmlOverlay, TextChangesFailure> {
-        switch textSearchPage(slot, remote: remote) {
+        switch textSearchPage(slot, remote: remote, markdown: false) {
         case .failure(.page(let failure)): return .failure(.page(failure))
         case .failure(.remote): return .failure(.remote)
         case .failure: return .failure(.notDiff)
         case .success(let page):
-            switch page.source {
-            case .text(let path, _), .replica(let path, .text):
-                guard page.textLog == nil, TextPage.isDiff(file: path) else { return .failure(.notDiff) }
-                return .success(page)
-            default:
-                return .failure(.notDiff)
-            }
+            return page.textLog == nil && page.source.isDiff ? .success(page) : .failure(.notDiff)
         }
     }
 
     /// textWrapPage is the text page `slot` holds, for a wrap request, with the refusals of `textSearchPage`.
     public static func textWrapPage(_ slot: Result<HtmlOverlay, HtmlOverlayCommandFailure>,
                                     remote: Bool) -> Result<HtmlOverlay, TextWrapFailure> {
-        switch textSearchPage(slot, remote: remote) {
+        switch textSearchPage(slot, remote: remote, markdown: false) {
         case .success(let page): return .success(page)
         case .failure(.page(let failure)): return .failure(.page(failure))
         case .failure(.remote): return .failure(.remote)
@@ -57,25 +64,25 @@ extension HtmlOverlay {
         }
     }
 
-    /// textExpandPage is the static JSON Lines page `slot` holds, for an expand request, with the refusals of
+    /// isTable marks a static CSV or TSV page opened here, which opens in columns; a replica takes its origin's seed.
+    var isTable: Bool {
+        guard textLog == nil, replicaOf == nil else { return false }
+        return source.textFile.map(TextPage.isTable) ?? false
+    }
+
+    /// textExpandPage is the static JSON Lines, CSV or TSV page `slot` holds, for an expand request, with the refusals of
     /// `textSearchPage`.
     public static func textExpandPage(_ slot: Result<HtmlOverlay, HtmlOverlayCommandFailure>,
                                       remote: Bool) -> Result<HtmlOverlay, TextExpandFailure> {
         let page: HtmlOverlay
-        switch textSearchPage(slot, remote: remote) {
+        switch textSearchPage(slot, remote: remote, markdown: false) {
         case .success(let found): page = found
         case .failure(.page(let failure)): return .failure(.page(failure))
         case .failure(.remote): return .failure(.remote)
         case .failure: return .failure(.notJSONLines)
         }
-        switch page.source {
-        case .text(let path, _), .replica(let path, .text):
-            guard TextPage.language(forFile: path) == "jsonl" else { return .failure(.notJSONLines) }
-            guard page.textLog == nil else { return .failure(.log) }
-            return .success(page)
-        default:
-            return .failure(.notJSONLines)
-        }
+        guard page.source.textFile.map(TextPage.isExpandable) == true else { return .failure(.notJSONLines) }
+        return page.textLog == nil ? .success(page) : .failure(.log)
     }
 
     /// requestReload asks the page's web view to load `target` again, keeping the slot, its identity and the web view; a
@@ -105,12 +112,12 @@ extension HtmlOverlay {
         if state == .loaded { contentShown = true }
     }
 
-    /// setTextSearch sets a text page's query, cut to `TextSearch.maxQuery`, an empty one closing the search. A change
-    /// bumps `searchRevision`, clears the report and returns the new revision; nil for no change or a page that is not a
-    /// text page.
+    /// setTextSearch sets a text or markdown page's query, cut to `TextSearch.maxQuery`, an empty one closing the search. A change
+    /// bumps `searchRevision`, clears the report and returns the new revision; nil for no change or any other
+    /// page.
     public mutating func setTextSearch(_ query: String) -> Int? {
         let query = String(query.prefix(TextSearch.maxQuery))
-        guard source.kind == .text, (textSearch?.query ?? "") != query else { return nil }
+        guard [.text, .markdown].contains(source.viewer), (textSearch?.query ?? "") != query else { return nil }
         searchRevision += 1
         textSearch = query.isEmpty ? nil : TextSearch(query: query)
         return searchRevision
@@ -138,25 +145,25 @@ extension HtmlOverlay {
     }
 
     public mutating func recordTextChanges(_ changes: TextChanges?) {
-        guard source.kind == .text, textChanges != changes else { return }
+        guard source.viewer == .text, textChanges != changes else { return }
         textChanges = changes
     }
 
     public mutating func recordTextFiles(_ files: TextFiles?) {
-        guard source.kind == .text, textFiles != files else { return }
+        guard [.text, .markdown].contains(source.viewer), textFiles != files else { return }
         textFiles = files
     }
 
     /// setTextWrap returns whether a text page's wrapping changed.
     public mutating func setTextWrap(_ wrapped: Bool) -> Bool {
-        guard source.kind == .text, textWrap != wrapped else { return false }
+        guard source.viewer == .text, textWrap != wrapped else { return false }
         textWrap = wrapped
         return true
     }
 
     /// setTextExpand returns whether a text page's record layout changed.
     public mutating func setTextExpand(_ expanded: Bool) -> Bool {
-        guard source.kind == .text, textExpand != expanded else { return false }
+        guard source.viewer == .text, textExpand != expanded else { return false }
         textExpand = expanded
         return true
     }

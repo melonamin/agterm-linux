@@ -42,7 +42,9 @@ public enum AttachedForward: Equatable, Sendable {
     /// origin's own selection.
     case duplicate(after: String, cwd: String?)
     case split(session: String, mode: String, axis: String?)
-    case closeSplit(session: String)
+    /// closeSplit names the origin's pane to close, by default the one shown on the right here, which is not always the
+    /// right one there.
+    case closeSplit(session: String, paneID: String)
     case scratch(session: String, mode: String, command: String?)
     case restore(session: String, paneID: String, pin: ControlRestoreOverride)
 
@@ -62,7 +64,8 @@ public enum AttachedForward: Equatable, Sendable {
             ["session", "new", "--after", after, "--no-select"] + (cwd.map { ["--cwd=" + $0] } ?? [])
         case .split(let session, let mode, let axis):
             ["session", "split", "visibility", mode, "--target", session] + (axis.map { ["--axis", $0] } ?? [])
-        case .closeSplit(let session): ["session", "split", "close", "--target", session]
+        case .closeSplit(let session, let paneID):
+            ["session", "split", "close", "--target", session, "--pane-id", paneID]
         case .scratch(let session, let mode, let command):
             ["session", "scratch", mode, "--target", session] + (command.map { ["--command=" + $0] } ?? [])
         case .restore(let session, let paneID, let pin):
@@ -83,10 +86,11 @@ public enum AttachedForward: Equatable, Sendable {
     }
 
     /// attachesPane is whether the forward can start a program in an origin pane this Mac attaches, so the origin holds
-    /// it; a forward that starts only a plain shell needs no hold.
+    /// it; a forward that starts only a plain shell needs no hold. A split says so too, which keeps the origin's
+    /// focus where it is.
     public var attachesPane: Bool {
         switch self {
-        case .restart: true
+        case .restart, .split: true
         case .scratch(_, let mode, let command): mode != "off" && command != nil
         default: false
         }
@@ -103,7 +107,7 @@ public enum AttachedForward: Equatable, Sendable {
         case .promoteCompanion: .sessionCompanionPromote
         case .duplicate: .sessionNew
         case .split: .sessionSplit
-        case .closeSplit: .sessionSplitClose
+        case .closeSplit: .sessionSplitClosePane
         case .scratch: .sessionScratch
         case .restore: .sessionRestore
         }

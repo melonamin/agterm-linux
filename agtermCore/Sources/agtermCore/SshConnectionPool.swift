@@ -13,8 +13,12 @@ public final class SshConnectionPool {
     public let host: String
     private let prefix: String
     private let runner: Runner
+    private let automaticPreparation: Bool
     private let login: Runner
     private var slots: [Slot] = []
+    private typealias LoginStart = (@escaping @MainActor () -> Void) -> Void
+    private var loginQueue: [LoginStart] = []
+    private var loginInFlight = false
     private var closed = false
     /// paused is set when the SSH agent refused a master's login, and holds every new start until `resume`, so no
     /// caller or wake asks the agent again.
@@ -24,17 +28,18 @@ public final class SshConnectionPool {
     private final class Slot {
         let path: String
         var users: Set<String> = []
-        var preparing: Task<Bool, Never>?
+        var waiters: [@MainActor (Bool) -> Void] = []
         init(path: String) { self.path = path }
     }
 
     /// `key` names the pool's owner, so two windows or two state directories never share a master. `login` runs the
     /// master start, which may wait on an agent prompt, and defaults to `runner`.
-    public init(host: String, root: String, key: String, login: Runner? = nil, runner: @escaping Runner) {
+    public init(host: String, root: String, key: String, login: Runner? = nil, automaticPreparation: Bool = true, runner: @escaping Runner) {
         self.host = host
         prefix = root + "/" + Self.hash(key)
         self.runner = runner
         self.login = login ?? runner
+        self.automaticPreparation = automaticPreparation
     }
 
     /// lease returns the control path `user` rides: the slot it already holds, else the first with room, else a
@@ -45,7 +50,7 @@ public final class SshConnectionPool {
         let slot = slots.first { $0.users.contains(user) }
             ?? slots.first { $0.users.count < Self.channelsPerConnection } ?? addSlot()
         slot.users.insert(user)
-        if !closed { Task { [weak self] in await self?.ready(slot.path) } }
+        if !closed, automaticPreparation { Task { [weak self] in await self?.ready(slot.path) } }
         return slot.path
     }
 
@@ -68,29 +73,68 @@ public final class SshConnectionPool {
     /// that one start. False when there is no master, and the caller then fails its attempt rather than connect.
     @discardableResult
     public func ready(_ path: String) async -> Bool {
-        guard !closed, RemoteSession.isHost(host), let slot = slots.first(where: { $0.path == path }) else { return false }
-        if let preparing = slot.preparing { return await preparing.value }
-        let task = Task { @MainActor [weak self, runner, login, host] in
-            if await runner(Self.checkCommand(host: host, path: path)) == 0 { return self?.closed == false }
-            guard self?.closed == false, self?.paused == false else { return false }
-            // ssh -E appends, so only what this start wrote can name its failure
+        await withCheckedContinuation { continuation in
+            ready(path, launch: { [runner, login] argv, done in
+                let runner = argv.first == "/bin/sh" ? login : runner
+                Task { @MainActor in done(await runner(argv)) }
+            }, completion: { continuation.resume(returning: $0) })
+        }
+    }
+
+    /// Callback preparation lets hosts with a native UI loop share the same leases and in-flight start.
+    public func ready(_ path: String,
+                      launch: @escaping @MainActor ([String], @escaping @MainActor (Int32) -> Void) -> Void,
+                      completion: @escaping @MainActor (Bool) -> Void) {
+        guard !closed, RemoteSession.isHost(host), let slot = slots.first(where: { $0.path == path }) else { return completion(false) }
+        slot.waiters.append(completion)
+        guard slot.waiters.count == 1 else { return }
+        let finish: @MainActor (Bool) -> Void = { [weak self] success in
+            let callbacks = slot.waiters
+            slot.waiters = []
+            for callback in callbacks { callback(success && self?.closed == false) }
+        }
+        launch(Self.checkCommand(host: host, path: path)) { [weak self] status in
+            if status == 0 { return finish(true) }
+            guard let self, !closed, !paused else { return finish(false) }
             let log = path + ".log"
             let offset = Self.logSize(log)
-            let status = await login(Self.startCommand(host: host, path: path))
-            guard self?.closed == false else {
-                // the pool closed while this master was starting; its exit command already ran and missed it
-                if status == 0 { _ = await runner(Self.exitCommand(host: host, path: path)) }
-                return false
+            let host = self.host
+            self.enqueueLogin { done in
+                guard !self.closed, !self.paused else {
+                    finish(false)
+                    done()
+                    return
+                }
+                launch(Self.startCommand(host: host, path: path)) { [weak self, host] status in
+                    guard let self, !self.closed else {
+                        if status == 0 { launch(Self.exitCommand(host: host, path: path)) { _ in finish(false); done() }
+                        } else { finish(false); done() }
+                        return
+                    }
+                    if status != 0, RemotePresentationConnection.refusedByAgent(exitStatus: status, stderr: Self.logLines(log, after: offset)) {
+                        self.setPaused(true)
+                    }
+                    finish(status == 0)
+                    done()
+                }
             }
-            if status != 0, RemotePresentationConnection.refusedByAgent(exitStatus: status, stderr: Self.logLines(log, after: offset)) {
-                self?.setPaused(true)
-            }
-            return status == 0
         }
-        slot.preparing = task
-        let started = await task.value
-        if slot.preparing == task { slot.preparing = nil }
-        return started
+    }
+
+    private func enqueueLogin(_ start: @escaping LoginStart) {
+        loginQueue.append(start)
+        startNextLogin()
+    }
+
+    private func startNextLogin() {
+        guard !loginInFlight, !loginQueue.isEmpty else { return }
+        loginInFlight = true
+        let start = loginQueue.removeFirst()
+        start { [weak self] in
+            guard let self else { return }
+            loginInFlight = false
+            startNextLogin()
+        }
     }
 
     /// resume lets masters start again after an agent refusal paused them.
@@ -193,12 +237,14 @@ public final class PooledTransport: RemotePresentationTransport {
 
 /// DeferredLink stands in for a link until it opens, keeping what was sent meanwhile; one stopped first never opens.
 @MainActor
-final class DeferredLink {
+public final class DeferredLink {
     private var inner: RemotePresentationLink?
     private var pending: [Data] = []
     private var stopped = false
 
-    func attach(_ open: () -> RemotePresentationLink) {
+    public init() {}
+
+    public func attach(_ open: () -> RemotePresentationLink) {
         guard !stopped else { return }
         let link = open()
         inner = link
@@ -206,7 +252,7 @@ final class DeferredLink {
         pending.removeAll()
     }
 
-    func fail(_ close: () -> Void) {
+    public func fail(_ close: () -> Void) {
         guard !stopped else { return }
         stopped = true
         pending.removeAll()
@@ -215,12 +261,12 @@ final class DeferredLink {
 }
 
 extension DeferredLink: @MainActor RemotePresentationLink {
-    func send(_ line: Data) {
+    public func send(_ line: Data) {
         guard let inner else { return pending.append(line) }
         inner.send(line)
     }
 
-    func stop() {
+    public func stop() {
         stopped = true
         pending.removeAll()
         inner?.stop()

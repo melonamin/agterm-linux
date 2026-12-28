@@ -21,6 +21,8 @@ enum PaneLead {
     /// Attaches a parked pane again without the claim, covered until its first report when `cover`, taking back
     /// the lead `reclaim` names while nobody used it since. False when nothing was attached.
     static var reconnect: ((_ old: GhosttySurfaceView, _ cover: Bool, _ reclaim: String?) -> Bool)?
+    /// awaitsDaemon tells the pane's store that its origin has not started it yet, or now has. Installed by the app.
+    static var awaitsDaemon: ((_ view: GhosttySurfaceView, _ waits: Bool) -> Void)?
     /// scratchStopped parks a remote window's scratch whose attach lost its link or ended, clearing its progress with
     /// `reason`; false for any other view.
     /// Installed by the app.
@@ -32,10 +34,6 @@ enum PaneLead {
     static var heldExit: ((_ view: GhosttySurfaceView) -> Void)?
     /// ownerRespawn reads a daemon's leader before a parent respawns, then returns what publishes the respawn.
     static var ownerRespawn: ((_ session: UUID, _ daemon: String) -> () -> Void)?
-
-    /// The key that took a pane over, swallowed until it is released so neither its repeats nor its
-    /// release reach the program through the new surface.
-    private static var takeoverKeyCode: UInt16?
 
     /// A role report parsed off the title callback. One from a surface this pane already replaced
     /// carries that attachment's token and the book drops it.
@@ -53,6 +51,15 @@ enum PaneLead {
         if role == .unowned { reattach?(view, false) }
     }
 
+    /// linkReport takes the attach's word on its connection. A pane waiting for its origin to start it counts as held, so
+    /// a removal there closes even a row's last pane.
+    static func linkReport(_ notice: RemoteLinkNotice, from view: GhosttySurfaceView) {
+        guard notice.event != .lost else { return linkLost(notice, from: view) }
+        guard !view.isDestroyed, let pane = UUID(uuidString: view.paneToken),
+              ZmxLeadBook.shared.setAwaitsDaemon(notice.event == .waiting, nonce: notice.nonce, pane: pane) else { return }
+        awaitsDaemon?(view, notice.event == .waiting)
+    }
+
     /// The attach wrapper's lost-connection report. Only the pane's current attachment is believed, and
     /// only an origin that reported a role before will report one after the attach, so only it is covered.
     /// A reconnect that lost the link before its first report inherits that from the attach it replaced.
@@ -61,37 +68,6 @@ enum PaneLead {
         guard !view.isDestroyed, let pane = UUID(uuidString: view.paneToken),
               let state = ZmxLeadBook.shared.states[pane], state.attachment.nonce == notice.nonce else { return }
         waitToReconnect?(view, state.role != nil || state.reattaching, state.reclaimAfterDrop)
-    }
-
-    /// True when `event` belongs to a takeover or a pane waiting to reconnect, and must not reach the terminal.
-    static func consumes(_ event: NSEvent, in view: GhosttySurfaceView) -> Bool {
-        // the takeover key's release can land on the destroyed old view, or on nothing while the new one
-        // mounts, and never reach this. A fresh press of the same key proves it was released.
-        if event.type == .keyDown, !event.isARepeat, event.keyCode == takeoverKeyCode { takeoverKeyCode = nil }
-        if event.type == .keyUp, event.keyCode == takeoverKeyCode {
-            takeoverKeyCode = nil
-            return true
-        }
-        if event.type == .keyDown, event.isARepeat, event.keyCode == takeoverKeyCode { return true }
-        let pane = UUID(uuidString: view.paneToken)
-        if RemoteReconnectBook.shared.waiting(pane: pane), let pane {
-            // Command chords outside the menu still reach Ghostty's keybinds
-            guard !event.modifierFlags.contains(.command) else { return false }
-            if event.type == .keyDown, !event.isARepeat {
-                // latched like a takeover key: still held when the fresh surface arrives, its repeats would
-                // otherwise reach a covered pane and take the lead with a claim
-                takeoverKeyCode = event.keyCode
-                RemoteReconnectBook.shared.retryNow(pane: pane, now: Date())
-            }
-            return true
-        }
-        guard view.leadCovered else { return false }
-        // a modifier alone is not the press the cover asks for, and app shortcuts stay the app's
-        guard event.type == .keyDown, !event.modifierFlags.contains(.command) else { return true }
-        // a key held since before a drop sends only repeats while the pane waits, so it was never latched
-        guard !event.isARepeat else { return true }
-        if take(view) { takeoverKeyCode = event.keyCode }
-        return true
     }
 
     /// A click on the pane's cover asks for what its first key asks for: a retry while the pane waits to reconnect,
@@ -109,7 +85,7 @@ enum PaneLead {
 
     /// Makes a waiting pane's next probe due now. False when the pane is not waiting.
     @discardableResult
-    private static func retryReconnect(_ view: GhosttySurfaceView) -> Bool {
+    static func retryReconnect(_ view: GhosttySurfaceView) -> Bool {
         guard let pane = UUID(uuidString: view.paneToken), RemoteReconnectBook.shared.waiting(pane: pane) else { return false }
         RemoteReconnectBook.shared.retryNow(pane: pane, now: Date())
         return true
@@ -156,6 +132,7 @@ struct PaneReattach {
               let command = try? RemoteSession.attachPaneCommand(
                   host: origin.host, endpoint: origin.endpoint, daemon: daemon, session: origin.sessionName,
                   pane: old.isSplitPane ? .right : .left, lead: lead,
+                  awaitsDaemon: session.remotePresentation?.originMayStart(local: identity) == true,
                   controlPath: PaneLead.catalogChannel?(session.id, "pane:\(identity)"))
         else { return nil }
         return PaneReattach(command: command, wait: true, environment: old.env, workingDirectory: old.workingDirectory)
@@ -168,7 +145,8 @@ struct PaneReattach {
         guard let binding = session.remotePresentation?.binding, let origin = binding.origin,
               let command = try? RemoteSession.attachPaneCommand(host: origin.host, endpoint: origin.endpoint,
                                                                  daemon: binding.scratchDaemon(for: identity), session: "scratch",
-                                                                 pane: .left, lead: lead)
+                                                                 pane: .left, lead: lead,
+                                                                 awaitsDaemon: session.remotePresentation?.originLists(scratch: identity) == true)
         else { return nil }
         return PaneReattach(command: command, wait: true, environment: old.env, workingDirectory: old.workingDirectory)
     }
@@ -178,4 +156,14 @@ extension GhosttySurfaceView {
     /// Whether this pane's terminal must not be seen or typed into: it follows another client's grid, or
     /// it is a fresh attach that has not reported yet.
     var leadCovered: Bool { ZmxLeadBook.shared.covered(pane: UUID(uuidString: paneToken)) }
+
+    /// disconnectedRefusal is why a remote pane whose attach stopped takes no input: nothing here is left to read it.
+    var disconnectedRefusal: String? {
+        let pane = UUID(uuidString: paneToken)
+        if RemoteReconnectBook.shared.waiting(pane: pane) { return "pane is not connected; it is waiting for its host to answer" }
+        if let pane, ZmxLeadBook.shared.awaitsDaemon(pane: pane) { return "pane is not connected; it is waiting for its host to start it" }
+        // a remote window's ended or held pane runs a placeholder; `session` is nil for a scratch, which can outlive both
+        let placeholder = session.map { row in row.ended || pane.map(row.catalogPaneHeld) == true } ?? false
+        return placeholder || RemoteEndBook.shared.ended(pane: pane) ? "pane is not connected; it has stopped on its host" : nil
+    }
 }

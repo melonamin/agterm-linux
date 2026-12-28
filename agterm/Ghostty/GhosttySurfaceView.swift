@@ -34,12 +34,12 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     nonisolated(unsafe) private var waitAfterCommand: Bool
 
     /// Defers this pane's seed to spawn time; nil for a view built with explicit constructor values (the
-    /// overlay, scratch, quick terminal and HUD, none of which restore anything). Set by the pane
+    /// overlay, scratch and quick terminal, none of which restore anything). Set by the pane
     /// factories, resolved once in `createSurface`, dropped on resolution and on teardown.
     var launchSeed: LaunchSeedProvider?
 
     /// This pane's place in the launch spawn queue: the key the pacer grants and the pacer holding it, both
-    /// nil for every view that spawns on request (fresh panes, overlays, scratch, quick, HUD, and a restored
+    /// nil for every view that spawns on request (fresh panes, overlays, scratch, quick, and a restored
     /// pane that replays nothing). The pacer is `weak` — the app owns it — and both are
     /// `nonisolated(unsafe)` so the nonisolated `deinit` net can read them; written on the main actor only.
     nonisolated(unsafe) private weak var spawnPacer: SpawnPacer?
@@ -84,6 +84,8 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
 
     /// Called on the main actor when the shell process exits, so the app can close the owning session.
     var onExit: (() -> Void)?
+    /// Called inside `createSurface` once the surface exists, so a handler that changes the layout defers it.
+    var onRealized: (() -> Void)?
     /// Called on the main actor when the command exits and `waitAfterCommand` holds the surface open.
     var onExitHeld: (() -> Void)?
     /// Called on the main actor with each OSC 9;4 progress report the program sends.
@@ -95,14 +97,6 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     /// (`echo $? > file`), nil otherwise — libghostty's child-exited status reflects the login-shell wrapper
     /// (always 0). `destroySurface` reads then deletes it on every teardown path — no registry or sweep.
     var overlayCodeFile: String?
-
-    /// For a HUD surface: the body file the bundled helper re-reads every tick, nil otherwise. Deleted on
-    /// every teardown path like `overlayCodeFile`, which both removes the temp file and is how the helper
-    /// learns to stop. `session.hud.open` writes it AFTER the store call, so a replacement's teardown
-    /// cannot delete the body the incoming HUD just wrote at the same per-session path.
-    var hudBodyFile: String? {
-        didSet { HudLinkClick.track(self, hudBodyFile != nil) }
-    }
 
     /// For an OVERLAY surface: its own solid `#rrggbb` background (`session.overlay.open --background-color`),
     /// nil for the theme background. Applied in `createSurface`, which the session-watermark path skips
@@ -142,8 +136,6 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     /// onUserInput carries the key kind for Badge reset; every key counts as activity to hold off
     /// auto-follow.
     var onUserInput: ((StatusKeystroke) -> Void)?
-    /// Called after a size push and after a cell-size change; a HUD panel is measured from this surface.
-    var onGridChange: (() -> Void)?
 
     /// Called on the main actor with the current font size (points) when it changes (cmd +/-), so the app
     /// can persist it. Pane surfaces share a live-role-aware callback; scratch and overlays leave it unset.
@@ -240,8 +232,8 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
         }
     }
 
-    /// Whether this surface actually paints on screen. Wider than `deckVisible`: dashboard cells and
-    /// passive HUDs are visible while deliberately non-interactive, and a pane stays on screen while the
+    /// Whether this surface actually paints on screen. Wider than `deckVisible`: dashboard cells
+    /// are visible while deliberately non-interactive, and a pane stays on screen while the
     /// quick terminal merely holds key.
     var deckOnScreen = true {
         didSet {
@@ -505,7 +497,6 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
         ownedConfigs.forEach { ghostty_config_free($0) }
         ownedConfigs = []
         if let f = overlayCodeFile { try? FileManager.default.removeItem(atPath: f) }
-        if let f = hudBodyFile { try? FileManager.default.removeItem(atPath: f) }
     }
 
     // MARK: - Callback entry points
@@ -699,6 +690,9 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
             logger.notice("surface creation failed (display asleep?); retrying on the next wake or layout pass")
             return
         }
+        // A HUD opened before this pane was realized used a fallback font.
+        session?.onHudGeometryChange?()
+        onRealized?()
         // record the same scheme on the surface itself, so a later `update_config` re-resolves its side.
         ghostty_surface_set_color_scheme(surface, isDark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
 
@@ -797,7 +791,8 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     /// first responder, then marks it focused. Bounded; gives up if the view is torn down or moved windows
     /// (macterm's FocusRestoration pattern).
     private func restoreAutoFocus(in window: NSWindow, attempt: Int) {
-        guard autoFocus, deckActive, !didAutoFocus, !isDestroyed, !deferFocusToAsk() else {
+        guard autoFocus, deckActive, !didAutoFocus, !isDestroyed, !Self.paletteOwnsFocus(in: window),
+              !deferFocusToAsk() else {
             autoFocusInFlight = false
             return
         }
@@ -830,7 +825,9 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     }
 
     private func retryReparentFocus(attempt: Int, heldFor: Int) {
-        guard !isDestroyed, !deferFocusToAsk() else {
+        // a page opened since the first attempt keeps the keyboard it took
+        guard !isDestroyed, !hiddenInDeck, !Self.paletteOwnsFocus(in: window), !deferFocusToAsk(),
+              attempt == 0 || (focusSession ?? session).map(HtmlOverlayRegistry.shared.coverHoldsFocus) != true else {
             reparentFocusInFlight = false
             return
         }
@@ -872,7 +869,7 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
     }
 
     /// releaseCallbacksAndFiles ends everything the view owes the app once its surface is detached: the
-    /// overlay exit code, the HUD body file, the accessibility posts and the store-capturing callbacks.
+    /// overlay exit code, the accessibility posts and the store-capturing callbacks.
     /// It runs before the free on both paths, since a retired surface may not be freed for a long time.
     func releaseCallbacksAndFiles() {
         linkHover?.label = nil
@@ -892,24 +889,18 @@ final class GhosttySurfaceView: NSView, PaneRoleMutableSurface {
             try? FileManager.default.removeItem(atPath: f)
             overlayCodeFile = nil
         }
-        // the HUD's body file has no status to read: deleting it IS the teardown, on every path. a replacement
-        // HUD writes the same per-session path, so this cannot wait for a retired surface's free.
-        if let f = hudBodyFile {
-            try? FileManager.default.removeItem(atPath: f)
-            hudBodyFile = nil
-        }
         // nil the store-capturing callbacks last to break the store -> session -> surface -> closure -> store
         // retain cycle. MUST stay after the onExitCodeCaptured?(code) call above, which niling earlier would
         // silently drop. a detached or retired surface's reports are dropped by the callbacks.
         onExit = nil
         onExitHeld = nil
+        onRealized = nil
         onProgress = nil
         onExitCodeCaptured = nil
         onFocusChange = nil
         onClearUnseen = nil
         onUserInputClearsStatus = nil
         onUserInput = nil
-        onGridChange = nil
         onFontSizeChange = nil
         onSearchStart = nil
         onSearchEnd = nil

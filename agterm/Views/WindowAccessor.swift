@@ -202,13 +202,15 @@ struct WindowAccessor: NSViewRepresentable {
                         }
                         store.save()
                     }
+                    store.keepReviews()
                     for session in store.workspaces.flatMap(\.sessions) {
+                        store.stopRemoteStream(of: session)
                         session.surface?.teardown()
                         session.splitSurface?.teardown()
                         session.teardownOverlaySlot()
                         session.teardownPaneOverlays()
                         session.scratchSurface?.teardown()
-                        session.discardHudBody() // an unrealized HUD has no teardown to delete its body file
+                        session.discardHudBody()
                         session.discardInfo()
                     }
                     if library.isTerminating { SurfaceRetirement.shared.drainForQuitOnceWindowless() }
@@ -255,6 +257,8 @@ struct WindowAccessor: NSViewRepresentable {
                 guard let self else { return }
                 self.bringForward(window)
                 WindowRegistry.shared.markPresented(windowID, window: window)
+                // an earlier update prompt can suppress the launch window or end up behind it
+                if library.openIDs().allSatisfy(WindowRegistry.shared.isPresented) { UpdateController.shared.start() }
             }
             scheduleUITestWindowForward(window)
             // a reopened/raised window can become key DURING creation, before these observers exist, missing
@@ -440,8 +444,13 @@ private final class WindowCloseDelegateProxy: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         let count = store.workspaces.reduce(0) { $0 + $1.sessions.count }
-        guard count > 0 else { return forwardedShouldClose(sender) }
         guard !sheetOpen else { return false }
+        guard count > 0 else {
+            // the reviews of detached rows are still open in a window that lists none
+            guard ReviewClosing([store]).isNeeded else { return forwardedShouldClose(sender) }
+            close(sender)
+            return false
+        }
         sheetOpen = true
         let name = library.windows.first { $0.id == windowID }?.name ?? "window"
         let alert = NSAlert()
@@ -456,12 +465,23 @@ private final class WindowCloseDelegateProxy: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated {
                 self.sheetOpen = false
                 guard response == .alertFirstButtonReturn else { return }
-                // close() doesn't re-enter windowShouldClose (no re-prompt) but still runs the willClose
-                // teardown + library mark-closed.
-                sender.close()
+                self.close(sender)
             }
         }
         return false
+    }
+
+    // close() doesn't re-enter windowShouldClose (no re-prompt) but still runs the willClose teardown + library
+    // mark-closed
+    private func close(_ window: NSWindow) {
+        let reviews = ReviewClosing([store])
+        guard reviews.isNeeded else { return window.close() }
+        sheetOpen = true
+        Task {
+            let closes = await reviews.save(orAsk: "Close Anyway", in: window)
+            sheetOpen = false
+            if closes { window.close() }
+        }
     }
 
     private func forwardedShouldClose(_ sender: NSWindow) -> Bool {

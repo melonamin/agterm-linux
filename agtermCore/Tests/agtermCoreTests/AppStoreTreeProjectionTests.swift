@@ -57,6 +57,7 @@ struct AppStoreTreeProjectionTests {
         b.backgroundWatermark = BackgroundWatermark(kind: .text, text: "PROD")
         store.setAgentIndicator(AgentIndicator(status: .blocked, statusPane: .right), forSession: b.id)
         b.statusChangedAt = Date(timeIntervalSince1970: 1_700_000_000) // wall-clock stamp, pinned to compare
+        b.statusSince = Date(timeIntervalSince1970: 1_699_999_000)
         store.selectSession(b.id)
         a.lastSelectedAt = Date(timeIntervalSince1970: 1_600_000_000)
         b.lastSelectedAt = Date(timeIntervalSince1970: 1_700_000_100)
@@ -85,7 +86,8 @@ struct AppStoreTreeProjectionTests {
                                hasSplit: true, backedByZmx: false,
                                splitAxis: "vertical", splitFocused: false,
                                overlay: true, scratch: true, flagged: true,
-                               status: "blocked", statusPane: "right", statusChangedAt: 1_700_000_000, activePanes: [],
+                               status: "blocked", statusPane: "right", statusChangedAt: 1_700_000_000,
+                               statusSince: 1_699_999_000, activePanes: [],
                                background: BackgroundWatermark(kind: .text, text: "PROD"),
                                surfaces: [
                                 ControlSurfaceNode(id: TerminalSurfaceID(sessionID: b.id, surface: .primary).rawValue,
@@ -101,6 +103,21 @@ struct AppStoreTreeProjectionTests {
                                ],
                                realized: false, splitCwd: "/live/b", lastSelectedAt: 1_700_000_100)
         ])
+    }
+
+    // a new session becomes active without updating the stored selection
+    @Test func sidebarSelectionKeepsRowOrderAndFollowsANewSession() throws {
+        let store = makeStore()
+        #expect(store.controlTree().sidebarSelection == [])
+        let work = store.addWorkspace(name: "work")
+        let a = try #require(store.addSession(toWorkspace: work.id, cwd: "/a"))
+        let b = try #require(store.addSession(toWorkspace: work.id, cwd: "/b"))
+        store.selectSession(b.id, sidebarSelection: [b.id, a.id])
+        #expect(store.controlTree().sidebarSelection == [a.id.uuidString, b.id.uuidString])
+
+        let c = try #require(store.addSession(toWorkspace: work.id, cwd: "/c"))
+
+        #expect(store.controlTree().sidebarSelection == [c.id.uuidString])
     }
 
     @Test func aPageNodeFromAnOlderServerDecodesAsNotBrowsing() throws {

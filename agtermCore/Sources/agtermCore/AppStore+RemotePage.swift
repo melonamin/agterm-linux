@@ -35,6 +35,8 @@ public final class RemotePageEnds {
     public var onEnd: ((UUID) -> Void)?
     /// onWithdrawn retires the channel of a page a headless origin took back for the next presenter.
     public var onWithdrawn: ((UUID) -> Void)?
+    /// onDrain takes the channel of a withdrawn review off its page, to deliver what its viewer has not sent yet.
+    public var onDrain: ((UUID) -> Void)?
 }
 
 /// RemotePageClaim is a page channel the claim admitted: the session and slot the page sits in, and the page.
@@ -78,10 +80,11 @@ extension AppStore {
         let token = UUID().uuidString
         let size = pane == nil ? options.sizePercent.map { min(100, max(1, $0)) } : nil
         let points = size == nil ? OverlayPointSize() : options.points
-        let request = Self.pageRequest(overlay, source: source, token: token, backgroundColor: options.backgroundColor,
+        var request = Self.pageRequest(overlay, source: source, token: token, backgroundColor: options.backgroundColor,
                                        pane: identity.flatMap { $0 }, sizePercent: size,
                                        points: recipient.map { presentablePoints(points, owner: $0) } ?? OverlayPointSize(),
                                        follow: options.follow)
+        request.textSeed = recipient.flatMap { textSeed(overlay, owner: $0) }
         // a frame over the cap fails the offer, and the hub then drops the presenter with every page it shows
         guard (try? PresentationCodec.encode(PresentationFrame(gen: .max, rev: .max, body: .pageRequest(request)))) != nil
         else { return .tooLarge }
@@ -121,7 +124,8 @@ extension AppStore {
                          chromeless: overlay.chromeless, javascript: overlay.javascript, navigation: overlay.navigation,
                          browse: overlay.browse, persistent: overlay.persistent, backgroundColor: backgroundColor,
                          pane: pane.map { .identity($0) }, sizePercent: sizePercent, points: points, follow: follow,
-                         markdownLinks: overlay.markdownLinks, textLog: overlay.textLog, acceptFiles: overlay.acceptFiles)
+                         markdownLinks: overlay.markdownLinks, textLog: overlay.textLog, acceptFiles: overlay.acceptFiles, fileDrops: overlay.fileDrops,
+                         esc: overlay.esc)
     }
 
     /// sendPageRequest offers `request` to viewer `owner` as that viewer can show it: one that predates links gets the
@@ -149,7 +153,8 @@ extension AppStore {
     func offerPendingPage(_ slot: RemoteOverlaySlot, in session: Session, now: Date) -> Bool {
         guard slot.owner == nil, var request = slot.page?.request,
               let owner = pendingRecipient(session, paneIdentity: request.pane?.identity, for: .page(request.needs)),
-              mayHandOver(slot.job, to: owner)
+              mayHandOver(slot.job, to: owner),
+              slot.page?.overlay.source.reviewID.map({ mayOffer($0, job: slot.job, to: owner, in: session) }) ?? true
         else { return false }
         let merged = reoffer(&request, from: slot, token: UUID().uuidString, owner: owner)
         let hidden = slot.page?.effectiveHidden == true
@@ -169,15 +174,25 @@ extension AppStore {
         return true
     }
 
+    /// textSeed is the text state viewer `owner` opens `overlay` with; one that predates table columns gets no expand for
+    /// a CSV or TSV page, which it would report back while showing the file raw.
+    func textSeed(_ overlay: HtmlOverlay, owner: Int) -> PresentationTextState? {
+        var seed = Self.textState(overlay, markdown: true)
+        if overlay.isTable, presentationHub?.supports(PresentationHub.pageTableKind, owner: owner) != true { seed?.expand = nil }
+        return seed
+    }
+
     /// reoffer readies `request` for viewer `owner` under `token` at what `slot` shows now: its size and points and a text
     /// page's state. It returns the point overrides a picture the presenter sizes takes as a merge resize after it.
     func reoffer(_ request: inout PresentationPage, from slot: RemoteOverlaySlot, token: String, owner: Int) -> OverlayPointSize {
         request.token = token
-        request.textSeed = slot.page.flatMap { Self.textState($0.overlay) }
+        request.textSeed = slot.page.flatMap { textSeed($0.overlay, owner: owner) }
         // a picture the presenter sizes goes unsized, its point overrides following as the merge resize they were made by
-        if !slot.presenterSized { request.sizePercent = slot.sizePercent }
-        request.points = slot.presenterSized ? OverlayPointSize() : presentablePoints(slot.points, owner: owner)
-        return slot.presenterSized ? slot.points : OverlayPointSize()
+        // unlike a review once resized, which no screen fits any more
+        let fitted = slot.presenterSized && slot.page?.overlay.source.reviewID.flatMap(ReviewRegistry.shared.entry)?.shownAt.fit != false
+        if !fitted { request.sizePercent = slot.sizePercent }
+        request.points = fitted ? OverlayPointSize() : presentablePoints(slot.points, owner: owner)
+        return fitted ? slot.points : OverlayPointSize()
     }
 
     /// receiveRemotePageFrame applies what viewer `sender` reported about a page of `sessionID`; a report about a page
@@ -190,14 +205,18 @@ extension AppStore {
             else { return }
             var changed = false
             session.remoteOverlays.updatePage(state.page) { changed = $0.apply(state) }
+            if let page = session.remoteOverlays.slot(job: state.page)?.page, let review = page.overlay.source.reviewID {
+                ReviewRegistry.shared.setPanel(of: review) { $0.hidden = page.effectiveHidden }
+            }
             if changed { scheduleTreeChanged() }
         case .pageResult(let result):
             receiveRemoteTextResult(result, in: session, from: sender)
         case .pageRejected(let change), .pageClosed(let change):
             guard let slot = session.remoteOverlays.slot(job: change.page), let held = slot.page else { return }
             let lost = change.reason == PresentationPageChange.channelLost
-            // a close of the withdrawn copy that its channel's end overtook still dismisses the page offered since
-            if case .pageClosed = body, !lost, let owner = slot.owner, held.withdrawnFrom == sender, held.withdrawnOffer == change.offer,
+            // a close of the withdrawn copy that its channel's end overtook still dismisses the page offered since, but no
+            // viewer's close ends a review
+            if case .pageClosed = body, !lost, held.overlay.source.reviewID == nil, let owner = slot.owner, held.withdrawnFrom == sender, held.withdrawnOffer == change.offer,
                held.offer != change.offer || owner != sender {
                 presentationHub?.send(.pageClose(PresentationPageChange(page: slot.job)), toOwner: owner)
                 endRemotePage(change.page, in: session)
@@ -210,6 +229,8 @@ extension AppStore {
             if lost, let page = UUID(uuidString: change.page), remotePageLost(page) { return }
             if headless, lost, let page = UUID(uuidString: change.page) {
                 withdrawRemotePage(page)
+            } else if parkReview(change.page, in: session) {
+                return
             } else if case .pageRejected = body, !headless, held.recovered, let page = UUID(uuidString: change.page),
                       mountRemotePageHere(page, forSession: sessionID) {
                 if let hub = presentationHub {
@@ -246,7 +267,7 @@ extension AppStore {
             for slot in session.remoteOverlays.slots {
                 guard slot.owner != nil, let page = slot.page, !page.claimed, now > page.claimDeadline,
                       page.overlay.source.kind != .url else { continue }
-                closeRemoteOverlay(session.id, pane: slot.pane)
+                _ = closeLostPage(page.overlay.id)
             }
         }
     }
@@ -317,11 +338,13 @@ extension AppStore {
         return page.overlay.clicked && page.effectiveHidden
     }
 
-    /// endRemotePage drops the page's reservation and records it dismissed unless it was already answered.
+    /// endRemotePage drops the page's reservation and records it dismissed unless it was already answered. An open review
+    /// keeps its slot and waits for another screen.
     func endRemotePage(_ job: String, in session: Session) {
-        guard let slot = session.remoteOverlays.slot(job: job), let page = slot.page else { return }
+        guard !parkReview(job, in: session), let slot = session.remoteOverlays.slot(job: job), let page = slot.page else { return }
         dropPageCandidate(job, in: session)
         session.remoteOverlays.remove(job: job)
+        placeWaitingReviews(of: session)
         OfferlessHolders.shared.forget(job)
         settleRemoteTextWaits(job: job)
         HtmlPageOutcomes.shared.dismiss(page.overlay.id)
@@ -345,6 +368,7 @@ extension AppStore {
         case .text(let path, let line): return .text(path: path, line: line)
         case .document(let path): return .document(path: path)
         case .pdf(let path): return .pdf(path: path)
+        case .review(let id, let title, let format): return .review(id: id, title: title, format: format)
         case .replica, .unreadable: return nil
         }
     }
@@ -370,6 +394,7 @@ extension AppStore {
             page.withdrawnOffer = page.offer
         }
         settleRemoteTextWaits(job: slot.job)
+        if slot.page?.overlay.source.reviewID != nil { RemotePageEnds.shared.onDrain?(page) }
         RemotePageEnds.shared.onWithdrawn?(page)
         scheduleTreeChanged()
     }

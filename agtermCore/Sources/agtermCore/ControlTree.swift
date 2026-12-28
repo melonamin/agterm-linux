@@ -41,6 +41,10 @@ public struct ControlTree: Codable, Sendable, Equatable {
     /// flaggedOrder is the window's saved flagged order as session ids, the flat and plain rows' order and the
     /// read side of `session.flag move`; omitted when nothing is flagged.
     public let flaggedOrder: [String]?
+    /// sidebarSelection is the sessions selected in the window's sidebar as ids in row order: the active one alone,
+    /// or a multi-selection. A session in a folded workspace is listed though its row is not on screen; nil from
+    /// agterm-server, which has no sidebar, and from an older app.
+    public let sidebarSelection: [String]?
     /// Where a clicked web link from terminal output opens: `LinkOpenMode.rawValue` (`browser` | `overlay` |
     /// `overlay95` | `overlay75` | `overlay50`), the effective value, so the default reads `browser`. APP-WIDE, the read side of `browser.links`; nil
     /// in a host-produced tree and from an older server.
@@ -52,6 +56,11 @@ public struct ControlTree: Codable, Sendable, Equatable {
     public let sidebarWidth: Double?
     /// sidebarPanel is the window's HTML page docked above the sidebar footer, omitted when it has none; `tree` only.
     public let sidebarPanel: ControlSidebarPanelNode?
+    /// activeProjection names the projection the sidebar shows in place of the workspace tree, omitted when none is;
+    /// `sidebarMode` stays `tree` under it. The read side of `sidebar.projection.show`.
+    public let activeProjection: String?
+    /// projections are the window's projections by name with their live members, omitted when it has none.
+    public let projections: [ControlSidebarProjectionNode]?
     /// Whether the projected window's workspace focus FILTER is applied — the flag half of the focus set,
     /// whose member half is each workspace node's `focused`. Only ONE term of the row-visibility predicate;
     /// see `focused`. LIVE and `tree`-only (the bottom-bar toggle and the row menu flip it outside the
@@ -125,8 +134,13 @@ public struct ControlTree: Codable, Sendable, Equatable {
                 app: AppIdentity? = nil, liveReset: ControlLiveResetReadback? = nil,
                 indexUnsaved: Bool? = nil, snapshotUnsaved: Bool? = nil, linkOpenMode: String? = nil,
                 sidebarDensity: String? = nil, sidebarWorkspaceWeight: String? = nil, canGoBack: Bool? = nil,
-                canGoForward: Bool? = nil, sidebarPanel: ControlSidebarPanelNode? = nil, snoozeWakeMode: String? = nil) {
+                canGoForward: Bool? = nil, sidebarPanel: ControlSidebarPanelNode? = nil, snoozeWakeMode: String? = nil,
+                activeProjection: String? = nil, projections: [ControlSidebarProjectionNode]? = nil,
+                sidebarSelection: [String]? = nil) {
         self.workspaces = workspaces
+        self.activeProjection = activeProjection
+        self.projections = projections
+        self.sidebarSelection = sidebarSelection
         self.snoozeWakeMode = snoozeWakeMode
         self.canGoBack = canGoBack
         self.canGoForward = canGoForward
@@ -156,5 +170,17 @@ public struct ControlTree: Codable, Sendable, Equatable {
         self.pickPending = pickPending
         self.askPending = askPending
         self.app = app
+    }
+}
+
+/// ControlSidebarProjectionNode is one of a window's sidebar projections as `tree` reports it.
+public struct ControlSidebarProjectionNode: Codable, Sendable, Equatable {
+    public let name: String
+    /// sessions are the members this window holds, in tree order.
+    public let sessions: [String]
+
+    public init(name: String, sessions: [String]) {
+        self.name = name
+        self.sessions = sessions
     }
 }

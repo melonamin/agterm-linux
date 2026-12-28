@@ -152,6 +152,10 @@ session drag are out of scope.
   distinction governs `focusActiveSession`, `focusSplitPane`, the scratch's `suppressAutoFocus`,
   `coverHidesActiveSession` and the Command-W rungs. `holdsKey` follows the panel's own
   didBecomeKey/didResignKey, so a resign clears it whether or not the panel also hides.
+- An action that opens a palette or a name field in the terminal window joins `Action.awaitsTyping`, which is off
+  while any other agterm window has the keyboard (`WindowRegistry.otherWindowHasKey`: the panel, Settings, a dialog),
+  since that window would keep the typing the field waits for. `SessionSwitcher.canSwitch` carries the same term.
+  Raising the terminal window instead would bury the app the panel was summoned over.
 - The panel is not a window surface, so no window's `TerminalZoomController` can hold `.quick`;
   `QuickTerminalController.isZoomed` owns it and `surface.zoom --target quick` grows the panel to fill its
   screen. `resolveTarget` never returns `.quick` and `isTargetValid` always rejects it, so a stale value
@@ -177,11 +181,22 @@ session drag are out of scope.
 - `WindowControlArea` handles titlebar dragging and double-click because SwiftUI titlebar views do not
   receive native handling. Keep `mouseDownCanMoveWindow = false` and the hit-testable background shape;
   the flag alone does not exclude the header from the window server's title-bar drag region (#856).
+  Since macOS 27.2 WindowServer can refuse `performDrag` (`no client initiated window drag trait gesture` in its log,
+  FB25207761); 12 of 16 real drags were refused on 27.3, and a retry in the same press never helped.
+  The view then moves the window itself, unless `NSWindow.willMoveNotification` shows AppKit took the drag.
+  A drag moved this way has no edge tiling or Spaces. Check changes here with a real mouse, not synthetic events.
+  Keep its `acceptsFirstMouse`: without it an inactive window can need a click before it can be dragged.
   Double-click reads live `AppleActionOnDoubleClick`: Zoom/Fill zooms, Minimize miniaturizes,
   Do Nothing does nothing, and an absent key defaults to Zoom.
   Decorative titlebar regions disable hit testing; buttons remain above them.
+- With the toolbar hidden, the top 32pt of the terminal area lie in the window server's title-bar drag region.
+  The hit-testable background on `detailPane` takes the deck out of it.
+  The same background in `zoomTerminalHost` had no effect: a zoomed terminal's top rows still move the window.
+  To measure it on a Debug instance, load a small dylib with lldb and call
+  `_regionForOpaqueDescendants:forMove:forUnderTitlebar:` (YES, NO) on the content view's superview, then test points
+  with `CGSPointInRegion`: a point inside is the app's, one outside moves the window.
 - `window.fullscreen` uses `toggleFullScreen`, a distinct native Space. GUI surfaces are the palette,
-  `BuiltinAction.toggleFullscreen` with Ctrl-Command-F through the key monitor, AppKit's own injected
+  `Action.toggleFullscreen` with Ctrl-Command-F through the key monitor, AppKit's own injected
   View menu item, and the green button. Control resolves an open ID; read back the `.fullScreen` style mask.
 - agterm ships NO full screen menu item. AppKit appends its own "Enter Full Screen" (`toggleFullScreen:`,
   Globe+F) to the View menu as it is prepared for display, so any item of agterm's own is a visible
@@ -192,7 +207,7 @@ session drag are out of scope.
   which macOS 26 ignores; and giving agterm's own item the `toggleFullScreen:` selector, which AppKit
   injects past anyway. Do not install a menu delegate, which would replace SwiftUI updates.
 - `toggle_fullscreen` therefore has no menu item to carry its equivalent, and is matched in
-  `CustomCommandRunner`'s key monitor instead — the one built-in that does not ride a SwiftUI shortcut.
+  `KeyboardMonitor` instead.
   A half-typed leader sequence still wins. The menu affordance and Globe+F are AppKit's item.
 - A check for the duplicate counts items and matches on TITLE: matching by identifier silently fails to find
   the injected item. Never trust the AX tree alone here: it reflects the menu model,

@@ -64,7 +64,10 @@ public struct RemotePresentationEffects {
     /// linkClickRefused names the forwarded click a refusal answers, when that click carried an id; `linkRefused` still
     /// reports the refusal itself.
     public var linkClickRefused: @MainActor (UUID) -> Void
-    /// linkSnapshot reports the origin offering a forwarded click's file for an `open` rule here.
+    /// linkSaveRefused is asked first about a refusal naming a click; true when that click was a save, whose failure it
+    /// reported, and then neither of the two above is called.
+    public var linkSaveRefused: @MainActor (UUID, RemoteLinkRefusal) -> Bool
+    /// linkSnapshot reports the origin offering a forwarded click's file for an `open` rule or a save here.
     public var linkSnapshot: @MainActor (PresentationLinkSnapshot) -> Void
     /// message reports mail queued on the origin for one of the session's panes, to every viewer alike.
     public var message: @MainActor (PresentationMessage) -> Void
@@ -93,6 +96,9 @@ public struct RemotePresentationEffects {
     /// calls it before `rename` returns, in stream order with the frames around the answer.
     public var renamed: @MainActor (String) -> Void
     public var warn: @MainActor (String) -> Void
+    /// statusSince carries when the origin's status last changed, in epoch seconds, after each status and snapshot;
+    /// nil from an origin that sends none.
+    public var statusSince: @MainActor (Double?) -> Void
 
     public init(status: @escaping @MainActor (PresentationStatus?) -> Void,
                 snapshotStatus: @escaping @MainActor (PresentationStatus?) -> Void,
@@ -119,6 +125,7 @@ public struct RemotePresentationEffects {
                 respawns: @escaping @MainActor (PresentationRespawns, Bool) -> Void = { _, _ in },
                 linkRefused: @escaping @MainActor (RemoteLinkRefusal) -> Void = { _ in },
                 linkClickRefused: @escaping @MainActor (UUID) -> Void = { _ in },
+                linkSaveRefused: @escaping @MainActor (UUID, RemoteLinkRefusal) -> Bool = { _, _ in false },
                 linkSnapshot: @escaping @MainActor (PresentationLinkSnapshot) -> Void = { _ in },
                 message: @escaping @MainActor (PresentationMessage) -> Void = { _ in },
                 mail: @escaping @MainActor (PresentationMail?) -> Void = { _ in },
@@ -132,6 +139,7 @@ public struct RemotePresentationEffects {
                 ended: @escaping @MainActor () -> Void = {},
                 acked: @escaping @MainActor () -> Void = {},
                 renamed: @escaping @MainActor (String) -> Void = { _ in },
+                statusSince: @escaping @MainActor (Double?) -> Void = { _ in },
                 warn: @escaping @MainActor (String) -> Void) {
         self.status = status
         self.snapshotStatus = snapshotStatus
@@ -158,6 +166,7 @@ public struct RemotePresentationEffects {
         self.respawns = respawns
         self.linkRefused = linkRefused
         self.linkClickRefused = linkClickRefused
+        self.linkSaveRefused = linkSaveRefused
         self.linkSnapshot = linkSnapshot
         self.message = message
         self.mail = mail
@@ -172,6 +181,7 @@ public struct RemotePresentationEffects {
         self.acked = acked
         self.renamed = renamed
         self.warn = warn
+        self.statusSince = statusSince
     }
 }
 
@@ -222,7 +232,7 @@ public final class RemotePresentationClient {
     /// heldPanes are the origin panes whose question waits on the phone list, as the current link last said.
     private var heldPanes: Set<UUID> = []
     /// renames are the renames sent on the current link and not answered yet, by request id.
-    private var renames: [Int: (deadline: Date, done: CheckedContinuation<OriginRename, Never>)] = [:]
+    private var renames: [Int: (deadline: Date, done: @MainActor (OriginRename) -> Void)] = [:]
     private var lastRename = 0
 
     static let renameTimeout: TimeInterval = 10
@@ -323,6 +333,12 @@ public final class RemotePresentationClient {
         send(.leadReport(PresentationLeadReport(leaders: leads.sorted { $0.uuidString < $1.uuidString })), on: link)
     }
 
+    /// repeatLeads reports the same leads again, which has the origin offer what this Mac refused once more.
+    public func repeatLeads() {
+        sentLeads = nil
+        refreshLeads()
+    }
+
     /// Sends what this Mac answered about work the origin handed over. Dropped with no link: the origin
     /// takes that work back when the stream goes.
     public func answer(_ body: PresentationFrame.Body) {
@@ -342,33 +358,35 @@ public final class RemotePresentationClient {
     /// rename asks the origin to set its manual name to `name`. It answers `local` when the origin takes no renames, so
     /// the caller renames here, and is refused while the stream is not up or another Mac presents the session.
     public func rename(_ name: String) async -> OriginRename {
-        guard presentationVersion != nil, !observer else { return .local }
-        guard let link, connection == .connected else { return .refused(RenameError.notConnected) }
-        guard originKinds.contains(PresentationHub.nameKind) else { return .local }
-        guard mode == .presenter || claimsLead else { return .refused(RenameError.notPresenter) }
+        await withCheckedContinuation { done in rename(name) { done.resume(returning: $0) } }
+    }
+
+    public func rename(_ name: String, completion: @escaping @MainActor (OriginRename) -> Void) {
+        guard presentationVersion != nil, !observer else { return completion(.local) }
+        guard let link, connection == .connected else { return completion(.refused(RenameError.notConnected)) }
+        guard originKinds.contains(PresentationHub.nameKind) else { return completion(.local) }
+        guard mode == .presenter || claimsLead else { return completion(.refused(RenameError.notPresenter)) }
         let canonical = TerminalText.sanitized(name).trimmedOrNil ?? ""
-        guard canonical.unicodeScalars.count <= PresentationRename.maxNameScalars else { return .refused(RenameError.tooLong) }
+        guard canonical.unicodeScalars.count <= PresentationRename.maxNameScalars else { return completion(.refused(RenameError.tooLong)) }
         lastRename += 1
         let id = lastRename
         let deadline = now().addingTimeInterval(Self.renameTimeout)
-        return await withCheckedContinuation { done in
-            renames[id] = (deadline, done)
-            send(.rename(PresentationRename(id: id, name: canonical)), on: link)
-        }
+        renames[id] = (deadline, completion)
+        send(.rename(PresentationRename(id: id, name: canonical)), on: link)
     }
 
     private func finishRename(_ result: PresentationRenameResult) {
         guard let pending = renames.removeValue(forKey: result.id) else { return }
-        if let error = result.error { return pending.done.resume(returning: .refused(error)) }
+        if let error = result.error { return pending.done(.refused(error)) }
         effects.renamed(result.name ?? "")
-        pending.done.resume(returning: .accepted)
+        pending.done(.accepted)
     }
 
     // an unanswered rename may still have been applied, so it is refused as unconfirmed, never as failed
     private func expireRenames(before cutoff: Date) {
         for (id, pending) in renames where pending.deadline <= cutoff {
             renames[id] = nil
-            pending.done.resume(returning: .refused(RenameError.unconfirmed))
+            pending.done(.refused(RenameError.unconfirmed))
         }
     }
 
@@ -439,6 +457,7 @@ public final class RemotePresentationClient {
 
     private func apply(_ frame: PresentationFrame, on link: RemotePresentationLink) {
         apply(frame.body, on: link)
+        if case .status = frame.body { effects.statusSince(frame.statusSince) }
     }
 
     private func apply(_ body: PresentationFrame.Body, on link: RemotePresentationLink) {
@@ -450,6 +469,7 @@ public final class RemotePresentationClient {
             report(.connected)
             if let layout = snapshot.layout { applyLayout(layout) }
             effects.snapshotStatus(snapshot.status)
+            effects.statusSince(snapshot.statusSince)
             effects.hud(snapshot.hud)
             effects.context(snapshot.context)
             effects.name(snapshot.name)
@@ -507,6 +527,7 @@ public final class RemotePresentationClient {
         case .pageCommand(let command): effects.pageCommand(command)
         case .respawn(let respawns): effects.respawns(respawns, false)
         case .linkRefused(let refusal):
+            if let click = refusal.click, effects.linkSaveRefused(click, refusal.reason) { return }
             refusal.click.map(effects.linkClickRefused)
             effects.linkRefused(refusal.reason)
         case .linkSnapshot(let snapshot): effects.linkSnapshot(snapshot)

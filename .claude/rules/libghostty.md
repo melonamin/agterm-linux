@@ -9,11 +9,37 @@ paths:
   - "agterm/Views/SplitRatioAccessor.swift"
   - "agterm/Views/TerminalView.swift"
   - "agterm/Views/TerminalSearchBar.swift"
+  - "agterm-linux/Sources/AgtermLinux/Ghostty*.swift"
+  - "agterm-linux/Sources/AgtermLinux/AppController*.swift"
+  - "agterm-linux/Sources/AgtermLinux/Dashboard*.swift"
   - "scripts/setup.sh"
   - "project.yml"
 ---
 
 ## libghostty gotchas
+
+- Linux Dashboard mirrors live surfaces and never reparents a `GtkGLArea`. Unparenting unrealizes the
+  surface and invalidates its GL context. Keep one stable `GtkOverlay` child per session, map pages for
+  Dashboard without accepting input, and mirror each source through `GtkWidgetPaintable` + `GtkPicture`
+  beneath an opaque input-owning Dashboard host.
+- That GL-context invalidation is PERMANENT: `GhosttySurface`'s input-method unrealize handler only clears
+  the IM client; it does not repair rendering, and
+  `realize()`'s `createSurface()` no-ops on an existing surface, so a re-add realizes a NEW context while
+  libghostty keeps using the old context's objects with the new one current, and `refresh()` cannot repair it. `realize()` logs
+  `GLArea re-realized over a live surface` for exactly that, since no AT-SPI assertion can see a blank pane.
+  So a pane host's GtkPaned slot is fixed for its LIFETIME: promoting the survivor of a primary-pane exit
+  clears the DEAD pane's slot and leaves the survivor where it is, and `layoutSplit` is the single
+  placement authority that gives the next split the freed one.
+  Everything role-named stays keyed to the MODEL across that inversion — `AppControllerSurfaces`
+  `primaryInEndSlot` converts the divider fraction so `splitRatio` is always the primary's share, and
+  role-based focus/resize requests resolve to the model pane. Directional focus and resize requests follow
+  the live slots through that same `primaryInEndSlot` fact, as do `focusPane(left:)` and the arrow keys.
+  A caller naming a pane ROLE takes `focusPane(wantSplit:)`.
+  The one accepted consequence is placement: a split taken after a promotion appears on the freed SIDE
+  rather than beside the survivor.
+  Terminal zoom follows the same rule: `AppControllerZoom` never moves a surface. It hides the sidebar
+  column and the content header, shows the permanent `zoomHeader` strip, presents the zoomed session's deck
+  page and hides the sibling pane host; a zoomed `.quick` card is only allocated the whole content area.
 
 ## Rendering
 
@@ -34,7 +60,7 @@ paths:
   the free, which is what joins the render thread. The current pin carries the upstream fix, so this is
   defence against building on a libghostty that does not — keep it even though it looks redundant.
 - `ghostty_surface_set_occlusion(false)` stops hidden rendering and releases the Metal swap chain on the
-  current pin. Drive it from `deckOnScreen`, not `deckVisible`: dashboard cells and passive HUDs paint while
+  current pin. Drive it from `deckOnScreen`, not `deckVisible`: dashboard cells paint while
   non-interactive, and `deckVisible`'s quick-terminal `holdsKey` term is focus ownership, not visibility —
   the inset panel leaves panes on screen. A detached quick/scratch/split host is hidden regardless of its
   last deck value, and the ordered-out quick panel clears `deckOnScreen` itself since `orderOut` keeps
@@ -58,6 +84,59 @@ paths:
   for the surface renderer and sets the flag once; no later Ghostty path replaces the layer or
   rewrites the flag. A `GHOSTTY_REV` bump has to recheck both, and that the synchronous reveal draw
   still restores the intended visible-resize path.
+- During normal operation the Linux main thread is the only consumer of the 64-slot app mailbox
+  (`ghostty_app_tick`), so nothing on it may push `.forever` there: once the mailbox is full, the push
+  waits on itself.
+  Feeding OSC into surfaces did that through `color_change` and froze the app with many sessions.
+  `PendingHealth` in `ghostty-embedded-opengl.patch` owns the non-blocking `renderer_health` contract.
+- Linux is the reverse of this section's first bullet.
+  `linux/ghostty-resources.env` pins the same `683d8db`, and `ghostty-embedded-opengl.patch` declares
+  `must_draw_from_app_thread` for OpenGL, so the render thread only posts `redraw_surface` and that
+  patch is the sole reason `GHOSTTY_ACTION_RENDER` arrives.
+  The arm in `GhosttyApp.handleAction` queues the `GtkGLArea`, whose `render` signal calls
+  `ghostty_surface_draw` on the main thread with the context current.
+- Hidden-surface GPU release is not enabled on Linux. `setVisible`, the only caller of
+  `releaseGpuResources`, compiles the call out under that constant: it runs on the render thread, and
+  GL teardown needs the `GtkGLArea` context on the main thread.
+  `ghostty_surface_set_occlusion(false)` therefore pauses render-thread updates and draw requests while
+  a hidden pane keeps its swap chain; terminal visibility and mode 2033 reports still apply.
+  Enabling the release needs an explicit host-thread path with that context current, and its own tests.
+- Linux frees every surface under its own retained GL context, through `ghostty_surface_try_free` (`0003`), never the
+  joining `ghostty_surface_free`: a child that ignores the hangup keeps the io thread alive, and the join froze the app.
+  A declined free (`.busy`) keeps the owner ref and quarantines the wrapper exactly like a skipped one, and
+  `LinuxSurfaceRetirement` retries it under the owner every 20 ms; quit drains it for at most 1 s.
+  `ghostty_surface_free` reaches `renderer.deinit`, which deletes on whatever context is current: on the unfixed code that
+  was GTK's on a session close, none after `closeQuick` unparented, and the replacement's in `replacePane`.
+  A wrong context can delete another pane's local names; no context silently leaves objects alive (measured on `quick-exit`).
+  `GhosttySurface+RetainedGLContext.swift` takes a ref on the pane's `GdkGLContext` for exactly one successful
+  `ghostty_surface_new`, and `LinuxRetainedGLTeardown.run` saves a strong prior, makes the owner current, frees and restores.
+  A separate ref keeps the context usable through `gtk_gl_area_unrealize`, `gdk_draw_context_dispose` and `gdk_surface_destroy`
+  (`tests/gl_retained_context_check.c`, EGL and GLX on 4.14; 4.22 by reading its sources).
+  A re-realize never replaces the ref and its error stays an error.
+  Workers are joined before `renderer.deinit` and `threadEnter` is a no-op on embedded, so free reaches no `make_current`
+  callback. `Pipeline.deinit` leaves its FBO and VAO for the context's death: not every object is explicitly released.
+- Regular cleanup must run with the display open. A ref protects against neither `gdk_display_close` nor real context loss, and
+  `gdk_gl_context_make_current`'s fast path has no closed-display test, so `run` checks first and a closed display goes straight
+  to the skip; GDK's clear would enter it. Linux never calls `gdk_display_close`, and `onShutdown` frees only retired
+  surfaces, within its 1 s drain, so a surface can still hold its owner at exit.
+- The last-chance free is the widget's `destroy` (`surfaceWidgetDestroyed`), GTK's last hold on the wrapper, and is the normal
+  free for `closeQuick`, which unparents before `teardown()`. `deinit` only asserts a discharged handle: it can run inside
+  `destroy` or later, so it frees nothing and touches no `glArea`. `destroy` also clears `awaitingSpawnPermit`, because
+  `resumePacedSpawn` is the one creation path that can outlive the widget. Any branch that called free consumes the handle,
+  whatever the restore did.
+- Anything but `ownerCurrent` with `restored` is degraded and logged with `agterm: retained GL context:`.
+  A failed make-current clears and frees with no context, a possible GPU leak; a clear that cannot be established, or a closed
+  display, skips the free. Read-back proves GDK's slot, not a native context: GDK clears the slot only when the backend clear
+  succeeds, GLX's clear ignores the native result, a retained ref does not prove the prior undisposed, and a disposed prior still
+  in the slot reads as restored. `tests/gl_teardown_analyze.py` compares the native context for that reason.
+- A skipped free leaves the engine running until process exit (a declined one until its threads exit), still using its config buffers, the owner and its unretained
+  `userdata`. `LinuxSurfaceQuarantine`, keyed by raw `userdata` and never dereferencing it, pins all four for the process lifetime
+  and is the explicit state, since `surface == nil` also describes a wrapper before creation. Its entry checks return before
+  any GTK or model access: the top of `handleAction`, which must not fall through on a nil wrapper (`OPEN_URL`,
+  `DESKTOP_NOTIFICATION`, `RING_BELL` and `RELOAD_CONFIG` use none), `wrapper(from:)`, `wrapper(fromTarget:)`, the top of
+  `writeClipboard`, and `RetainedGhosttySurface.init`. A hop queued past those rechecks as it runs: the write prompt's
+  `writeAnswer` and the closing `exitHop`, since `finishExitCodeCapture` can mutate the store before `onExit`. `wakeup_cb` is
+  app-level and the platform `make_current` runs before any quarantine. A new callback or hop owes the same check.
 
 ## Theme and sidebar
 
@@ -109,6 +188,10 @@ paths:
 
 ## Resources and lifecycle
 
+- libghostty catches a crash of the app itself, so macOS writes no crash report and launchd logs a plain exit
+  whose code is the Mach exception type (1 is `EXC_BAD_ACCESS`).
+  The next launch writes the dump to `~/.local/state/ghostty/crash/*.ghosttycrash`: JSON header lines, each followed
+  by a body of its `length`; the body that starts with `MDMP` opens with `lldb -c <file>`.
 - `GHOSTTY_RESOURCES_DIR` points to `Contents/Resources/ghostty`; terminfo must be its sibling at
   `Contents/Resources/terminfo`. Never set `TERMINFO`; libghostty derives and overwrites it at spawn.
 - Sessions own surfaces. The eager detail deck mounts every session once in a ZStack and toggles only
@@ -117,7 +200,7 @@ paths:
   primary launches, takes its pacer turn, and a right-pane exit collapses to it (`closeSplitPane` reads `surface`).
 - `dismantleNSView` is a no-op. Every close and pane swap frees through `retireSurface` (scripts/ghostty-patches
   0003); `destroySurface` is the synchronous free. Both run `releaseCallbacksAndFiles` before the free: it reads
-  the overlay exit status, deletes the HUD body file, then nils every store-capturing callback to break the
+  the overlay exit status, then nils every store-capturing callback to break the
   store/session/surface/closure cycle, so none of it waits on a retired surface.
   A retired surface takes no config, binding or IO pushes (the 0003 README says why).
   Quit runs `SurfaceRetirement.drainForQuitOnceWindowless` from the last window's `willClose` and from
@@ -179,6 +262,11 @@ paths:
   while `setDropsEnabled(false)` holds.
   `HtmlOverlayRegistryTests.testAnOffScreenPageLeavesTheDropToTheViewBeneathIt` pins it through the
   container's own lookup.
+- Chrome drawn over a deck view (an ask, a window modal, the search bar, a floating page's strip, a connection notice)
+  is SwiftUI, so the lookup still finds the terminal or page under it. Both refuse the drag themselves through
+  `NSDraggingInfo.isCovered`, by point, since a pane ask leaves the other half of a split or of a session-wide page
+  open. Do not unregister for it: a floating page would hand the drop to the pane behind.
+  A HUD is left out: it passes clicks to the pane, so it passes drops too.
 - File drop uses `insertPasted`/`ghostty_surface_text`, preserving bracketed-paste behavior. It may still
   submit a trailing newline when the program disables mode 2004. Do not reuse `inject`, which intentionally
   translates newline/return into Return for `session.type`. `PasteOffer.urlText` is shared with the clipboard
@@ -186,9 +274,9 @@ paths:
 - One seam pastes for ⌘V, Edit ▸ Paste, `session.paste` and a drop: `GhosttySurfaceView.paste(_:drop:)`, fed a
   `PasteOffer` read synchronously from the pasteboard. `PasteOffer.route(onOrigin:)` decides; what needs no copy
   takes the exact pre-seam call (`paste_from_clipboard`, or `insertPasted` for a drop), and files or an image are
-  copied by `PasteTransfer.shared.text`, which the app points at `ControlServer.pasteText`. `pasteRefusal` (a lead
-  cover, a copy in flight) is checked before the pasteboard is read, and a cover gained during the copy drops the
-  insert. `keyDown` sends exactly-Command ⌘V to the seam by the keymap's chord rule (`isPasteChord`, the produced
+  copied by `PasteTransfer.shared.text`, which the app points at `ControlServer.pasteText`. `pasteRefusal` (a stopped
+  remote attach, a lead cover, a copy in flight) is checked before the pasteboard is read, and a link lost or a cover
+  gained during the copy drops the insert. `keyDown` sends exactly-Command ⌘V to the seam by the keymap's chord rule (`isPasteChord`, the produced
   character through the Command table, per [[keymap]]), so a non-Latin layout's V position reaches it. On a Latin
   alternative layout the V position types its own letter and falls to the bundled physical `super+key_v`, which
   is libghostty's paste and copies no files to a remote pane.
@@ -220,7 +308,8 @@ paths:
   view holds first responder, because `inputContext` resolves to the shared context and discarding from a
   background pane would abandon whichever view is really composing.
 - Never change the `sessionDetail` ZStack shape for per-session toggles; doing so rehosts `NSSplitView`
-  into the titlebar. Search bar is a `detailPane` top-trailing overlay, above deck, scratch, and overlays.
+  into the titlebar. Search bar is a `detailPane` overlay at the searched pane's top right corner, hidden while a
+  page or program covers that pane (`Session.searchSurfaceCovered`).
   Overlay panel stays in an always-present `sessionDetail` overlay preference layer whose internal
   content changes.
 - The boundary is the arranged subview, not what it contains. Inside one, a constant-shape ZStack may swap
@@ -266,7 +355,10 @@ paths:
 - A live OSC 11 override masks config defaults in the pinned libghostty. No embedding API clears
   it: RIS leaves colors, PTY writes bypass the parser, and COLOR_CHANGE is outbound-only.
   `session.background color` changes only the default and cannot override live OSC.
-- OSC 111 copies current default into override. Per-surface update also reseeds default from a
+- The Linux host never feeds colors into a surface, only config: `ghostty_app_update_config` and
+  per-surface overlays, so program OSC 10/11 overrides keep standard terminal semantics.
+- OSC 111 clears the override through `DynamicRGB.reset`, so reset shows the default.
+  Per-surface update also reseeds default from a
   `background` key. Restating OSC color in the overlay therefore made reset permanently retain it (#309).
   Opacity-only overlay leaves theme as default, so reset returns to theme.
 - `tree.background` reports the stored specification and may differ from a live OSC-rendered color.
@@ -316,7 +408,9 @@ paths:
 - Defaults load before user config and set `cursor-style = block` plus
   `shell-integration-features = no-cursor,no-title`. `no-cursor` prevents prompt DECSCUSR bar resets;
   `no-title` prevents abbreviated local cwd OSC 2 from overriding sidebar names. User/remote OSC titles
-  still work, and OSC 7 is unaffected.
+  still work, and OSC 7 is unaffected. Fish's built-in `fish_title` is independent of Ghostty's feature
+  bit, so Linux also normalizes an exact cwd or Fish's default `prompt_pwd -d 1 -D 1` title to blank in
+  `LinuxSessionTitlePolicy`; real program titles and host-prefixed remote titles remain intact.
 - `ssh-env` and `ssh-terminfo` are forced OFF after `ghostty_config_load_recursive_files`, so no user
   source including a `config-file` include can enable them: their wrappers call a `ghostty` CLI agterm
   does not bundle, and enabling either broke `ssh` outright (#463). The override reads the resolved
@@ -400,8 +494,10 @@ paths:
 - Default ungated writes are synchronous so a same-tick read sees them. Read defaults to ask; write defaults
   allow and can be changed in agterm `ghostty.conf`.
 - Deferred completion captures `GhosttySurfaceView`, then rereads its live surface. If a pane closed while
-  the sheet was open, skip completion rather than use the freed raw pointer; freeing already discards the
-  request. Keep request state `nonisolated(unsafe)` under the same lifetime check.
+  the sheet was open, skip completion rather than use the freed raw pointer.
+  Keep request state `nonisolated(unsafe)` under the same lifetime check.
+  At `683d8db` a read skipped after a close still leaks its request state, as does a prompted Kitty write:
+  `Surface.deinit` tracks none of them, and no C API frees one without the surface.
 - AppKit dialog behavior is manual-only; unit-test `ClipboardPromptPolicy`.
 
 ## GhosttyKit

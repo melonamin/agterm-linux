@@ -2,9 +2,28 @@ import Testing
 @testable import agtermCore
 
 struct PaletteCatalogTests {
+    @Test func anotherWindowWithTheKeyboardTurnsOffWhatWouldWaitForTypingBehindIt() {
+        func context(otherWindow: Bool) -> ActionContext {
+            ActionContext(hasActiveSession: true, hasSessions: true, hasCurrentWorkspace: true,
+                          otherWindowHasKey: otherWindow, hasSnoozed: true)
+        }
+        let waiting: Set<Action> = [.sessionPalette, .commandPalette, .customCommandPalette, .showAttention, .goToSnoozed,
+                                    .selectTheme, .editFlaggedSessions, .editFocusedWorkspaces, .renameSession, .renameWorkspace]
+        let turnedOff = Action.allCases.filter { $0.isEnabled(in: context(otherWindow: false)) && !$0.isEnabled(in: context(otherWindow: true)) }
+        #expect(Set(turnedOff) == waiting)
+    }
+
+    @Test func fullScreenRemainsAvailableUnderEachCover() {
+        for context in [ActionContext(terminalZoomActive: true), ActionContext(dashboardOpen: true),
+                        ActionContext(pickerActive: true)] {
+            #expect(Action.toggleFullscreen.isEnabled(in: context))
+            #expect(!Action.newSession.isEnabled(in: context))
+        }
+    }
+
     @Test func dashboardNeedsContentToOpenButAlwaysClosesAnOpenGrid() {
-        #expect(!PaletteCommand.dashboard.isEnabled(in: PaletteContext(hasDashboardContent: false)))
-        #expect(PaletteCommand.dashboard.isEnabled(in: PaletteContext(hasDashboardContent: true)))
-        #expect(PaletteCommand.dashboard.isEnabled(in: PaletteContext(dashboardOpen: true, hasDashboardContent: false)))
+        #expect(!Action.dashboard.isEnabled(in: ActionContext(hasDashboardContent: false)))
+        #expect(Action.dashboard.isEnabled(in: ActionContext(hasDashboardContent: true)))
+        #expect(Action.dashboard.isEnabled(in: ActionContext(dashboardOpen: true, hasDashboardContent: false)))
     }
 }

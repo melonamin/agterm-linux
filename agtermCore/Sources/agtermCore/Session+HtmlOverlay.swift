@@ -42,10 +42,23 @@ extension Session {
         return focusedOverlayPane.flatMap { paneOverlay($0)?.html }
     }
 
+    /// reloadablePage is the page the reload_page chord reloads: the topmost page, unless an ask over the focused
+    /// pane holds the keys. An ask on the other pane of a session-wide page does not.
+    public var reloadablePage: HtmlOverlay? {
+        askCovers(focusedPane) ? nil : topmostHtmlOverlay
+    }
+
+    /// searchablePage is the page Find opens in: a text or markdown page no ask holds the keys over.
+    public var searchablePage: HtmlOverlay? {
+        reloadablePage.flatMap { [.text, .markdown].contains($0.source.viewer) ? $0 : nil }
+    }
+
     /// teardownOverlaySlot discards the session-wide occupant where the whole session goes away; a page has
     /// no surface, so tearing down `overlaySurface` alone would leave it running.
     public func teardownOverlaySlot() {
         forgetSessionCoverHolds()
+        for review in openReviews { ReviewRegistry.shared.end(review.id, .cancelled, by: .control) }
+        openReviews = []
         overlaySurface?.teardown()
         HtmlOverlayReleases.shared.release(htmlOverlay)
         htmlOverlay = nil

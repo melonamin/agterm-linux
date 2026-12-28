@@ -79,10 +79,8 @@ final class WindowLibraryTests {
         #expect(library.isOpen(extra.id))
     }
 
-    @Test func bootstrapLoadArmsRestoreOverridesButAMidProcessReloadDoesNot() throws {
-        // closeWindow drops the store, so reopening the window calls loadStore -> a full restore(from:)
-        // mid-process. Arming there would execute every sticky override with no app restart, so only the
-        // bootstrap load (reopen/recovery) passes launchRestore.
+    // #1397: a window reopened mid-run started its sessions' creation commands in place of their pins
+    @Test func aWindowReopenedMidRunArmsItsPinsAsALaunchDoes() throws {
         let id = UUID()
         let sessionID = UUID()
         let session = SessionSnapshot(id: sessionID, customName: nil, cwd: "/a",
@@ -96,8 +94,7 @@ final class WindowLibraryTests {
 
         library.closeWindow(id)
         let reloaded = try #require(library.loadStore(for: id)?.session(withID: sessionID))
-        #expect(reloaded.pendingRestoreCommand == nil)
-        // the persisted override survives the reload, so `tree` still reports it and the next launch fires.
+        #expect(reloaded.pendingRestoreCommand == "claude --resume abc")
         #expect(reloaded.restoreCommand == "claude --resume abc")
     }
 
@@ -218,7 +215,7 @@ final class WindowLibraryTests {
 
         let library = WindowLibrary(directory: directory)
         let reloaded = try #require(library.loadStore(for: id)?.session(withID: sessionID))
-        #expect(reloaded.foregroundCommand == nil)
+        #expect(reloaded.pendingForegroundCommand == nil)
 
         let persisted = PersistenceStore(directory: directory.appendingPathComponent("windows"),
                                          fileName: "\(id.uuidString).json").load()
@@ -423,6 +420,21 @@ final class WindowLibraryTests {
 
         #expect(log.identities.isEmpty)
         #expect(MessageBus.shared.pending(for: split) == 1)
+    }
+
+    @Test func closingThePrimaryByIDLeavesOneAnotherWindowStillHolds() throws {
+        let log = DropLog()
+        let shared = try sharedPane(log)
+        defer { shared.library.finalizeAllPendingCloses() }
+        let primary = shared.session.paneIdentity
+        shared.session.splitSurface = SpySurface()
+        defer { MessageBus.shared.dispose(pane: primary) }
+        _ = try MessageBus.shared.send("hi", from: nil, to: [MessageRecipient(pane: primary, address: "S:\(primary)")], now: 1)
+
+        #expect(shared.store.closePane(shared.session.id, identity: primary))
+
+        #expect(log.identities.isEmpty)
+        #expect(MessageBus.shared.pending(for: primary) == 1)
     }
 
     @Test(arguments: SharedPaneHolder.allCases)

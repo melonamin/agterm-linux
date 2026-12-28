@@ -1,8 +1,10 @@
 # Annotate document
 
-Review a plan, a document or a draft as a rendered page over the session, and hand your notes back to Claude Code.
+Review a plan, a document or a draft as a rendered page over the session, and hand your notes back to Claude Code or Codex.
 
 Author: [@umputun](https://github.com/umputun)
+
+**agterm has its own reviews**, in every version whose `agtermctl` has the `review` command; 0.49.1 does not have it yet. They show documents, drafts, rendered pages and diffs, and need no script: see the [guide](https://agterm.com/docs.html#reviews). This recipe stays here and works as before. For a new setup use the built-in reviews; to change over, see [Moving to the built-in reviews](#moving-to-the-built-in-reviews).
 
 ## What it does
 
@@ -20,7 +22,9 @@ Claude Code can also ask you things on the page. It pins three kinds of cards to
 - A remark is a doubt or a reason Claude Code wants you to see. You can reply to it.
 - A change says what Claude Code edited after your last review. You can reply to it too.
 
-While a question has no saved answer and no file note is saved, Submit is dimmed with a red count of the open questions. Submit saves any open editor first. If questions are still unanswered and there is still no saved file note, the page stays open, outlines the unanswered cards, and moves to the first. With a file note saved, the page submits and each open question comes back as deferred, and the agent asks it again with any context the note asks for. `i` lists every card and `u` jumps to the next open question. In a rendered review, an element's box shows one line per card until you click it or jump to it; when the box hides something, the first click only opens it. Your answers and notes come back together as one JSON object; a page without cards returns the records below.
+Card text is markdown, and a link to a local picture shows the picture in the card.
+
+While a question has no saved answer and no file note is saved, Submit is dimmed with a red count of the open questions. Submit saves any open editor first. If questions are still unanswered and there is still no saved file note, the page stays open, outlines the unanswered cards, and moves to the first. With a file note saved, the page submits and each open question comes back as deferred, and the agent asks it again with any context the note asks for. `i` lists every card and `u` jumps to the next open question. In a rendered review, an element's box shows one line per card until you click it or jump to it; when the box hides something or holds a link, the first click only opens it. Your answers and notes come back together as one JSON object; a page without cards returns the records below.
 
 Notes come back in this shape, one record per note:
 
@@ -38,7 +42,7 @@ It is the record format [revdiff](https://github.com/umputun/revdiff) prints, so
 
 - agterm 0.38.1 or later. `--fit` sizes the panel with `session overlay open --width/--height` and `session overlay resize`, which shipped in 0.38.1. The rest needs 0.35.0, which added `--chromeless` file pages, and 0.34.0, which added the page bridge with `session.overlay.submit` and `session overlay result --page`.
 - Python 3.9 or later, standard library only. The recipe works with Apple's `/usr/bin/python3` from Xcode or the Command Line Tools.
-- Claude Code for the skill. It uses Claude Code's `allowed-tools` and `CLAUDE_SKILL_DIR`, so it does not load in other agents as written. The script itself works from any agent or shell inside agterm; see Usage.
+- Claude Code or Codex for the skill. Codex needs `codex queue`; tested with 0.180.0. The script itself works from any shell or agent inside agterm; see Usage. The optional resume hook in Setup is for Claude Code and needs `asyncRewake` hooks and the `CLAUDE_CODE_SESSION_ID` and `CLAUDE_CODE_ENTRYPOINT` variables; it was tested with Claude Code 2.1.357.
 
 ## Setup
 
@@ -49,9 +53,19 @@ mkdir -p ~/.claude/skills/webrev
 cp -R SKILL.md scripts assets ~/.claude/skills/webrev/
 ```
 
+For Codex, copy the same files to `~/.codex/skills/webrev/` and start Codex with `--no-daemon`:
+
+```sh
+mkdir -p ~/.codex/skills/webrev
+cp -R SKILL.md scripts assets ~/.codex/skills/webrev/
+codex --no-daemon
+```
+
+Without `--no-daemon`, Codex can run its commands in a shared background process that carries another pane's `AGTERM_*` variables, and the page would open over that pane's session, so the script refuses to run there and exits 1. Codex's sandbox refuses agterm's socket, so the skill asks to run the script outside it, and Codex asks you to approve that.
+
 The script finds `assets/` relative to its own directory, so the three must stay together. `scripts/webrev.py` is committed executable and `cp -R` keeps the bit.
 
-Set `AGTERMCTL` in the environment Claude Code starts from if your `agtermctl` is not on its `PATH`.
+Set `AGTERMCTL` in the environment the agent starts from if your `agtermctl` is not on its `PATH`.
 
 To review every draft before it goes out, not only when you ask, add a line like this to your `~/.claude/CLAUDE.md`:
 
@@ -59,11 +73,17 @@ To review every draft before it goes out, not only when you ask, add a line like
 - Before posting text with gh, glab or tea, and before every git commit, review the draft with /webrev.
 ```
 
+Optional: let a resumed Claude Code session pick up the reviews it was waiting on. Quitting Claude Code kills the waiting script, and without this step you have to ask for the result yourself. Add this entry to `hooks.SessionStart` in `~/.claude/settings.json`:
+
+```json
+{"matcher": "resume", "hooks": [{"type": "command", "command": "~/.claude/skills/webrev/scripts/webrev.py claude-hook", "asyncRewake": true, "timeout": 60}]}
+```
+
 Optional: set `WEBREV_STYLE=terminal` in the same environment to make the terminal look the default for every review. Any value other than `terminal` or empty is an error.
 
 ## Usage
 
-Inside an agterm session, ask Claude Code:
+Inside an agterm session, ask the agent (in Codex, name the skill as `$webrev`):
 
 ```
 /webrev docs/plan.md
@@ -72,7 +92,7 @@ review this html page as rendered
 review this draft before posting
 ```
 
-On the page, `j`/`k` move between blocks, `a` or Enter annotates the current one, `A` opens the note for the whole file, `t` lists headings, `m` lists notes, `n`/`p` jump between notes, and `s` (or the Hide notes button, left out of a narrow panel) hides the notes and cards and shows them again. `⌘↵` saves a note. `q` or the Submit button sends the review; `Esc`, `Q` or Cancel discards it, asking for a second press when notes would be lost. The skill file lists every key.
+On the page, `j`/`k` or Down/Up move between blocks and through the choices of each question on the way, Space picks the current choice, and Enter on a choice or on a card's text opens your own answer or reply. On a block, `a` or Enter annotates it. `A` opens the note for the whole file, `t` lists headings, `m` lists notes, `n`/`p` jump between notes, and `s` (or the Hide notes button, left out of a narrow panel) hides the notes and cards and shows them again. `⌘↵` saves a note. `q` or the Submit button sends the review; `Esc`, `Q` or Cancel discards it, asking for a second press when notes would be lost. The skill file lists every key.
 
 On a phone-sized touch screen the header buttons become icons spread evenly across the bar, with large tap targets, and the key hints go; while Cancel asks to discard notes or Submit lists what is unanswered, only those two show. Submit keeps its place while Cancel asks, so a second tap on Cancel discards. The margin keeps its note markers without line numbers, and a rendered page scrolls by swipe. A question's options show their descriptions under the labels. A narrow Mac panel keeps the desktop layout.
 
@@ -88,27 +108,31 @@ WEBREV_STYLE=terminal ~/.claude/skills/webrev/scripts/webrev.py review notes.md
 
 `questions.json` is an array of cards; the skill file lists the keys. A bad file exits 1 before anything opens, and an error in one card names its ID.
 
-It blocks until you answer. A submitted review exits 0 with the records on stdout, empty when you sent no notes, or the JSON object with `--notes`; a cancelled one exits 2; a failure exits 1 with the reason on stderr. A malformed command line exits 1 too, so 2 always means the user cancelled; Ctrl-C exits 130. `--output PATH` writes the outcome to a file as well, for a caller that can lose the process: the same submitted text as stdout, JSON with `--notes` included, or `dismissed`, or `pending <page-id>`. `webrev.py result <page-id>` reads the outcome of a page later, with the same exit codes and 1 while it is still open.
+It blocks until you answer. A submitted review exits 0 with the records on stdout, empty when you sent no notes, or the JSON object with `--notes`; a cancelled one exits 2; a failure exits 1 with the reason on stderr. Inside Codex it does not block: it exits 3 once the page is open, see *How it works*. A malformed command line exits 1 too, so 2 from `review`, `wait` or `result` always means the user cancelled; Ctrl-C exits 130. `--output PATH` writes the outcome to a file as well, for a caller that can lose the process: the same submitted text as stdout, JSON with `--notes` included, or `dismissed`, or `pending <page-id>`. `webrev.py result <page-id>` reads the outcome of a page later, with the same exit codes and 1 while it is still open. `webrev.py wait <page-id>` takes over a page whose script was killed: it blocks until you answer, or returns at once if you already have, and writes to the same `--output` file.
 
 ## How it works
 
-`webrev.py` builds one self-contained HTML file per review from `assets/page.html`, or `assets/render.html` with `--render`; both take their styles and the note, card and list code from `assets/webrev.css` and `assets/shared.js`. markdown-it 14.1.0 and highlight.js 11.11.1 are inlined into the first from `assets/`, with their license texts beside them, so the page loads no script from the network; a CDN would run remote code in a page that can drive agterm. The document and the cards go into the page as JSON with every `<` escaped, so a `</script>` in either stays text, and card text, option labels and descriptions are set as text content. markdown-it runs with raw HTML off, because the page has the agterm bridge and markup from the document must never become live.
+`webrev.py` builds one self-contained HTML file per review from `assets/page.html`, or `assets/render.html` with `--render`; both take their styles and the note, card and list code from `assets/webrev.css` and `assets/shared.js`. markdown-it 14.1.0 is inlined into both and highlight.js 11.11.1 into the first, from `assets/` with their license texts beside them, so the page loads no script from the network; a CDN would run remote code in a page that can drive agterm. The document and the cards go into the page as JSON with every `<` escaped, so a `</script>` in either stays text. markdown-it runs with raw HTML off for the document and the cards alike, because the page has the agterm bridge and markup from either must never become live. In a card only http and https links stay links; any other becomes text with its path. A card's local pictures are embedded in the page as `data:` links, and a remote one becomes a link, so a card loads nothing from the network.
 
 With `--render` the HTML file goes into a sandboxed frame through `srcdoc`, so its scripts, forms and popups are off and the agterm bridge is not in it. A content security policy placed before any of the page's own markup allows inline styles and `data:` images and fonts and nothing else. Tags that could load or navigate past that policy are taken out first: `base`, a meta refresh and `link` hints are removed, and an `iframe` with `srcdoc` becomes an empty one, since its document is escaped text the scan cannot read. A page that still forms such a tag is refused. `webrev.py` adds source-line anchors to the preview, and the page keeps an end line only when the browser closed the element at that end tag. A transparent layer over the frame takes every click and scroll.
 
-It opens the page with `session overlay open --html FILE --chromeless --js` on the session in `AGTERM_SESSION_ID`, marks the session's status as blocked and blinking, and polls `session overlay result --page` once a second. Submit calls `agterm.request('session.overlay.submit')` with the records as the value, or the JSON object when the page has cards; Cancel calls `session.overlay.close`, which reads back as dismissed. When the outcome arrives, the script clears its status to idle, deletes the page file and prints the result. It does not restore the status it found: the session has one status, and replaying a block another pane set would claim it for this pane. An agent's own status hooks set its next state after the call returns. Both status writes pass `--pane` from `AGTERM_PANE` and `--pane-id` from `AGTERM_PANE_ID`, so they land on the pane that opened the review even after a split pane was swapped or promoted. Changing the theme reloads the review. Submit first to keep your notes and answers.
+It opens the page with `session overlay open --html FILE --chromeless --js` on the session in `AGTERM_SESSION_ID`, marks the session's status as blocked and blinking, and asks for the page's outcome once a second. Submit calls `agterm.request('session.overlay.submit')` with the records as the value, or the JSON object when the page has cards; Cancel calls `session.overlay.close`, which reads back as dismissed. When the outcome arrives, the script clears its status to idle, deletes the page file and prints the result. It does not restore the status it found: the session has one status, and replaying a block another pane set would claim it for this pane. An agent's own status hooks set its next state after the call returns. Both status writes pass `--pane` from `AGTERM_PANE` and `--pane-id` from `AGTERM_PANE_ID`, so they land on the pane that opened the review even after a split pane was swapped or promoted. Changing the theme reloads the review. Submit first to keep your notes and answers.
 
 Every `agtermctl` call passes `--socket "$AGTERM_SOCKET"` when that variable is set. `agtermctl` never reads it, so without the flag a session running on a custom control socket would send its commands to the default one and fail to find its own session.
 
+While the page waits, the script starts no `agtermctl` for its routine polls: a process start costs far more than the request. It sends `session.overlay.result` and `events.read` straight over the control socket: `AGTERM_SOCKET` when set, otherwise `agterm.sock` in agterm's state directory, found the way `agtermctl` finds it. `AGTERMCTL` applies only to the commands that still run the CLI: opening and resizing the page, the status writes and `tree`.
+
 `--fit` estimates the panel from the text: the longest line within 60 to 100 columns for plain text and markdown alike, one row per wrapped line, and one spare row. With `--notes` it adds each card's height, counting its text and option rows at about 80% of the draft's width. The numbers are measured at an HTML page zoom of 1.0. agterm reports the zoom only for an open page, in `tree --json`'s `htmlOverlays[].zoom`, so after opening the script reads it with `tree --window "$AGTERM_WINDOW_ID"` and resizes the panel once when it is not 1.0. Without `--window`, `tree` reports only the frontmost window, and a review opened in a background window would miss its page and keep the unscaled size.
 
-The page takes its colors from the `--agterm-*` variables agterm gives every page, so it follows the terminal theme. It also reads `sidebarBackgroundShift` from agterm's `settings.json`, under `AGTERM_STATE_DIR` or `~/Library/Application Support/agterm`, to match the sidebar's tint.
+The page takes its colors from the `--agterm-*` variables agterm gives every page, so it follows the terminal theme. It also reads `sidebarBackgroundShift` from agterm's `settings.json`, in the same state directory, to match the sidebar's tint.
 
-The skill runs the script as a foreground call with Claude Code's 600-second tool timeout. Past the timeout Claude Code (observed in 2.1.332) moves the call to the background, and its completion brings the result back to the session. Its status hooks then set the session active, so every 10 seconds the script reads the session from `tree`, and it sets the blocked status again once this pane's active mark has not been rewritten for 30 seconds. A tool call longer than that in the same pane can show blocked until it ends. It leaves the status alone when the tree has no change time or no surface for this pane's id.
+The skill runs the script as a background task, so the agent's turn ends once the page is open. The session can take other work, such as a finished background task, a message from another agent or a prompt typed beside a `--pane` review, and Claude Code starts a turn with the result when the script exits.
 
-Only an active status is replaced. Claude status hooks installed from agterm 0.43.0 or later count background shells at Stop and post active. Hooks from 0.45.0 or later skip shells when `AGTERM_CLAUDE_IGNORE_SHELLS=1` is set. Older hooks stay installed after an agterm upgrade until they are reinstalled. Where Stop does not count the waiting call, the session normally shows completed until the review is answered.
+Claude Code's status hooks keep writing to the session meanwhile, so the script follows its status events and sets the blocked status again over this pane's completed status, or over an active one that has not been rewritten for 30 seconds. It reads `tree` first, to tell whose status it is and when it was last written, since writing the same status again sends no event. A tool call longer than that in the same pane can show blocked until it ends. It leaves the status alone when the tree has no change time or no surface for this pane's id. When a keystroke clears the status, or switching sessions clears a completed one before the next check a second later, it stays cleared until the next turn.
 
-A review whose call was killed is recovered from the `--output` file and `webrev.py result`, which the skill describes step by step.
+Codex starts no turn when a background command ends. When `CODEX_THREAD_ID` is set and `CLAUDE_CODE_SESSION_ID` is not, `review` and `wait` therefore start a detached process and exit 3 once the page is open. That process waits as usual, writes the `--output` file and runs `codex queue --thread` with a message that names the page and the file, never the notes. An idle Codex starts a turn on it, a busy one takes it after the current turn, and a closed one when the conversation is resumed. If `codex queue` fails three times, an agterm notification says so; the attempts are logged in `codex.log` beside the page records.
+
+While a page is open, the script keeps a small record of it in `~/Library/Application Support/agterm-webrev`: the paths of the document, the page file and the `--output` file, and the Claude Code session id. `wait` reads it to carry on, and reading a final outcome deletes it. Records older than 14 days are deleted when another review opens. The `claude-hook` command from *Setup* looks for a session's records only when an interactive Claude Code resumes it (`CLAUDE_CODE_ENTRYPOINT` is `cli`), so a `claude -p` started in the pane leaves them alone. If there are any, it exits with status 2, which starts a turn with one instruction per page: collect the answer, wait again on a page that is still open or could not be read, or open the review again when agterm no longer has the page. The instruction never contains your notes.
 
 ## Limits
 
@@ -116,7 +140,15 @@ Opening a review replaces a HUD panel shown in the session's overlay slot. It re
 
 Closing the panel with ⌘W or `agtermctl session overlay close` reads as a cancel and drops any note still open in an editor, since it bypasses the page's own Cancel handling. Saved notes and answers are dropped with it.
 
-A waiter that is killed leaves its page file in `$TMPDIR/webrev`, because the open page still reads it on a theme change. These files are not cleaned up. `webrev.py result` works only while the same agterm instance runs, and agterm keeps only the last 32 finished page outcomes; a completed `--output` file survives either, while one still reading `pending` needs `webrev.py result`.
+A waiter that is killed leaves its page file in `$TMPDIR/webrev`, because the open page still reads it on a theme change. `webrev.py wait` or `webrev.py result` deletes it once the page has an outcome; otherwise it stays. Both work only while the same agterm instance runs, and agterm keeps only the last 32 finished page outcomes; a completed `--output` file survives either, while one still reading `pending` needs `webrev.py wait`.
+
+In Codex, a reboot ends the waiting process together with the page, and no message follows; ask for the review again. After a turn you interrupted, Codex holds the queued message until another turn completes.
+
+Quitting agterm closes the page and drops unsent notes. With the hook from Setup, a Claude Code session resumed afterwards is told to open the review again. In Live sessions mode Claude Code keeps running, so the hook does not run: the script exits 1 with a connection error, and you ask for the review again.
+
+The hook reports only pages the session was still waiting on. An answer that arrived just before Claude Code quit is in the `--output` file, and the agent reads it when you ask.
+
+A page closed together with its session reads as dismissed, the same as your cancel, so after a restart the hook tells the agent to ask before it opens that review again.
 
 The draft review is instructions to Claude Code, nothing more. Nothing stops a post or a commit when the skill is not invoked, and the CLAUDE.md line above only asks the agent to invoke it.
 
@@ -128,6 +160,39 @@ When `AGTERM_WINDOW_ID` is missing or stale, `tree` can miss the session, and th
 
 Markdown images in the reviewed document load from wherever they point, network included.
 
+A local png, jpg, gif or webp that a card links to is read and embedded in the page, even when the link stands in a code example, and the page travels to any device that shows the session. Pass `--notes` only a file you trust. `--fit` does not count the height of these pictures.
+
 `--render` leaves out remote images, fonts, stylesheets and frames, and anything a script would have built. It can drop a tag that looks like a load hint even where the page shows it as text, for example inside a `textarea`. A page where dropping one would take other parts of the page with it is refused; reopen it without `--render`. A frame embedded with `srcdoc` shows as an empty box of the default size. Text in the page cannot be selected. A ⌘-click on a link with an absolute http or https address opens it in your browser after agterm asks. Any other ⌘-click does nothing. Page Up/Down, Space, Home and End scroll the window only: on a page whose content scrolls in a box of its own, use the wheel or `j`/`k`.
 
 In a rendered review, making the panel smaller can clip an open editor, and scrolling with the wheel can carry one out of view. Elements a narrow panel hides keep their notes and cards in boxes at the top left, where they can cover each other; `n`, `m`, `u` and `i` bring one to the front.
+
+## Moving to the built-in reviews
+
+1. Submit or cancel every page this recipe has open, and let the agent read the answers. Quitting agterm closes these pages, and the built-in reviews cannot read them.
+2. Update agterm to a version with `agtermctl review`.
+3. Update agterm's own skill with Help ▸ Install Agent Skill…, or your plugin. It teaches the agent to open a review for a plan, a document, a diff or a page.
+4. Remove this recipe's skill, `~/.claude/skills/webrev` or `~/.codex/skills/webrev`, and the `claude-hook` entry from `~/.claude/settings.json` if you added it.
+5. In `~/.claude/CLAUDE.md`, name an agterm review where a line names `/webrev`.
+
+A script of yours changes its commands:
+
+| this recipe | agterm |
+|---|---|
+| `webrev.py review plan.md` | `agtermctl review open plan.md --wait`; add `--size-percent 95` for the same panel, without it the review fills the session |
+| `--notes cards.json` | `--cards cards.json`, with the same cards |
+| `--size 80` | `--size-percent 80` |
+| `--render`, `--fit`, `--title`, `--pane` | the same names; `--fit` is not for `--render` |
+| `webrev.py wait ID`, `webrev.py result ID` | `agtermctl review result ID --wait`, `agtermctl review result ID` |
+| `webrev.py render` | none |
+
+Notes come back in the same records, and with cards as a JSON object that also has `id`, `outcome` and `by`. The exit codes for a submit, a cancel and a failure stay 0, 2 and 1; a malformed command line exits 64.
+
+What else a script would notice:
+
+- `agtermctl` does not read `AGTERM_SOCKET`. Where it is set, pass `--socket "$AGTERM_SOCKET"`.
+- `--output` has no counterpart. `review open --wait` prints the review's id on stderr: keep it, and `review result ID` reads the answer after a lost call. agterm saves notes while you type, brings an open review back after a restart, and keeps the last 32 answers.
+- In Codex the command waits like any other: no exit 3, and no message when you answer. Codex still needs `--no-daemon`, or a review can open over another pane's session.
+- The resume hook has no replacement. After a restart of the agent, ask it to read the review's result.
+- `WEBREV_STYLE` has no counterpart. A review takes its colors from the terminal theme.
+
+A submitted review is feedback, as here: it does not permit the agent to post, push or merge.

@@ -15,11 +15,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// App-global window library, set on scene appear; terminate flushes every window's state.
     var library: WindowLibrary?
 
+    /// launchLibrary is for `flushUnmountedLaunch` alone: `library` stays nil until the scene mounts, so quit
+    /// handling can tell whether a scene exists.
+    var launchLibrary: WindowLibrary?
+
     /// Control channel, set on scene appear; terminate stops the listener and unlinks the socket.
     var controlServer: ControlServer?
 
-    /// Custom-command key-monitor runner, set on scene appear; terminate removes its monitor + observer.
-    var customCommandRunner: CustomCommandRunner?
+    var keyboardMonitor: KeyboardMonitor?
 
     /// Settings model, set on scene appear; terminate flushes its pending debounced `settings.json` writes.
     var settingsModel: SettingsModel?
@@ -42,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Strongly retains the current Dock menu's target objects so nil-sender dispatch never depends on
     /// AppKit's target lifetime; replaced whenever the Dock asks for a fresh menu.
     var dockMenuActionTargets: [DockMenuActionTarget] = []
+
+    private var reviewSave = ReviewSave.idle
 
     /// Directories from `open -a agterm /path` not yet turned into sessions — queued until the frontmost
     /// store resolves, so the new session lands in the last-active window.
@@ -166,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// agterm's item is a SwiftUI closure button with no distinguishing selector, so it is matched by title.
     private static func applyCloseSessionChord(_ keymap: Keymap, in mainMenu: NSMenu?) {
         let closeSessionOwns = keymap.equivalent(for: .closeSession) == commandW
-        let anyBuiltinOwns = BuiltinAction.allCases.contains { keymap.equivalent(for: $0) == commandW }
+        let anyBuiltinOwns = Action.bindable.contains { keymap.equivalent(for: $0) == commandW }
         let closeSelector = #selector(NSWindow.performClose(_:))
         for topItem in mainMenu?.items ?? [] {
             guard let submenu = topItem.submenu,
@@ -230,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// applyStockMenuChords gives each contested stock chord to whichever side `keymap` says owns it.
     static func applyStockMenuChords(_ keymap: Keymap, in mainMenu: NSMenu?) {
         applyCloseSessionChord(keymap, in: mainMenu)
-        let claimed = Set(BuiltinAction.allCases.compactMap { keymap.equivalent(for: $0) })
+        let claimed = Set(Action.bindable.compactMap { keymap.equivalent(for: $0) })
         let items = menuItems(in: mainMenu)
         // stale own chords go before any restore, even with the stock item absent: AppKit adds some alternates lazily
         for entry in stockMenuChords where !claimed.contains(entry.chord) {
@@ -448,12 +453,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private enum ReviewSave { case idle, saving, done }
+
     /// Confirm a user-initiated quit (menu Quit / ⌘Q) when windows are open. Skip system shutdown,
     /// restart, logout, XCUITest, auto-quit after the last window closes, an unwired library, or
     /// `AppSettings.confirmQuit` off.
-    func applicationShouldTerminate(_: NSApplication) -> NSApplication.TerminateReply {
+    func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         guard !ContentView.isUITestLaunch, let library else { return .terminateNow }
-        if QuitReason.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent) { return .terminateNow }
+        if QuitReason.isSystemQuit(NSAppleEventManager.shared().currentAppleEvent) || reviewSave == .done { return .terminateNow }
+        guard reviewSave == .idle else { return .terminateCancel }
+        let reply = quitReply(library: library)
+        let reviews = ReviewClosing(library.openIDs().compactMap(library.store(for:)))
+        guard reply == .terminateNow, reviews.isNeeded else { return reply }
+        // terminateLater waits in a nested run loop, where a quit started from the main queue (a Live reset by command)
+        // would never let this task run
+        reviewSave = .saving
+        Task {
+            let quits = await reviews.save(orAsk: "Quit Anyway", in: app.keyWindow)
+            if quits { await reviews.leave() }
+            reviewSave = quits ? .done : .idle
+            if quits { app.terminate(nil) } else { liveReset?.callOff() }
+        }
+        return .terminateCancel
+    }
+
+    private func quitReply(library: WindowLibrary) -> NSApplication.TerminateReply {
         if liveReset?.armablePending != nil { return .terminateNow }
         let counts = library.openCounts()
         let flow = updates?.flow ?? UpdateFlow()
@@ -494,13 +518,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_: Notification) {
+        // a system shutdown asks nothing, so what is typed here is saved now
+        if let library { ReviewClosing(library.openIDs().compactMap(library.store(for:))).saveNow() }
         // resolve in-memory pickers and asks before closing the socket: a client already polling may observe
         // cancellation, but a later poll can still race socket teardown at process exit.
         actions?.cancelAllPendingModals()
         // an Add Phone sheet's code would otherwise stay a working login until it expires
         LiveInvites.shared.revokeAll()
         controlServer?.stop()
-        customCommandRunner?.stop()
+        keyboardMonitor?.stop()
         TerminalInputSource.shared.stop()
         // clear the OS-level Dock badge — it outlives the process while unseenCount is ephemeral, so a quit
         // with unseen > 0 pins a stale count (the willClose refresh() can't: isTerminating no-ops closeWindow).
@@ -521,11 +547,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                     stateDirectory: ProcessInfo.processInfo.environment["AGTERM_STATE_DIR"])
                     }
                 }))
+        } else if let launchLibrary {
+            flushUnmountedLaunch(launchLibrary)
         }
         // flush pending debounced settings writes (a keyboard-driven opacity/blur change holds a ~0.3s save
         // no drag-end commit fires) so they survive ⌘Q.
         settingsModel?.flushPendingSaves()
         SurfaceRetirement.shared.drainForQuitOnceWindowless()
+    }
+
+    /// flushUnmountedLaunch puts back the commands the launch took out of the window files. an unreadable window
+    /// file loads as an empty tree and must survive the save.
+    private func flushUnmountedLaunch(_ library: WindowLibrary) {
+        library.isTerminating = true
+        _ = captureOnExit?(library.allOpenSessions())
+        for store in library.openIDs().compactMap(library.store(for:)) where store.workspaces.contains(where: { !$0.sessions.isEmpty }) {
+            store.save()
+        }
     }
 
     struct ExitFlushSteps {
@@ -613,10 +651,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: exitCaptureBudget)
         let timeRemaining = suppliedTimeRemaining ?? { clock.now < deadline }
+        // a pane with no view since the launch: its pending argv is from the previous run, so an answer from its
+        // daemon wins even when that answer is an idle shell
+        let unviewedPID = { (identity: UUID?) -> pid_t? in
+            guard preserveUnconsumedPending, timeRemaining() else { return nil }
+            return identity.flatMap { zmxForeground?.foregroundPID(ZmxSupport.daemonName(for: $0)) }
+        }
         var captured = 0
         // `loadStore` moves the persisted argv into the pending slot and rewrites the file with nil, so this
         // is the only thing that refills it: at exit, writing nil over a slot NO factory consumed destroys
-        // it. That happens on a fallback launch and on a restored hidden split never shown.
+        // it. That happens on a fallback launch, on a launch whose window never mounted, and on a restored
+        // hidden split never shown.
         for session in sessions {
             let pending = preserveUnconsumedPending ? session.pendingForegroundCommand : nil
             let pendingSplit = preserveUnconsumedPending ? session.pendingSplitForegroundCommand : nil
@@ -625,6 +670,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? commandReader(view, shellBasename, zmxForeground) : nil
                 if read != nil { captured += 1 }
                 session.foregroundCommand = read ?? pending
+            } else if session.surface == nil, let pid = unviewedPID(session.paneIdentity) {
+                let read = ForegroundProcess.program(of: pid, in: session.launchDirectory(of: .left), shellBasename: shellBasename)
+                if read != nil { captured += 1 }
+                session.foregroundCommand = read
             } else {
                 session.foregroundCommand = pending
             }
@@ -634,10 +683,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ? commandReader(split, shellBasename, zmxForeground) : nil
                 if read != nil { captured += 1 }
                 session.splitForegroundCommand = read ?? pendingSplit
-            } else if preserveUnconsumedPending, session.splitSurface == nil, timeRemaining(),
-                      let pid = session.splitPaneIdentity.flatMap({ zmxForeground?.foregroundPID(ZmxSupport.daemonName(for: $0)) }) {
-                // a split hidden since the launch: its pending argv is from the previous run, so an answer from its
-                // daemon wins even when that answer is an idle shell
+            } else if session.splitSurface == nil, let pid = unviewedPID(session.splitPaneIdentity) {
                 let read = ForegroundProcess.program(of: pid, in: session.launchDirectory(of: .right), shellBasename: shellBasename)
                 if read != nil { captured += 1 }
                 session.splitForegroundCommand = read

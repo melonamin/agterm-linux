@@ -1,9 +1,10 @@
 # agterm project notes
 
-agterm is a native macOS SwiftUI terminal on libghostty with a workspace-to-session sidebar.
+agterm is upstream's native macOS SwiftUI terminal on libghostty; this fork also maintains the native
+GTK4/libadwaita Linux frontend under `agterm-linux/`.
 Read `site/docs.html` for product behavior and `ARCHITECTURE.md` for modules, surface ownership, and
 C-boundary concurrency before changing the bridge.
-`README.md` is the product synopsis, not the reference.
+`README.md` is the Linux fork, installation, and maintenance synopsis, not the full product reference.
 
 ## Working norms
 
@@ -20,9 +21,22 @@ C-boundary concurrency before changing the bridge.
 - The iPhone app follows the Mac's visual rules: order, icons, labels, colors and status marks.
   A difference needs a reason that comes from iOS or from data the phone is not sent; a phone or sidebar change
   checks the other side.
+- Keep keyboard handling for particular languages simple.
+  Special cases such as Vietnamese input are best effort when full support would add significant complexity.
 - A change to how the phone feels under the finger (scrolling, gestures, animation) is judged by Eugene on an
   ad-hoc build on his phone (`.claude/rules/local-builds.md`), installed as soon as a candidate exists;
   simulator numbers only size it.
+- Check a gesture change in the simulator before building for the phone: `axe swipe` sends real touches to a
+  booted simulator, aimed at a throwaway hosted harness with temporary logging.
+  A real `UIPanGestureRecognizer` reports zero translation at `.began` (iOS 26.5), so a direction decided there
+  must read `velocity(in:)`.
+- A web page's text selection handles are pan gestures on views inside the `WKWebView`.
+  A gesture added over a page must not make those wait for it, or a slow handle drag triggers it instead of
+  extending the selection; test a slow drag, since a fast one passes.
+- To take a swipe from iOS's own Back over a page, turn its recognizers off at touch-down and on again when the
+  touch ends, as `PageSwipe` does.
+  Making Back wait for the page's gesture let an edge swipe leave at once in 4 of 8 runs on a real page, and
+  `WKWebView`'s `allowsBackForwardNavigationGestures` did nothing from the edge.
 - Judge any change that can leave a long-standing visual artifact by what the user is left looking at,
   never by whether the mechanism is sound. A panel, badge, marker or overlay that outlives the thing it
   describes is a defect however correct the code that posted it. Give it a way to clear itself, and put
@@ -45,12 +59,17 @@ C-boundary concurrency before changing the bridge.
 - For each hideable titlebar/sidebar element, ask whether it should join host-free `InterfaceElement` and
   Settings > Interface. Never add that preference without approval.
   A control enabled there stays visible and is disabled when it cannot act; never show or hide it by state.
-  The one exception is the update button: it shows only while an update is waiting, and disappears otherwise.
+  Two exceptions: the update button shows only while an update is waiting, and a workspace's triangle only while the
+  workspace has rows.
 - The HTML overlay displays a page over a session; it is not a browser.
   Moving within what the page was opened with is in scope: an HTML file's grant folder, a markdown file's link
   root, a URL page's origin, and any origin for a `--browse` page; a terminal click may replace a hidden clicked page.
   Features that make it a general browser (tabs, an address bar, links followed past those bounds) are declined.
   What a mouse-capturing program does with a click is that program's, not agterm's.
+- Text viewers (source, log, diff, markdown) are one viewer with several formats: the same bar, keys and Find, with a
+  format's own list (a diff's files, a markdown file's headings) behind the same control.
+  They are part of the terminal, so font size, copy-on-select and colors follow its settings.
+  A change to one format is made for, and checked on screen in, every format it applies to.
 - A decline of a feature request that a custom command covers explains the extension model with the request
   as the worked example: README's "bind X yourself", `site/docs.html#extend`, the agent skill, the cookbook.
   It also points "can you add X" requests to Discussions ▸ Ideas instead of issues.
@@ -81,6 +100,10 @@ C-boundary concurrency before changing the bridge.
   saving is off.
   Launch through `env -u NAME ...` naming every such variable, which drops `AGTERM_STATE_DIR` too, so pass
   the isolated one back with `open -n --env AGTERM_STATE_DIR=...`; verify with `ps eww -p <pid>`.
+- `agtermctl window select` on a Debug instance only records its frontmost window; it does not activate the app,
+  so `NSApp.keyWindow` stays elsewhere and a key-window-gated command such as `insert` refuses
+  `window is not the key window`. Bring the running instance forward with the same
+  `env -u ... open --env AGTERM_STATE_DIR=...` call on its bundle path.
 - A fresh isolated state dir reads as a first launch and opens the welcome alert.
   `mkdir -p "$AGTERM_STATE_DIR/windows"` before launching to skip it: `FirstRunWelcome.hasPriorState`
   looks for `settings.json`, `workspaces.json`, or `windows` before the app writes anything.
@@ -116,8 +139,8 @@ C-boundary concurrency before changing the bridge.
 
 ## Toolchain and gates
 
-- Xcodegen creates the app project; Xcode 26 builds it. Call `xcodegen`, `xcodebuild`, and `swift`
-  directly through repository scripts; `mise` is unused.
+- Upstream macOS uses Xcodegen and Xcode 26. Linux CI and releases use the workflow-pinned Swift and
+  SwiftLint versions through `mise`; repository scripts remain the source of truth.
 - Swift 6 `agtermCore` uses complete concurrency checking and has no Xcode/libghostty dependency.
 - `scripts/setup.sh` builds pinned libghostty and zmx with Homebrew `zig@0.17` and uses Xcode's
   Metal Toolchain.
@@ -132,27 +155,52 @@ C-boundary concurrency before changing the bridge.
   - `make prep|build|run|release|deploy|test|test-app|test-ios|lint|clean`; `make dist VERSION=x.y.z [PUBLISH=1]`.
 - Text written into the phone's compose editor through accessibility in Device Hub does not reach its SwiftUI binding
   until a real keystroke arrives; one arrow key after the write synced it.
+- iPhone dictation is tested on a real phone, since the simulator has no speech model: a UI test taps the keyboard's
+  microphone while the Mac says the words with `say`.
+  The phone stays unlocked beside the Mac.
 - A simulator build made with `CODE_SIGNING_ALLOWED=NO` has no keychain access, so pairing fails with `KeychainError`
   error 1. Build it without that flag; `ios/project.yml` signs simulator builds ad hoc.
+- An iPhone build made for an iOS 26 simulator aborts at launch on an iOS 17 one with
+  `Library not loaded: @rpath/libswiftCompatibilitySpan.dylib`: run `build-for-testing` with the iOS 17 simulator as
+  the destination. Archives carry the library.
 - A static render of an iPhone screen needs no pairing, which writes the real `~/.ssh/authorized_keys` that
   `AGTERM_STATE_DIR` does not isolate: a throwaway hosted test in `ios/Tests` serves fake windows and workspaces to the
   real `HostSessions` through `TestSSHServer` and `CatalogFixture`, hosts the view in the test app's window and saves a
   `drawHierarchy` PNG. Run it with `-only-testing` on a simulator of its own and delete it after.
+  Run `xcodegen generate` in `ios/` after adding or deleting the file: without it the run executes 0 tests and still
+  ends with `TEST SUCCEEDED`.
   A worktree needs `ios/ghostty-vt.xcframework` and its stamp first; copy both from a checkout whose stamp matches.
+- Quitting Device Hub shuts down every booted simulator, other sessions' included.
+  Shut down only your own simulator, by its id, and leave Device Hub open while another one is booted.
 - Device Hub's shared clipboard copies the Mac's clipboard into the simulator and overrides `xcrun simctl pbcopy`,
   an empty Mac clipboard included. Put a value on the Mac with `pbcopy`, then push it with Edit ▸ Send Clipboard.
 - Computer use on Device Hub stalled in `app_*` calls; one sequence got clicks through, for reasons not established:
   full-screen control, a `screenshot` call before each click (the call fails, the next click lands), clicks through
   `computer_batch` at 2x screen coordinates, and the window read with `screencapture -l <window id>`.
+- A drag test on a Debug instance can run in the background: `app_drag` on a link in an overlay page starts a real
+  AppKit drag.
+  The window must be visible on the current Space, or the drag starts and no view receives it, which looks like a
+  refusal.
+  Send one drag per call and always include a drop that should be accepted.
+  It cannot leave the window, so a Finder drag needs full-screen control.
+- When `app_click` reports `ok (AXPress ...)`, it sent an accessibility press.
+  Read back the state to see whether the control acted.
+  A zero-length `app_drag` on the same point is a real mouse click; check both on a control built on a tap gesture.
 - A firewall such as Little Snitch rules on each simulator install path. After a reinstall, if sshd logs a connection and
   sends its version string but receives nothing back, ask Eugene to check for a firewall prompt for the new app path.
 - `make lint` runs strict SwiftLint from the root. Root limits are 200-column lines, 1000-line source
   files, and 800-line types; test configs raise file/type limits to 2000 and inherit all other rules.
   Disabled/tuned rules reflect deliberate conventions. Zero findings are required.
 - The gate for every code change is all of `make test`, `make test-app` and `make lint`, run once at the end and never
-  narrowed to what changed; a change touching `ios/` or `agtermCore` also passes `make test-ios`.
+  narrowed to what changed; a change touching `ios/`, `agtermCore`, a Mac file `ios/project.yml` takes, the ghostty
+  pin, Zig formula or patches, `setup-ios.sh`, `test-ios.sh` or the push relay's `register-body.json` also passes
+  `make test-ios`.
+  Run `make test-ios` on its own: beside `make test` it failed once with `Could not resolve package dependencies`.
 - XCUITests take the user's keyboard and focus, so they are not in the gate.
   Run only the ones covering what the change touches (`-only-testing:<Target>/<Class>/<test>`), and only after asking.
+- A direct `xcodebuild test` of the iPhone app runs under the simulator lock `scripts/test-ios.sh` takes, or on a
+  simulator of its own: an install from a second run kills the first one's test host, which shows as
+  `Test crashed with signal kill` on whatever test was running.
 - An `-only-testing` filter naming a Swift Testing function needs its parentheses (`.../PaneSessionTests/name()`).
   Without them that test is silently not run and the run passes on whatever else matched, so a mutation check misleads.
 - An intermittent CI failure is looked up in `docs/ci-flakes.md` by test name or log text before it is
@@ -160,6 +208,11 @@ C-boundary concurrency before changing the bridge.
 - The app build's Bundle helper executables phase runs `swift build` on `agtermCore/.build`, so any SwiftPM
   process holding that directory (a hung `swift test` included) stalls `xcodebuild` there with no output;
   check `ps` for one before reading a quiet build as compiling.
+- CI builds with an older Xcode than this Mac, and a SwiftUI `body` that compiles here can fail there as too complex to
+  type-check, first on master, or for the iPhone app and the test targets first in the nightly run.
+  After adding modifiers to a large `body`, build with `-Xfrontend -warn-long-function-bodies=500` on the app target;
+  one that took 10.5 s here failed on CI, and 0.3 s passed.
+  Move alerts and sheets into a `ViewModifier`.
 - After an Xcode update, `make test-ios` can stall with no output at its `simctl list` step: Xcode's `simctl` is a
   wrapper that runs `xcodebuild -runFirstLaunch` while the installed CoreSimulator is older than it expects, which sat
   idle for 10 minutes in one run; ask Eugene to run it. The unsigned device build in `scripts/test-ios.sh` needs no
@@ -234,6 +287,10 @@ function, branch or parameter, or a coverage percentage.
   `com.umputun.agterm.debug.session-host.*` label in Live mode, end its `zmx` daemons, delete its `/tmp` state,
   and confirm with `ps` and `lsappinfo` that nothing of it is left.
   Clean quit triggers the visible quit-confirmation alert; use it only when testing the final cwd/running-command flush.
+- To see a disconnected remote session without a second host, launch the isolated Debug instance once, stop it,
+  add a saved row to its `windows/<id>.json` under `.workspaces[0].attached` with `origin.host` set to an
+  unresolvable name such as `agterm-check.invalid`, and launch it again.
+  The pane then waits to reconnect.
 - A stopped Debug instance can leave its Dock tile; a click on it relaunches the bundle with no
   `AGTERM_STATE_DIR`, which a current build answers from `agterm-debug` and a build predating
   `DebugStateDirectory` answers from the live state and daemons. After SIGTERM, confirm the tile is gone
@@ -283,8 +340,7 @@ function, branch or parameter, or a coverage percentage.
 - A terminal ask has a separate slot on `Session`, independent of the HUD/program overlay slot; see [[control-api]].
 - A long-lived process spawned into a surface needs a stop condition of its own. A hard-killed app runs no
   teardown, and no SIGHUP reaches the process because the pty's session leader is the surviving `login`, so
-  it outlives the app in whatever loop it was in. `hud.sh` takes the app's pid through its input file and
-  exits on a builtin `kill -0`.
+  it outlives the app in whatever loop it was in.
 
 ## Cross-surface contracts
 
@@ -328,17 +384,14 @@ function, branch or parameter, or a coverage percentage.
   Edge cases, minor bugs, and other small findings never block the PR: approve and merge, leaving a note
   for the contributor. That note is where a recipe finding ends: never file it in `docs/backlog/`, which
   is for code the project owns, and never edit a recipe's prose unprompted.
+- Upstream cookbook recipes may intentionally target macOS shells, while Linux-owned scripts and
+  adapters must meet the Linux fork's portability and packaging contracts. A shellcheck finding is a CI
+  gate, but do not change a recipe's declared shell without validating its authored platform intent.
 - A custom command or recipe ends every outcome the user would wonder about (success, refusal, failure) in a HUD or
   notification. Its output goes nowhere, so a printed error or an exit status is a silent failure.
   When the session it reports to may be gone, fall back to a notification that needs no session.
 - A recipe's Limits list only what the recipe causes or cannot do, never general agent behavior.
   State what the recipe guarantees before a side effect, so the side effect never reads as misrouting.
-- agterm runs only on macOS, so POSIX portability is never a finding by itself. A shellcheck SC3xxx on a
-  recipe is a CI lint gate, not a runtime defect: `/bin/sh` there is bash 3.2 and `printf %q` works.
-  Never propose a bash shebang as the fix; the mac shell is zsh, and CI's `.zsh` path is `zsh -n`.
-- A recipe's jq runs on the stock `/usr/bin/jq` 1.7.1, whose grammar rejects an unparenthesized `+` or `|` in an
-  object value (`{k: a + b | c}`) that Homebrew jq 1.8 accepts, so the recipe aborts before doing anything.
-  Parenthesize such values and check filters with `/usr/bin/jq`.
 
 ## Path-scoped rules
 
@@ -356,6 +409,9 @@ spans intact, and format long catalogs as lists.
 - `notifications.md`: OSC/control notifications, suppression, reveal, badges, status.
 - `ui-tests.md`: launch isolation including FB11763863, AppKit/XCUITest traps, cadence.
 - `tests.md`: shared state, clocks, waits, ptys and stubs that keep any suite from flaking on CI.
+- `main-loop.md`: pre-GTK-init GDK environment assignments, GTK/GLib deferred-work seam, main-thread hops,
+  cancellation, teardown, and Linux keyboard focus ownership across chrome construction, destructive
+  rebuilds, popovers, and terminal mode changes.
 - `libghostty.md`: surfaces, rendering, AppKit, theme, overlays, cursor, callbacks, the `GHOSTTY_REV` pin.
 - `app-icon.md`: adaptive Icon Composer build.
 - `ci.md`: jobs, filters, coverage, badge.

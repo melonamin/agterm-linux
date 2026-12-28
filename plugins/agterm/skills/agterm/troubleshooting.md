@@ -15,12 +15,11 @@ You are inside agterm (`AGTERM_ENABLED=1`). Use:
 - **Keymap problems** — `agtermctl keymap reload` prints the parse-diagnostic count (`0` = clean). A
   non-zero count means `keymap.conf` has problems; `agtermctl keymap list` prints each one with its line
   and message, and the user also sees the list in Settings ▸ Key Mapping.
-- **A keybinding does not fire** — `agtermctl keymap list` shows the chord each action resolved to AND the
-  key equivalents the menu bar is actually dispatching. If the action's `chord` looks right but no `menu`
-  entry carries it (or a different item does), the keymap is fine and the menu is the problem: SwiftUI
-  rebuilds the menu lazily (on activation or a key press), so switch to another app and back, then relaunch if it
-  persists. Exceptions: `undo_close` (⌘Z) and `toggle_fullscreen` (⌃⌘F) are delivered by a key monitor
-  rather than a menu item, so they never appear under `menu` and their absence there means nothing.
+- **A keybinding does not fire** — run `agtermctl keymap list`. Check diagnostics and the binding in
+  `actions` or `commands`. Focus a terminal pane and check that the action is available. The monitor
+  runs enabled actions from the loaded keymap even if the menu shows a different chord. Check `menu`
+  for shortcuts AppKit handles. Alternatives, custom commands, `undo_close` and `toggle_fullscreen`
+  have no agterm menu shortcut. The menu carries `reload_page` only with a reloadable page and no open palette.
 - **Ghostty settings** - `agtermctl config reload` re-reads the ghostty config and prints the diagnostic
   count (`0` = clean). The count covers every config source, not just `ghostty.conf` (libghostty does not
   record which file a diagnostic came from), so check the Console log for the offending line. `ghostty.conf`
@@ -43,7 +42,7 @@ You are inside agterm (`AGTERM_ENABLED=1`). Use:
   log show --predicate 'subsystem == "com.umputun.agterm"' --info --last 30m
   ```
   Categories: `GhosttyApp`, `GhosttySurfaceView`, `WatermarkRenderer`, `NotificationManager`,
-  `SettingsView`, `SettingsModel`, `CustomCommandRunner`, `ControlServer`, `launch` (startup
+  `SettingsView`, `SettingsModel`, `ActionRunner`, `ControlServer`, `launch` (startup
   milestones, once per process).
 - **Files** — keymap `~/.config/agterm/keymap.conf`; agterm-scoped ghostty config
   `~/.config/agterm/ghostty.conf`; settings `~/Library/Application Support/agterm/settings.json`;
@@ -62,10 +61,9 @@ also no-ops with no session selected or an overlay already open.
 
 Causes, in order: a parse error (see the diagnostics); the chord conflicts with a built-in or another
 custom command and was dropped to palette-only (it still runs from `⌃⇧P`, tagged `custom`); a reserved
-chord (`ctrl+tab`, `ctrl+1`/`ctrl+2`); a first chord without a modifier or function key
-(`f1` through `f20`); it does not fire while a text field (inline rename, a palette, Settings)
-has keyboard focus,
-though it DOES fire from a terminal pane or an empty window (every session closed); it runs in a non-interactive
+chord (Tab with Control held); a first chord without a modifier or function key
+(`f1` through `f20`); a native text field, Settings, another auxiliary window or a sheet has focus.
+Try the shortcut in a terminal pane. The command runs in a non-interactive
 `/bin/sh -c` (no aliases/functions, a smaller `PATH` — use absolute paths or `$SHELL -lc '…'`); a
 non-zero exit posts a failure banner (meaning it DID fire and failed). Reload after edits:
 `agtermctl keymap reload`.
@@ -129,7 +127,7 @@ Check these in order:
 - **A missing daemon is recreated, running the pin or the captured command.** A reboot or a stale daemon leaves nothing
   to attach, so agterm creates one under the saved name and runs the pane's `session restore` pin, or else replays the
   command that pane was running at the last capture, taken every 5 minutes and at a clean quit. A fresh shell
-  instead means no pin or capture applied: the window was closed before the quit, or the pane has no pin and the
+  instead means no pin or capture applied: the pane has no pin, and its window was closed before the quit, the
   process had exited, it started after the last capture, it ran outside its pane's
   directory when that capture was taken, its directory no longer exists, or the command is refused by `restore-denylist.conf`.
   `agtermctl zmx kill` is not one of these — it closes a shown split
@@ -205,20 +203,22 @@ Check, in order:
   active mode. Select Re-run commands or Live sessions in General settings and restart agterm.
 - **The pane's live shell survived.** In live mode the pin runs only when the pane's live shell is gone, as
   after a Mac restart. A surviving shell reconnects instead, even when the program it ran has exited, and the
-  pin waits for a launch that finds it gone.
+  pin waits for a launch or a reopen that finds it gone.
 - **The pane resolved to the scratch, or you pinned `--pane right` on a session with no split.** Both are
   rejected at set time (`the scratch terminal is never restored` / `session has no split`), so nothing was
   pinned — re-read the command's output.
 - **The pin landed on the other pane.** Pass `--json` when setting the override and compare `result.pane`
   with the pane you meant.
-- **It already fired once this launch.** The override is consumed once per launch: after it runs, a second
+- **It already fired once this launch or reopen.** The override is consumed once per launch or
+  reopen: after it runs, a second
   surface for the same pane in the SAME session (e.g. opening a fresh split with ⌘D) gets a plain shell. It
-  is still pinned — `tree` reports `restoreCommand` — and the next launch arms it again.
+  is still pinned — `tree` reports `restoreCommand` — and the next launch or reopen arms it again.
 - **The split is still hidden.** Its identity and pin survive restart, but the surface is created only when
   the split is shown; the saved policy applies then.
-- **You reopened a closed session or a closed window, not relaunched the app.** The override fires only on
-  an app-launch restore — Reopen Closed Item and reopening a closed window deliberately do NOT arm it. Quit
-  and relaunch agterm to arm it; in live mode it then runs only if the pane's live shell is gone.
+- **The pin was changed before the pane's shell started.** After a launch or a reopen the pane then
+  opens a plain shell this time, with or without an earlier pin, and the new pin waits for the next launch or reopen.
+- **You reopened a closed session inside its undo grace.** Reopen Closed Item (⌘Z) and `recent open` bring the
+  running shell back then, so no new shell starts to run the pin.
 - **It is not the denylist.** `restore-denylist.conf` is deliberately bypassed for overrides — an override
   names its command on purpose — so a denylisted basename is never the reason it did not run.
 
@@ -310,7 +310,9 @@ Re-run it after switching major versions: v2 removes the marked v1 plugin in its
 User-owned or unreadable v1 files are preserved and reported in the install result.
 The v2 CLI plugin follows the selected session and its descendants, excluding background tabs and headless runs.
 For agy (Antigravity CLI), restart it to load the `agterm-status` hook in `~/.gemini/config/hooks.json`; it installs only
-after agy has created `~/.gemini/config`. A session held active by agy's background work releases when that work ends,
+after agy has created `~/.gemini/config`. Approval prompts show as blocked through agy's status line command in
+`~/.gemini/antigravity-cli/settings.json`, which wraps a status line command you already had; a disabled one or an
+edited agterm one is left alone, and those prompts then show as blocked only if it still runs agterm's command. A session held active by agy's background work releases when that work ends,
 but not when agy exits first: press Esc or Ctrl-C in that pane, or clear the status. Export
 `AGTERM_AGY_IGNORE_BACKGROUND=1` before starting agy to complete each turn regardless. A subagent's finish reports completed,
 even over a pending question, so the session can show completed while the main agent or another subagent still works.

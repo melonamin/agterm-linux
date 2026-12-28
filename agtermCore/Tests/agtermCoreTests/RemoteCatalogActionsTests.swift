@@ -4,6 +4,37 @@ import Testing
 
 @MainActor
 final class RemoteCatalogActionsTests {
+    @Test func callbackTransportSettlesAReplyWithoutTheAsyncRunner() throws {
+        actions = RemoteCatalogActions(mirror: mirror, runner: { _ in
+            Issue.record("the callback host used the async runner")
+            return (1, "")
+        }, automaticLookups: false)
+        install(snapshot(rev: 3))
+        guard case .ready(let prepared) = actions.prepare(rename) else { Issue.record("preparation failed"); return }
+        var response: ControlResponse?
+        actions.send(prepared, launch: { argv, done in
+            let opID = Script.opID(Script.plain(argv))
+            done(RemoteCommandResult(status: 0, stdout: self.reply(.applied, rev: 3)(opID), stderr: ""))
+        }, completion: { response = $0 })
+        #expect(response?.ok == true)
+        #expect(actions.marks.isEmpty)
+    }
+
+    @Test func callbackTransportKeepsALostOutcomeUntilItsReceiptArrives() {
+        actions = RemoteCatalogActions(mirror: mirror, runner: { _ in (1, "") }, automaticLookups: false)
+        install(snapshot(rev: 3))
+        guard case .ready(let prepared) = actions.prepare(rename) else { Issue.record("preparation failed"); return }
+        var response: ControlResponse?
+        actions.send(prepared, launch: { _, done in done(RemoteCommandResult(status: 1, stdout: "", stderr: "lost")) },
+                     completion: { response = $0 })
+        #expect(response?.ok == false)
+        #expect(actions.marks.map(\.unknown) == [true])
+        guard let id = actions.marks.first?.opID else { return }
+        #expect(actions.pendingLookups[id]?.contains("e1") == true)
+        actions.acceptLookup(RemoteCommandResult(status: 0, stdout: reply(.applied, rev: 3)(id), stderr: ""), operation: id)
+        #expect(actions.marks.isEmpty)
+    }
+
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent("agts-actions-\(UUID().uuidString)")
     private let store: AppStore
     private let effects = Effects()
@@ -202,6 +233,38 @@ final class RemoteCatalogActionsTests {
         #expect(actions.marks.isEmpty)
     }
 
+    @Test func aHideChoosesThePaneOnlyOnceTheServerAppliedItAndNoNewStatusCame() async throws {
+        install(snapshot())
+        let row = try #require(store.session(withID: sessionID))
+        func hide(_ answer: @escaping (String) -> String, before: (() -> Void)? = nil) async -> Bool {
+            row.isSplit = true
+            row.dropPaneChoice()
+            queue(answer, before: before)
+            _ = await send(.setSplit(sessionID, shown: false, axis: nil))
+            await settleLookups()
+            row.isSplit = false
+            return row.keepsChosenPane
+        }
+
+        var keptWhilePending = false
+        let applied = await hide(reply(.applied, rev: 0)) {
+            row.isSplit = false
+            keptWhilePending = row.keepsChosenPane
+        }
+        let refused = await hide(reply(.refused))
+        let blockedMeanwhile = await hide(reply(.applied, rev: 0)) {
+            self.store.setAgentIndicator(AgentIndicator(status: .blocked), forSession: self.sessionID)
+        }
+        queueLookup(reply(.applied, rev: 0))
+        let lookedUp = await hide { _ in "" }
+
+        #expect(keptWhilePending)
+        #expect(applied)
+        #expect(!refused)
+        #expect(!blockedMeanwhile)
+        #expect(lookedUp)
+    }
+
     @Test func aCreateThatCommittedAndLostItsReplyIsAppliedByALookupAfterARestart() async {
         install(snapshot())
         queue({ _ in "" })
@@ -215,6 +278,34 @@ final class RemoteCatalogActionsTests {
 
         #expect(script.lookupCalls.count == 2)
         #expect(actions.marks.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func aNewWorkspaceIsCurrentUnlessTheUserMovedOnBeforeItArrived(movedOn: Bool) async {
+        let created = UUID(), other = UUID()
+        install(snapshot(sessions: [session(sessionID, panes: panes), session(other, panes: [UUID()])]))
+        store.selectSession(sessionID)
+        store.setFocusedWorkspace(workspaceID)
+        queue(reply(.applied, rev: 1, id: created.uuidString))
+        var changes = 0
+        actions.onChange = { [weak self] in
+            changes += 1
+            let replied = changes == 2
+            guard replied else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                if movedOn { self.store.selectSession(other) }
+                let added = CatalogWorkspace(id: created, name: "dev", sessions: [])
+                _ = self.mirror.receive(.delta(epoch: "e1", rev: 1, change: .workspaceAdded(added, index: 1)))
+            }
+        }
+
+        let response = await send(.newWorkspace(name: "dev"))
+
+        #expect(response.result?.id == created.uuidString)
+        #expect(store.currentWorkspaceID == (movedOn ? workspaceID : created))
+        #expect(store.visibleWorkspaces.map(\.id) == [workspaceID, created])
+        #expect(store.focusEnabled)
     }
 
     @Test func aPaneActionKeepsThePanesSeenWhenItWasDecided() async throws {
@@ -320,6 +411,16 @@ final class RemoteCatalogActionsTests {
 
     private func reopenReply() {
         queue(answering { $0.recentOpen = ControlRecentOpen(item: self.recentItem([self.sessionID]), window: UUID().uuidString, complete: true) })
+    }
+
+    // a reopened hidden split showed "Ended on HOST" in a remote window until it was shown there
+    @Test func aReopenAsksTheOriginToStartEveryPane() async {
+        installMac(snapshot(sessions: []))
+        reopenReply()
+
+        _ = await send(.reopenRecent(nil))
+
+        #expect(script.commandCalls.first?.contains("--attach-pending") == true)
     }
 
     @Test func aNewStreamDropsTheClaimOfAPaneStillHeld() async throws {

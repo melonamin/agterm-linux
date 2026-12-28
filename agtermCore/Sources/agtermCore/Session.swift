@@ -38,20 +38,40 @@ public final class Session: Identifiable {
     /// Unseen notifications fired by this session's panes while unfocused; the sidebar badge reacts. Ephemeral.
     public var unseenCount: Int = 0
 
-    /// Per-session agent status, driven over the control channel (`session.status`); the sidebar row's
-    /// status glyph reacts. The shown completion can persist, while `paneActivity` is live-only.
-    public var agentIndicator = AgentIndicator()
+    /// agentIndicator is the status the session shows and publishes: blocked on the oldest open review's pane while it
+    /// has one, otherwise `reportedIndicator`, which setting it writes.
+    public var agentIndicator: AgentIndicator {
+        get { reviewIndicator ?? reportedIndicator }
+        set { reportedIndicator = newValue }
+    }
+
+    /// reportedIndicator is the status set over the control channel (`session.status`), which every rule that merges,
+    /// clears or saves a status works on. A shown completion can persist, while `paneActivity` is live-only.
+    var reportedIndicator = AgentIndicator()
+    /// openReviews are the session's reviews waiting for the user, oldest first.
+    var openReviews: [SessionReview] = []
+    /// refusedReview is whether an attached session's host offered a review whose slot or pane was not free here.
+    @ObservationIgnored var refusedReview = false
     @ObservationIgnored var paneActivity: [StatusPane: AgentIndicator] = [:]
 
     /// Last time the status was set, idle and repeated values included; persisted for a shown completion.
     /// Wall-clock: `controlTree` ships it as epoch seconds against `ControlEvent.ts`, where a monotonic instant means nothing.
-    @ObservationIgnored public var statusChangedAt: Date?
+    public var statusChangedAt: Date? {
+        get { openReviews.isEmpty ? reportedTimes.changedAt : reviewTimes.changedAt }
+        set { reportedTimes.changedAt = newValue }
+    }
     /// When the status took its current value, idle included; persisted for a shown completion.
-    @ObservationIgnored public var statusSince: Date?
+    public var statusSince: Date? {
+        get { openReviews.isEmpty ? reportedTimes.since : reviewTimes.since }
+        set { reportedTimes.since = newValue }
+    }
+    @ObservationIgnored var reportedTimes = StatusTimes()
+    /// reviewTimes are the times of the block open reviews put on the session, which no write beneath it moves.
+    @ObservationIgnored var reviewTimes = StatusTimes()
     /// The completion a restore read from disk, held until `AppStore.settleRestoredCompletions` learns whether its pane's daemon survived.
     @ObservationIgnored var unsettledCompletion: CompletionSnapshot?
-    /// Whether the shown status is a settled restored completion no write has replaced: it announces nothing again,
-    /// here or on a Mac showing this session.
+    /// Whether the shown status is a settled restored completion no write has replaced, or the block of reviews an earlier
+    /// run left open: it announces nothing again, here or on a Mac showing this session.
     @ObservationIgnored var statusRestored = false
     /// The shell of the daemon the shown completion's pane ran in when it was written or restored; nil when the
     /// pane ran in no daemon of its own then, and a snapshot keeps no such completion.
@@ -64,6 +84,53 @@ public final class Session: Identifiable {
     /// shown and left. Reset by `AppStore.setAgentIndicator` on a transition INTO blocked — keyed off the
     /// transition, not `statusChangedAt`, so a hook re-asserting `blocked` over `blocked` stays muted.
     @ObservationIgnored public var autoFollowConsumed = false
+
+    /// PaneChoice is whether the user picked the focused pane, by hiding the split or moving focus, since a status last
+    /// asked for a pane; `drops` counts what ended a pick, so a hide confirmed after one is not taken for a newer pick.
+    struct PaneChoice {
+        var made = false
+        var drops = 0
+        /// hide is a hide another host has not answered yet, alive while its request is.
+        weak var hide: PaneHide?
+    }
+
+    final class PaneHide {}
+
+    @ObservationIgnored var paneChoice = PaneChoice()
+    /// When the shown blocked or completed status began asking for its pane; a repeated block keeps it.
+    @ObservationIgnored var attentionSince: Date?
+    /// The origin's stamp of the last blocked or completed status mirrored here; a redelivery carries the same one.
+    @ObservationIgnored var mirroredAttentionStamp: Double?
+
+    /// choosePane focuses a pane the user picked, as opposed to one a status reveal focused.
+    public func choosePane(split: Bool) {
+        splitFocused = split
+        paneChoice.made = hasSplit
+    }
+
+    public func dropPaneChoice() {
+        paneChoice = PaneChoice(drops: paneChoice.drops + 1)
+    }
+
+    /// choiceByHiding is what a hide sent to another host runs once that host confirms it: it records the pane focused
+    /// now, unless focus moved or the pick ended meanwhile. The host's layout can hide the split here first, so the
+    /// pane is kept from the call on, for as long as the result is held. Nil while the split is not shown.
+    public func choiceByHiding() -> (@MainActor () -> Void)? {
+        guard isSplit else { return nil }
+        let hide = PaneHide()
+        paneChoice.hide = hide
+        // the pane, not its side: the host's layout can undo a swap made here
+        return { [weak self, pane = focusedPaneIdentity, drops = paneChoice.drops] in
+            guard let self, focusedPaneIdentity == pane, paneChoice.drops == drops else { return }
+            if paneChoice.hide === hide { paneChoice.hide = nil }
+            choosePane(split: splitFocused)
+        }
+    }
+
+    private var focusedPaneIdentity: UUID? { splitFocused ? splitPaneIdentity : paneIdentity }
+
+    /// Whether a plain visit leaves the maximized pane of a hidden split alone instead of revealing the status pane.
+    public var keepsChosenPane: Bool { hasSplit && !isSplit && (paneChoice.made || paneChoice.hide != nil) }
 
     /// followedCompanions are the origin companions this attached row handled, so none attaches again by itself; companionsBaselined says it took its first list.
     @ObservationIgnored public internal(set) var followedCompanions: Set<String> = []
@@ -241,6 +308,10 @@ public final class Session: Identifiable {
     /// which seeds from `effectiveCwd`.
     @ObservationIgnored public var initialSplitCwd: String?
 
+    /// hiddenSplitToStart is the hidden split whose shell the deck starts without showing it: another Mac attaches only
+    /// a session whose every pane runs. A split replaced since then no longer matches it.
+    public var hiddenSplitToStart: UUID?
+
     /// Terminal font size in points, nil for the ghostty config default. Set on the surface at creation, written back on cmd +/-, persisted.
     @ObservationIgnored public var fontSize: Double?
 
@@ -295,11 +366,11 @@ public final class Session: Identifiable {
     /// The split (right) pane's persisted restore-command override, the split analogue of `restoreCommand`.
     @ObservationIgnored public var splitRestoreCommand: String?
 
-    /// The main pane's TRANSIENT override for THIS launch, copied from `restoreCommand` by an app-bootstrap
-    /// restore, consumed by `takePendingRestoreOverride(pane:)`, never persisted. A session that was not
-    /// bootstrap-restored (fresh, Recent Closed, duplicated, rebuilt after a mid-process window reload) starts
-    /// nil, so nothing fires. The ONLY restore-override state a surface factory may read: it freezes what was
-    /// eligible at process start, so a command written over the socket during this run never executes in it.
+    /// The main pane's TRANSIENT override for its next spawn, copied from `restoreCommand` when the
+    /// session is rebuilt from its snapshot (a launch, or a reopened session, workspace or window), consumed by
+    /// `takePendingRestoreOverride(pane:)`, never persisted. A fresh or duplicated session starts nil. The
+    /// ONLY restore-override state a surface factory may read: no command written over the socket enters it,
+    /// so none executes in the session it was written to; a write only leaves `""` for a pane not started yet.
     @ObservationIgnored public var pendingRestoreCommand: String?
     /// The split analogue of `pendingRestoreCommand`, seeded for a shown or hidden restored split; a hidden
     /// split keeps it until its pane is shown.
@@ -371,7 +442,7 @@ public final class Session: Identifiable {
     /// which falls back to `hudHeightPercent`. Cleared with the rest of the HUD state, never persisted.
     public var hudHeightPoints: Double?
 
-    /// hudFontSize is the point size the live HUD's surface was created at: the caller's `HudSpec.fontSize`
+    /// hudFontSize is the point size the HUD was opened at: the caller's `HudSpec.fontSize`
     /// or the session's size at open. Measuring reads it, so a session zoom after open cannot change the
     /// cell a HUD is sized with. Cleared with the rest of the HUD state, never persisted.
     @ObservationIgnored public var hudFontSize: Double?
@@ -387,6 +458,9 @@ public final class Session: Identifiable {
     /// the deck reads it to keep the session focusable and to place the panel. Ephemeral, never persisted —
     /// a HUD is a message about work in flight and means nothing after a relaunch.
     public var hudSpec: HudSpec?
+
+    /// Linux HUD helper body path. The GTK host re-reads this file while the panel is live.
+    @ObservationIgnored public var hudFile: String?
 
     /// Stable identity of the pane whose bounds scope the HUD, nil for the session detail bounds. The identity
     /// follows its shell through pane swaps and split-survivor promotion.
@@ -492,27 +566,17 @@ public final class Session: Identifiable {
         return nil
     }
 
-    /// Path to the rendered-message file the HUD helper re-reads each tick (`AGTERM_HUD_FILE`); `discardHudBody`
-    /// deletes it. Per SESSION, so an update rewrites the path the running helper already opened.
-    /// `@ObservationIgnored`: the surface factory, the HUD commands and `overlay close` read it, and none of
-    /// them is a view that must re-render when it changes.
-    @ObservationIgnored public var hudFile: String?
-
-    /// Drops the HUD: deletes the body file and clears the state describing it. The single owner of that
-    /// deletion, so it happens wherever a HUD is discarded — `closeOverlay` and every teardown that discards
-    /// the whole session — and not only where a realized surface tears itself down. The file carries the
-    /// panel's TEXT under a world-readable `/tmp` path, so a HUD closed before its surface existed must not
-    /// leave it there. Deleting it also stops a helper still running against it.
+    /// Release the panel and cancel its timer and any outstanding presentation.
     public func discardHudBody() {
-        if let hudFile { try? FileManager.default.removeItem(atPath: hudFile) }
         let cancelTimer = onHudDiscarded
         let withdraw = onHudWithdrawn
         onHudDiscarded = nil
         onHudWithdrawn = nil
         onHudGeometryChange = nil
         hudSpec = nil
-        hudPaneIdentity = nil
+        if let hudFile { try? FileManager.default.removeItem(atPath: hudFile) }
         hudFile = nil
+        hudPaneIdentity = nil
         hudHeightPercent = nil
         hudHeightPoints = nil
         hudFontSize = nil
@@ -530,8 +594,8 @@ public final class Session: Identifiable {
     /// remoteConnectionRevision changes with the connection, so an observer of `remoteConnection` is told.
     var remoteConnectionRevision = 0
 
-    /// Tells attached viewers the panel is gone. Set when the HUD is published, so a panel whose body was
-    /// never written, and so never published, withdraws nothing.
+    /// onHudWithdrawn tells attached viewers the panel is gone. It is set when the HUD is published, so a panel
+    /// never published withdraws nothing.
     @ObservationIgnored var onHudWithdrawn: (() -> Void)?
 
     /// When the app hides the published panel, nil for a persistent one.
@@ -549,7 +613,7 @@ public final class Session: Identifiable {
     /// that drops a HUD already routes through that one method, which is why the hook hangs there.
     public var onHudDiscarded: (() -> Void)?
 
-    /// onHudGeometryChange tells the app the bounds the live HUD is laid out in, or its surface's grid,
+    /// onHudGeometryChange tells the app the bounds the live HUD is laid out in
     /// changed, so it can measure the panel again; `discardHudBody` clears it with the rest of the HUD state.
     @ObservationIgnored public var onHudGeometryChange: (() -> Void)?
 
@@ -755,10 +819,10 @@ public final class Session: Identifiable {
     }
 
     /// Takes the pane's PENDING restore-command override, clearing it so a second surface for the same pane
-    /// this launch gets a plain shell: `makeSplitSurface` runs again on a fresh ⌘D after a split shell exits,
+    /// this launch or reopen gets a plain shell: `makeSplitSurface` runs again on a fresh ⌘D after a split shell exits,
     /// and a leftover payload would fire twice mid-session. The PERSISTED `restoreCommand`/`splitRestoreCommand`
-    /// are untouched — sticky, they must fire again after the next restart. `.scratch` returns nil, never
-    /// restored.
+    /// are untouched — sticky, they must fire again after the next restart or reopen.
+    /// `.scratch` returns nil, never restored.
     public func takePendingRestoreOverride(pane: StatusPane) -> String? {
         switch pane {
         case .left:
@@ -772,6 +836,12 @@ public final class Session: Identifiable {
         case .scratch:
             return nil
         }
+    }
+
+    /// Arms each pane's persisted `session.restore` pin for the surface its next spawn creates.
+    func armRestorePins() {
+        pendingRestoreCommand = restoreCommand
+        pendingSplitRestoreCommand = splitRestoreCommand
     }
 
     /// Takes the pane's transient captured foreground command, clearing it so it fires once. Same
@@ -809,13 +879,13 @@ public final class Session: Identifiable {
         clearPendingForegroundCommands()
     }
 
-    /// Drops every unconsumed bootstrap payload — both override pins and both captured commands — leaving
-    /// the persisted fields alone. Called where a live `Session` leaves the tree but may return as the SAME
-    /// object (the soft-close grace window): a payload armed at bootstrap would otherwise survive the round
-    /// trip and fire when its surface is rebuilt.
+    /// Drops every unconsumed payload — both override pins, armed by a launch or a reopen, and
+    /// both captured commands — leaving the persisted fields alone. Called where a live `Session` leaves the tree
+    /// but may return as the SAME object (the soft-close grace window), so no armed line fires after the round trip.
+    /// A pending `""` stays, or the pane would run its creation command.
     public func clearPendingRestoreOverrides() {
-        pendingRestoreCommand = nil
-        pendingSplitRestoreCommand = nil
+        if pendingRestoreCommand?.isEmpty == false { pendingRestoreCommand = nil }
+        if pendingSplitRestoreCommand?.isEmpty == false { pendingSplitRestoreCommand = nil }
         clearPendingForegroundCommands()
     }
 

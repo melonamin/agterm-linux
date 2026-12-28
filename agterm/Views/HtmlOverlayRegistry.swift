@@ -2,9 +2,10 @@ import AppKit
 import WebKit
 import agtermCore
 
-/// HtmlOverlayRegistry owns the web view of every open HTML overlay, keyed by the page's id rather than
+/// HtmlOverlayRegistry owns the page of every open HTML overlay, web or native text, keyed by the page's id rather than
 /// by a host view or a pane, so a page survives remounts, session switches, pane swaps and the soft-close
-/// window. It drops a page only when the model releases it through `HtmlOverlayReleases`.
+/// window. It drops a page only when the model releases it through `HtmlOverlayReleases`, or at once when `viewPage` built
+/// it for an overlay that has left its slot.
 @MainActor
 final class HtmlOverlayRegistry {
     static let shared = HtmlOverlayRegistry()
@@ -30,7 +31,7 @@ final class HtmlOverlayRegistry {
     // the main actor is free while WebKit removes data, so a page opened then would write into the store
     // being emptied
     private var clearing = false
-    private var pages: [UUID: HtmlOverlayPage] = [:]
+    private var pages: [UUID: any OverlayPage] = [:]
     private var appearanceObserver: NSObjectProtocol?
 
     /// install connects the model's release signal and the theme refresh; called once at launch.
@@ -43,15 +44,33 @@ final class HtmlOverlayRegistry {
         }
     }
 
-    /// page returns the live page for `overlay`, creating and loading its web view on first use.
-    /// `backgroundColor` is the overlay's `--background-color`, which replaces the theme background.
-    /// `replica` is the way back to the Mac that opened a page shown here for it.
+    /// page returns the live page for `overlay`, creating and loading it on first use: a native page for a text
+    /// or markdown file, a web page otherwise. `backgroundColor` is the overlay's `--background-color`, which replaces the theme
+    /// background. `replica` is the way back to the Mac that opened a page shown here for it.
     func page(for overlay: HtmlOverlay, store: AppStore, backgroundColor: String? = nil,
-              replica: HtmlReplicaLink? = nil) -> HtmlOverlayPage {
-        makePage(for: overlay, store: store, backgroundColor: backgroundColor, replica: replica) { $0.wire(to: store) }
+              replica: HtmlReplicaLink? = nil) -> any OverlayPage {
+        if let page = pages[overlay.id] { return page }
+        guard NativeTextPage.shows(overlay) else {
+            return makePage(for: overlay, store: store, backgroundColor: backgroundColor, replica: replica) { $0.wire(to: store) }
+        }
+        let page = NativeTextPage(overlay: overlay, sink: store, backgroundColor: backgroundColor,
+                                  theme: theme(backgroundColor: backgroundColor), zoom: zoom, replica: replica,
+                                  browser: browser)
+        page.wire(to: store)
+        pages[overlay.id] = page
+        return page
     }
 
-    /// panelPage is `page(for:)` for a window's sidebar panel.
+    /// viewPage is `page(for:)` for a view, which can still draw an overlay that has left its slot. A page made for one is
+    /// closed at once, or it would run unseen and could take a review from the page that shows it.
+    func viewPage(for overlay: HtmlOverlay, store: AppStore, backgroundColor: String?) -> any OverlayPage {
+        if let page = pages[overlay.id] { return page }
+        let page = page(for: overlay, store: store, backgroundColor: backgroundColor)
+        if !store.pageShown(overlay.id) { release(overlay.id) }
+        return page
+    }
+
+    /// panelPage is `page(for:)` for a window's sidebar panel, which is always a web page.
     func panelPage(for overlay: HtmlOverlay, store: AppStore) -> HtmlOverlayPage {
         makePage(for: overlay, store: store) { $0.wirePanel(to: store) }
     }
@@ -59,7 +78,7 @@ final class HtmlOverlayRegistry {
     // prepare runs before the first load, so a panel page refuses focus before its autofocus can ask for it
     private func makePage(for overlay: HtmlOverlay, store: AppStore, backgroundColor: String? = nil,
                           replica: HtmlReplicaLink? = nil, prepare: (HtmlOverlayPage) -> Void) -> HtmlOverlayPage {
-        if let page = pages[overlay.id] { return page }
+        if let page = pages[overlay.id] as? HtmlOverlayPage { return page }
         let page = HtmlOverlayPage(overlay: overlay, sink: store, backgroundColor: backgroundColor,
                                    theme: theme(backgroundColor: backgroundColor), browser: browser, sharing: sharing,
                                    storage: storage(for: overlay), replica: replica, prepare: prepare)
@@ -117,7 +136,7 @@ final class HtmlOverlayRegistry {
 
     func setZoom(_ zoom: Double) {
         self.zoom = zoom
-        for page in pages.values { page.webView.pageZoom = zoom }
+        for page in pages.values { page.setZoom(zoom) }
     }
 
     /// theme is the terminal theme's colors as a page's default style, the overlay's own background first.
@@ -136,21 +155,40 @@ final class HtmlOverlayRegistry {
         for page in pages.values { page.applyTheme(theme(backgroundColor: page.backgroundColor)) }
     }
 
-    func existing(_ id: UUID) -> HtmlOverlayPage? { pages[id] }
+    func existing(_ id: UUID) -> (any OverlayPage)? { pages[id] }
+
+    /// existingWeb is `existing` for a caller that needs the web view: page read, insert and the sidebar panel.
+    func existingWeb(_ id: UUID) -> HtmlOverlayPage? { pages[id] as? HtmlOverlayPage }
 
     func release(_ id: UUID) {
         pages.removeValue(forKey: id)?.close()
     }
 
     /// focusCover gives first responder to the page covering `session` and returns true when a page
-    /// covers it, mounted or not: the caller must then leave the hidden terminal beneath alone.
-    @discardableResult func focusCover(of session: Session) -> Bool {
+    /// covers it, mounted or not: the caller must then leave the hidden terminal beneath alone. `field` puts the keyboard
+    /// in a field instead when it is that page's.
+    @discardableResult func focusCover(of session: Session, placing field: PageFieldReturn? = nil) -> Bool {
         guard let overlay = session.topmostHtmlOverlay else { return false }
-        if let view = pages[overlay.id]?.webView, let window = view.window, !view.holdsFocus,
-           !view.deferFocusToAsk(in: session) {
-            window.makeFirstResponder(view)
+        if let page = pages[overlay.id], let window = page.view.window, !page.holdsFocus,
+           !GhosttySurfaceView.paletteOwnsFocus(in: window), !page.deferFocusToAsk(in: session) {
+            if let field, field.page == overlay.id { field.focus() } else { window.makeFirstResponder(page.focusView) }
         }
         return true
+    }
+
+    /// fieldReturn is `OverlayPage.fieldReturn` of the page `holder` is in.
+    func fieldReturn(to holder: NSView) -> PageFieldReturn? {
+        pages.values.first { holder.isDescendant(of: $0.view) }?.fieldReturn()
+    }
+
+    /// typedPage is the page `holder` is in, when text is being typed there.
+    func typedPage(_ holder: NSView) -> UUID? {
+        pages.first { holder.isDescendant(of: $1.view) && (KeyboardMonitor.editsText(holder) || $1.reviewed?.isWriting == true) }?.key
+    }
+
+    /// coverHoldsFocus says whether the page covering `session` has the keyboard.
+    func coverHoldsFocus(of session: Session) -> Bool {
+        session.topmostHtmlOverlay.flatMap { pages[$0.id] }?.holdsFocus == true
     }
 
     /// refocus returns the keyboard to whatever covers `session` after a cover closed or changed.
@@ -207,11 +245,13 @@ extension HtmlOverlayPage {
             webView.fileDrop = HtmlOverlayFileDrop(pageID: id, store: store, viaOrigin: replica != nil)
             if overlay.javascript { webView.fileDrop?.install(on: webView.configuration.userContentController) }
         }
+        webView.leavesFileDrops = overlay.fileDrops
         webView.onFocus = { [weak store] in
             guard let slot = store?.htmlOverlaySlot(id), let pane = slot.pane else { return }
             slot.session.splitFocused = pane == .right
         }
         webView.loadFailed = { [weak store] in store?.htmlOverlay(withID: id)?.loadState == .failed }
+        webView.awaitsFirstContent = { [weak store] in store?.htmlOverlay(withID: id)?.awaitsFirstContent == true }
         // mirrors deferMouseToAsk: a click on a session-wide page beside a pane ask selects the uncovered pane,
         // or the next refocus hands the keys back to the ask
         webView.onClick = { [weak store] in
@@ -220,11 +260,14 @@ extension HtmlOverlayPage {
         }
         // a split collapse or pane move takes the view out of its window with no visibility update
         webView.onDetach = { [weak self] in self?.endPrompt() }
-        webView.viewer = overlay.source.kind.isViewer
         // an unhandled Esc returns only after the web process replies, so the page must still hold the keyboard then
-        webView.onCancel = { [weak store, weak webView] in
-            guard let webView, webView.window?.firstResponder === webView else { return }
-            store?.closeViewerOnEscape(id)
+        webView.onCancel = overlay.escapeAction == nil && reviewPage == nil ? nil : { [weak store, weak webView, weak reviewPage] in
+            guard let webView, webView.window?.firstResponder === webView,
+                  !GhosttySurfaceView.paletteOwnsFocus(in: webView.window) else { return }
+            if let reviewPage { reviewPage.stepBack() } else { store?.escapeHtmlOverlay(id) }
+        }
+        if let reviewPage, let review = overlay.source.reviewID {
+            reviewPage.end = { [weak store] exit, done in done(store?.closeReview(review, exit)) }
         }
         webView.onUserInput = { [weak self, weak store] in
             self?.promptsSilenced = false
@@ -271,6 +314,7 @@ extension HtmlOverlayPage {
         webView.fileDrop?.close()
         webView.onFocus = nil
         webView.loadFailed = nil
+        webView.awaitsFirstContent = nil
         webView.onClick = nil
         webView.onUserInput = nil
         webView.onDetach = nil
@@ -307,8 +351,8 @@ struct SystemHtmlSharing: HtmlSharing {
 /// SystemBrowser opens with the default web browser whatever the URL's type, so a file shows as a page rather
 /// than going to the app its type maps to.
 struct SystemBrowser: HtmlBrowser {
-    func confirm(_ url: URL, over webView: WKWebView, _ done: @escaping (Bool) -> Void) -> (() -> Void)? {
-        guard let window = webView.window, window.attachedSheet == nil else { return nil }
+    func confirm(_ url: URL, over view: NSView, _ done: @escaping (Bool) -> Void) -> (() -> Void)? {
+        guard let window = view.window, window.attachedSheet == nil else { return nil }
         let alert = NSAlert()
         alert.messageText = "Open \(HtmlSource.origin(of: url) ?? url.absoluteString) in your browser?"
         alert.informativeText = url.absoluteString

@@ -370,6 +370,19 @@ struct HtmlOverlayTests {
     }
 
     @Test(arguments: [
+        ("http://127.0.0.1:8437", true), ("http://[::1]:80", true), ("http://app.localhost", true),
+        ("http://192.168.1.5:3000", true), ("https://10.0.0.7", true), ("http://172.31.0.1", true), ("http://169.254.3.4", true),
+        ("http://[fd12:3456::1]", true), ("http://[fe80::1]", true), ("http://nas:5000", true), ("http://3dprinter:8080", true), ("http://studio.local", true),
+        ("http://172.32.0.1", false), ("http://8.8.8.8", false), ("http://134744072", false), ("http://0x08080808", false),
+        ("http://010.0.0.1", false), ("http://10.1", false), ("http://192.168.1.5.example.com", false),
+        ("http://[2001:db8::1]", false), ("http://[fd::1]", false), ("http://local", true), ("http://example.com", false),
+        ("report.html", false),
+    ])
+    func onlyAHostOnTheLocalNetworkLosesItsAddress(_ text: String, _ local: Bool) {
+        #expect(HtmlSource.isLocalNetwork(text) == local)
+    }
+
+    @Test(arguments: [
         ("http://app.localhost:3000/", true),
         ("https://a.b.LOCALHOST/", true),
         ("http://localhost/", false),
@@ -482,12 +495,38 @@ struct HtmlOverlayTests {
         (.document(path: "/tmp/a.html"), false), (.replica(path: "/r/a.html", content: .html), false),
         (.pdf(path: "/tmp/a.pdf"), true), (.replica(path: "/r/a.pdf", content: .pdf), true),
     ])
-    func escapeClosesOnlyAViewer(_ source: HtmlSource, _ closes: Bool) throws {
+    func escapeClosesOnlyAViewerByDefault(_ source: HtmlSource, _ closes: Bool) throws {
         let page = HtmlOverlay(source: source)
         #expect(store.openHtmlOverlay(session.id, pane: nil, overlay: page, sizePercent: nil) == nil)
 
-        #expect(store.closeViewerOnEscape(page.id) == closes)
+        #expect(store.escapeHtmlOverlay(page.id) == closes)
         #expect(store.htmlOverlaySlot(page.id) == nil ? closes : !closes)
+    }
+
+    @Test func escapeClosesOrHidesAWebPageThatAsksForItAndOnlyOnTop() throws {
+        let url = try HtmlSource.url(#require(URL(string: "http://localhost:5001/")))
+        func open(_ esc: PageEscape?, pane: OverlayPane? = nil) -> UUID {
+            let page = HtmlOverlay(source: url, esc: esc)
+            #expect(store.openHtmlOverlay(session.id, pane: pane, overlay: page, sizePercent: nil) == nil)
+            return page.id
+        }
+        #expect(!store.escapeHtmlOverlay(open(nil)))
+        #expect(session.htmlOverlayVisible)
+        store.closeOverlay(session.id)
+
+        let closing = open(.close)
+        #expect(!store.closeViewerOnEscape(closing))
+        #expect(store.escapeHtmlOverlay(closing))
+        #expect(!session.htmlOverlayActive)
+
+        split()
+        session.splitFocused = false
+        let hiding = open(.hide, pane: .right)
+        #expect(!store.escapeHtmlOverlay(hiding))
+        session.splitFocused = true
+        #expect(store.escapeHtmlOverlay(hiding))
+        #expect(session.paneOverlay(.right)?.hidden == true)
+        #expect(!store.escapeHtmlOverlay(hiding))
     }
 
     @Test func escapeLeavesAViewerThatIsNotOnTop() throws {
@@ -495,14 +534,14 @@ struct HtmlOverlayTests {
         session.splitFocused = false
         let pane = HtmlOverlay(source: .text(path: "/tmp/r.log", line: nil))
         #expect(store.openHtmlOverlay(session.id, pane: .right, overlay: pane, sizePercent: nil) == nil)
-        #expect(!store.closeViewerOnEscape(pane.id))
+        #expect(!store.escapeHtmlOverlay(pane.id))
 
         session.splitFocused = true
         session.scratchActive = true
-        #expect(!store.closeViewerOnEscape(pane.id))
+        #expect(!store.escapeHtmlOverlay(pane.id))
 
         session.scratchActive = false
-        #expect(store.closeViewerOnEscape(pane.id))
+        #expect(store.escapeHtmlOverlay(pane.id))
         #expect(session.paneOverlay(.right) == nil)
     }
 }

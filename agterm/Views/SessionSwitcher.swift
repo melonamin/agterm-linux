@@ -5,8 +5,7 @@ import SwiftUI
 /// The Ctrl-Tab "previously visited session" switcher (macOS app-switcher style): hold Ctrl and press Tab to
 /// walk a frozen most-recently-used list (Shift+Tab reverses), release Ctrl to commit the highlighted
 /// session. The order comes from `AppStore.sessionRecency`, snapshotted on `begin()` so cycling never
-/// reorders it — only the commit does, via selection. Keys come from app-wide `NSEvent` local monitors, not
-/// SwiftUI shortcuts, because the interaction needs Tab-while-held plus the modifier-release commit signal.
+/// reorders it — only the commit does, via selection. The shared keyboard monitor delivers both Tab and the modifier release.
 @Observable
 @MainActor
 final class SessionSwitcher {
@@ -19,71 +18,33 @@ final class SessionSwitcher {
     private(set) var candidates: [UUID] = []
     private(set) var index = 0
 
-    @ObservationIgnored private var keyMonitor: Any?
-    @ObservationIgnored private var flagsMonitor: Any?
-
-    private static let tabKey: UInt16 = 48
-    private static let escapeKey: UInt16 = 53
     /// Cap on rows shown: a quick most-recent jump, not a full session list (the ⌃P fuzzy palette covers
     /// everything); the recency STORE keeps its full 100-item history. Shared with the mouse-driven
     /// recent-sessions popover so the two list the same sessions.
     static let maxCandidates = 10
 
-    init(library: WindowLibrary, canSwitch: @escaping () -> Bool) {
-        self.library = library
-        self.canSwitch = canSwitch
+    init(actions: AppActions) {
+        self.library = actions.library
+        self.canSwitch = { actions.uiActionsEnabled && !WindowRegistry.shared.otherWindowHasKey }
+        actions.sessionSwitcher = self
     }
 
-    /// Install the local monitors once: `.keyDown` for Ctrl+Tab / Ctrl+Shift+Tab / Esc, and
-    /// `.flagsChanged` to detect Ctrl being released (the commit).
-    func start() {
-        guard keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            // returning nil consumes the event so the terminal never sees Ctrl-Tab.
-            return self.handleKeyDown(event) ? nil : event
-        }
-        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.handleFlagsChanged(event)
-            return event
-        }
+    func cycle(reverse: Bool) {
+        guard canSwitch() else { return reset() }
+        if isActive { advance(reverse: reverse) } else { begin() }
     }
 
-    private func handleKeyDown(_ event: NSEvent) -> Bool {
-        if event.keyCode == Self.tabKey, event.modifierFlags.contains(.control) {
-            guard canSwitch() else {
-                reset()
-                return true
-            }
-            if isActive { advance(reverse: event.modifierFlags.contains(.shift)) } else { begin() }
-            return true
-        }
-        if isActive, event.keyCode == Self.escapeKey {
-            reset()
-            return true
-        }
-        return false
-    }
-
-    private func handleFlagsChanged(_ event: NSEvent) {
-        guard canSwitch() else {
-            reset()
-            return
-        }
-        if isActive, !event.modifierFlags.contains(.control) { commit() }
-    }
-
-    /// Snapshot the MRU order (live sessions only, capped at `maxCandidates`) and pre-select the previous
-    /// session; no-op with fewer than two sessions. Scoped to the VISIBLE/FILTERED set (`navigableSessions`
-    /// — the flagged set in flagged mode, the MARKED workspaces' sessions while the filter applies, else
-    /// all), so clearing the flag or suspending the filter restores the full MRU.
+    /// Snapshot the MRU order of what the sidebar lists (`navigableSessions`, live sessions only, capped at
+    /// `maxCandidates`) and pre-select the previous session; no-op with nothing else to switch to.
     private func begin() {
         guard let store else { return }
         let valid = Set(store.navigableSessions.map(\.id))
         let order = store.sessionRecency.top(Self.maxCandidates, in: valid)
-        guard order.count > 1 else { return }
+        // when the sidebar hides the current session, the first candidate is already the previous session
+        let start = order.first == store.selectedSessionID ? 1 : 0
+        guard order.indices.contains(start) else { return }
         candidates = order
-        index = 1
+        index = start
         isActive = true
     }
 
@@ -93,9 +54,9 @@ final class SessionSwitcher {
         index = ((index + (reverse ? -1 : 1)) % count + count) % count
     }
 
-    private func commit() {
+    func commit() {
         defer { reset() }
-        guard candidates.indices.contains(index), let store else { return }
+        guard canSwitch(), candidates.indices.contains(index), let store else { return }
         // a Ctrl-Tab commit is a user-initiated selection: note activity so it buys the full idle grace
         // before auto-follow can pull the selection back.
         store.noteUserActivity()
@@ -115,7 +76,7 @@ final class SessionSwitcher {
 
 /// The switcher overlay: a top-centered list of the frozen candidates (name + workspace · cwd), current pick
 /// highlighted. Keyboard-driven with no focusable control, so the terminal keeps first responder and the
-/// global monitors drive selection.
+/// shared keyboard monitor drives selection.
 struct SessionSwitcherOverlay: View {
     let switcher: SessionSwitcher
     let store: AppStore

@@ -15,13 +15,15 @@ final class WindowLibraryRemoteTests {
 
     private final class Binder: RemoteCatalogEffects {
         let bind: (UUID) -> Bool
-        init(bind: @escaping (UUID) -> Bool) { self.bind = bind }
+        let saveView: () -> Void
+        init(bind: @escaping (UUID) -> Bool, saveView: @escaping () -> Void) { (self.bind, self.saveView) = (bind, saveView) }
         func attachCommand(host _: String, pane _: CatalogPane, claim _: Bool) -> String { "attach" }
         func catalogRowAdded(_: Session) {}
         func catalogRowRemoved(_: UUID) {}
         func catalogRowEnded(_: UUID) {}
         func catalogPaneNeedsAttach(_: UUID, session _: UUID) {}
         func catalogBound(_ catalogID: UUID) -> Bool { bind(catalogID) }
+        func catalogViewStateChanged() { saveView() }
         func catalogStateChanged(_: RemoteCatalogMirror.State) {}
     }
 
@@ -32,10 +34,10 @@ final class WindowLibraryRemoteTests {
 
     private func mirror(_ library: WindowLibrary, window id: UUID, host: String,
                         viewState: RemoteWindowViewState = RemoteWindowViewState()) throws -> (RemoteCatalogMirror, Binder) {
-        let binder = Binder { catalogID in
+        let binder = Binder(bind: { catalogID in
             if case .duplicate = library.bindCatalog(catalogID, toWindow: id) { return false }
             return true
-        }
+        }, saveView: { library.saveRemoteViewState(for: id) })
         let store = try #require(library.store(for: id))
         return (RemoteCatalogMirror(host: host, store: store, effects: binder, viewState: viewState), binder)
     }
@@ -65,6 +67,27 @@ final class WindowLibraryRemoteTests {
         withExtendedLifetime(binder) { library.closeWindow(remote.id) }
 
         #expect(!RemoteReconnectBook.shared.waiting(pane: pane))
+    }
+
+    // a dashboard showing only the right pane closed when the server ended the left one
+    @Test func aRemoteWindowsDashboardKeepsTheRightPaneWhenTheServerEndsTheLeftOne() throws {
+        let library = WindowLibrary(directory: directory)
+        let remote = library.newRemoteWindow(host: "buildbox")
+        let (mirror, binder) = try mirror(library, window: remote.id, host: "buildbox")
+        var entry = catalogSession()
+        let left = entry.panes[0].identity
+        entry.panes.append(CatalogPane(identity: UUID(), daemon: "agterm-right", endpoint: entry.panes[0].endpoint))
+        _ = mirror.receive(.snapshot(snapshot(UUID(), sessions: [entry])))
+        let dashboard = DashboardController()
+        dashboard.open(members: [DashboardMember(session: entry.id, surface: .split)])
+        DashboardControllerRegistry.shared.register(remote.id, controller: dashboard)
+        defer { DashboardControllerRegistry.shared.unregister(remote.id) }
+
+        _ = withExtendedLifetime(binder) {
+            mirror.receive(.delta(epoch: "e1", rev: 1, change: .paneRemoved(left, session: entry.id)))
+        }
+
+        #expect(dashboard.members == [DashboardMember(session: entry.id, surface: .primary)])
     }
 
     @Test func aRemoteWindowIsNeverSeededAndKeepsItsSourceAcrossARelaunch() throws {
@@ -234,9 +257,13 @@ final class WindowLibraryRemoteTests {
         let offline = try #require(library.loadStore(for: remote.id))
         offline.openSidebarPanel(panel("/p/one.html"))
         offline.openSidebarPanel(panel("/p/two.html"))
+        let page = offline.sidebarPanel?.overlay.id
+        #expect(offline.setSidebarPanelHeight(420))
+        #expect(offline.sidebarPanel?.overlay.id == page)
         let saved = library.remoteViewState(for: remote.id)
         #expect(saved.selectedSessionID == row)
         #expect(saved.sidebarPanel?.page.source == .file(path: "/p/two.html", grantRoot: nil))
+        #expect(saved.sidebarPanel?.height == 420)
         library.closeWindow(remote.id)
 
         let reopened = try #require(library.loadStore(for: remote.id))
@@ -260,6 +287,32 @@ final class WindowLibraryRemoteTests {
         withExtendedLifetime(thirdBinder) { library.closeWindow(remote.id) }
         #expect(try #require(library.loadStore(for: remote.id)).sidebarPanel == nil)
         #expect(library.remoteViewState(for: remote.id).sidebarPanel == nil)
+    }
+
+    // forgetting the deleted session saved the window before its filter was back, so a crash lost the filter
+    @Test func aReopenedWindowKeepsItsSavedFilterWhenADetachedSessionWasDeletedMeanwhile() throws {
+        let library = WindowLibrary(directory: directory)
+        let remote = library.newRemoteWindow(host: "buildbox")
+        let detached = UUID()
+        let catalogID = UUID()
+        let (first, firstBinder) = try mirror(library, window: remote.id, host: "buildbox")
+        _ = first.receive(.snapshot(snapshot(catalogID, sessions: [catalogSession(detached)])))
+        first.detach(sessions: [detached])
+        let store = try #require(library.store(for: remote.id))
+        store.restoreFocus(ids: [workspaceID], enabled: true)
+        store.save()
+        withExtendedLifetime(firstBinder) { library.closeWindow(remote.id) }
+        let saved = library.remoteViewState(for: remote.id)
+        try #require(saved.detachedSessions == [detached])
+
+        library.loadStore(for: remote.id)
+        let (second, secondBinder) = try mirror(library, window: remote.id, host: "buildbox", viewState: saved)
+        _ = withExtendedLifetime(secondBinder) { second.receive(.snapshot(snapshot(catalogID, sessions: []))) }
+
+        let reopened = library.remoteViewState(for: remote.id)
+        #expect(reopened.focusedWorkspaces == [workspaceID])
+        #expect(reopened.workspaceFilter)
+        #expect(reopened.detachedSessions.isEmpty)
     }
 
     @Test func aMalformedPanelKeepsTheRestOfTheRemoteViewState() throws {
