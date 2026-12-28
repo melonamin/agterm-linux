@@ -101,7 +101,7 @@ public final class SnapshotOfferBook {
     public func adopt(descriptor: Int32, claim: UUID) -> Bool {
         guard let offer = claimed.removeValue(forKey: claim) else { return false }
         let stream = SnapshotServeStream(descriptor: descriptor, candidate: offer.candidate) { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.streams[claim] = nil } }
+            MainActorHop.enqueue { self?.streams[claim] = nil }
         }
         streams[claim] = stream
         stream.start()
@@ -123,10 +123,7 @@ public final class SnapshotOfferBook {
     }
 
     private func afterClaimWindow(_ end: @escaping @MainActor () -> Void) {
-        Task {
-            try? await Task.sleep(for: .seconds(AppStore.pageClaimWindow + 0.1))
-            end()
-        }
+        MainTimer.schedule(after: AppStore.pageClaimWindow + 0.1, end)
     }
 
     var isIdle: Bool { offers.isEmpty && claimed.isEmpty && streams.isEmpty }

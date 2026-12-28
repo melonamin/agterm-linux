@@ -459,6 +459,9 @@ public final class Session: Identifiable {
     /// a HUD is a message about work in flight and means nothing after a relaunch.
     public var hudSpec: HudSpec?
 
+    /// Linux HUD helper body path. The GTK host re-reads this file while the panel is live.
+    @ObservationIgnored public var hudFile: String?
+
     /// Stable identity of the pane whose bounds scope the HUD, nil for the session detail bounds. The identity
     /// follows its shell through pane swaps and split-survivor promotion.
     public var hudPaneIdentity: UUID?
@@ -571,6 +574,8 @@ public final class Session: Identifiable {
         onHudWithdrawn = nil
         onHudGeometryChange = nil
         hudSpec = nil
+        if let hudFile { try? FileManager.default.removeItem(atPath: hudFile) }
+        hudFile = nil
         hudPaneIdentity = nil
         hudHeightPercent = nil
         hudHeightPoints = nil

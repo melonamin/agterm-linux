@@ -99,6 +99,8 @@ extension AppStore {
         guard hub.supports(PresentationHub.pageTextKind, owner: owner) else { return completion(.local) }
         if case .files = action, !hub.supports(PresentationHub.pageFilesKind, owner: owner) { return completion(.local) }
         if case .expand = action, !hub.supports(PresentationHub.pageExpandKind, owner: owner) { return completion(.local) }
+        if case .expand = action, slot.page?.overlay.isTable == true,
+           !hub.supports(PresentationHub.pageTableKind, owner: owner) { return completion(.local) }
         var seq = 0
         session.remoteOverlays.updatePage(slot.job) { seq = $0.nextSeq() }
         let wait = RemoteTextWait(job: slot.job, seq: seq)

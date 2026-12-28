@@ -85,6 +85,7 @@ extension AppStore {
 
     /// Idempotently shows or hides a split, optionally selecting its arrangement when showing. Hiding never
     /// changes the stored axis, so generic hide/show and a later same-axis command preserve the layout.
+    /// It records no pane choice: another host's layout comes through here too, so a user's hide records its own.
     /// `focusesNewSplit` false keeps a new split's primary focused, for a split another Mac asked for.
     public func setSplitVisibility(_ sessionID: UUID, shown: Bool, axis: SplitAxis? = nil, focusesNewSplit: Bool = true) {
         guard let session = session(withID: sessionID) else { return }
@@ -189,7 +190,7 @@ extension AppStore {
             (session.paneBackgrounds.right, session.paneBackgrounds.left)
 
         (session.paneActivity[.left], session.paneActivity[.right]) = (session.paneActivity[.right], session.paneActivity[.left])
-        var indicator = session.agentIndicator
+        var indicator = session.reportedIndicator
         if indicator.status == .idle {
             indicator.statusPane = nil
         } else if session.remotePresentation?.statusOwnerUnknown != true {
@@ -199,7 +200,7 @@ extension AppStore {
             case .scratch: break
             }
         }
-        session.agentIndicator = indicator
+        session.reportedIndicator = indicator
         // PaneHostIdentity observes this because surface slots are ignored; keep the swap toggle unconditional
         // so a zoom host re-evaluates and sees its new occupant token.
         session.splitFocused.toggle()
@@ -236,9 +237,9 @@ extension AppStore {
         if let identity, session.askPaneIdentity == identity { session.cancelPendingAsk() }
         if let identity { heldQuestions?.handBack(pane: identity) }
         let slot: OverlayPane = pane == .left ? .left : .right
-        closePaneOverlay(sessionID, pane: slot)
+        if session.paneOverlay(slot)?.html?.source.reviewID == nil { closePaneOverlay(sessionID, pane: slot) }
         // one handed to another Mac lives in the remote slot only, and the pane's kill does not end its job
-        closeRemoteOverlay(sessionID, pane: slot)
+        if !session.holdsReview(slot) { closeRemoteOverlay(sessionID, pane: slot) }
         clearPaneStatus(pane, of: session)
         if let token = session.progressToken(of: pane == .left ? .primary : .split) {
             clearProgress(token: token, reason: .replaced)
@@ -264,6 +265,7 @@ extension AppStore {
         if let splitIdentity = session.splitPaneIdentity,
            session.askPaneIdentity == splitIdentity { session.cancelPendingAsk() }
         if let splitIdentity = session.splitPaneIdentity { heldQuestions?.handBack(pane: splitIdentity) }
+        if let splitIdentity = session.splitPaneIdentity { cancelReviews(ofPanes: [splitIdentity], in: session) }
         // through the ownership projection, not the raw identity: a remote split's daemon is on another
         // machine and this finalizer only ever kills local ones
         let splitHeldElsewhere = session.splitPaneIdentity.map { heldElsewhere?().panes.contains($0) ?? false } ?? false
@@ -284,32 +286,15 @@ extension AppStore {
         session.isSplit = false
         session.hasSplit = false
         session.splitFocused = false
-        session.splitAxis = .leftRight
+        session.dropPaneChoice()
         if let token = session.progressToken(of: .split) { clearProgress(token: token, reason: .closed) }
+        // a search bar pinned to the torn-down split surface would stay stuck (the weak `searchSurface`
+        // zeroes but `searchActive` stays true); one on the surviving pane stays.
+        if session.searchSurface == nil || session.searchSurface === session.splitSurface { session.clearSearch() }
         session.splitSurface?.teardown()
         session.splitSurface = nil
-        session.splitCwd = nil
-        session.splitTitle = nil
-        session.initialSplitCwd = nil
-        dropPaneBackground(.right, of: session)
-        session.splitPaneIdentity = nil
-        // the right pane is gone: drop its persisted pin, captured/creation commands, and armed payloads so a
-        // fresh split is a plain shell. `restore.capture` can fill the capture slot mid-run, so it matters too.
-        session.splitRestoreCommand = nil
-        session.pendingSplitRestoreCommand = nil
-        session.splitForegroundCommand = nil
-        session.pendingSplitForegroundCommand = nil
-        session.splitInitialCommand = nil
-        session.splitCommandWait = false
-        session.splitRatio = nil // tearing down the split clears its geometry too, so a fresh split opens even
-        // the right pane is gone, so its overlay has nothing left to cover and nobody left to read its status.
         if session.paneOverlay(.right) != nil { scheduleTreeChanged() }
-        clearProgress(of: session.rightOverlaySurface, reason: .closed)
-        session.teardownPaneOverlay(.right)
-        dropRemoteOverlay(.right, of: session)
-        // a search bar pinned to the torn-down split surface would stay stuck (the weak `searchSurface`
-        // zeroes but `searchActive` stays true), so reset search on the surviving session.
-        session.clearSearch()
+        forgetSplit(of: session)
         // the departing right pane owned any `.right`-tagged block, which no survivor can keystroke-clear.
         clearPaneStatus(.right, of: session)
         if wasShown { emitPaneVisibility(.paneSplit, session: session, shown: false) }
@@ -351,6 +336,7 @@ extension AppStore {
         if session.hudPaneIdentity == session.paneIdentity { closeHud(session.id) }
         if session.askPaneIdentity == session.paneIdentity { session.cancelPendingAsk() }
         heldQuestions?.handBack(pane: session.paneIdentity)
+        cancelReviews(ofPanes: [session.paneIdentity], in: session)
         let priorPrimary = session.surface // the exiting pane, torn down below; scopes the search reset
         if let token = session.progressToken(of: .primary) { clearProgress(token: token, reason: .closed) }
         priorPrimary?.teardown()
@@ -358,9 +344,11 @@ extension AppStore {
         session.surface = survivor
         session.splitSurface = nil
         session.daemonBackedPanes.remove(session.paneIdentity)
-        ZmxLeadBook.shared.forget(pane: session.paneIdentity)
-        RemoteEndBook.shared.clear(pane: session.paneIdentity)
-        disposeMailboxes([session.paneIdentity])
+        if heldElsewhere?().panes.contains(session.paneIdentity) != true {
+            ZmxLeadBook.shared.forget(pane: session.paneIdentity)
+            RemoteEndBook.shared.clear(pane: session.paneIdentity)
+            disposeMailboxes([session.paneIdentity])
+        }
         // the survivor's override moves left with it; its text file is keyed by the identity promoted below
         dropPaneBackground(.left, of: session)
         (session.paneBackgrounds.left, session.paneBackgrounds.right) = (session.paneBackgrounds.right, nil)
@@ -370,6 +358,7 @@ extension AppStore {
         session.isSplit = false
         session.hasSplit = false
         session.splitFocused = false
+        session.dropPaneChoice()
         session.splitAxis = .leftRight
         session.splitRatio = nil // promoted to a single pane; a later split should open even, not stale
         // creation identity follows the surviving pane, replacing the exited primary's command outright.
@@ -420,15 +409,15 @@ extension AppStore {
         // survivor and FOLLOWS it, re-tagged `.left` so `tree` (now `split:false`) and the survivor's
         // `.left`-role keystroke-clear agree instead of contradicting. `.scratch` is untouched.
         session.paneActivity[.left] = session.paneActivity.removeValue(forKey: .right)
-        if session.agentIndicator.status != .idle, session.remotePresentation?.statusOwnerUnknown != true {
-            switch session.agentIndicator.statusPane ?? .left {
+        if session.reportedIndicator.status != .idle, session.remotePresentation?.statusOwnerUnknown != true {
+            switch session.reportedIndicator.statusPane ?? .left {
             case .left: showRemainingActivity(of: session)
             case .right:
-                var promoted = session.agentIndicator
+                var promoted = session.reportedIndicator
                 promoted.statusPane = .left
                 if promoted.status == .completed {
                     // the same turn in the same daemon: a write would restamp it, rebind it and run its hooks again
-                    session.agentIndicator = promoted
+                    session.reportedIndicator = promoted
                     publishStatus(of: session)
                 } else {
                     // a re-tag, not a write: the setter would take a mirrored glyph away from the bridge
@@ -440,6 +429,7 @@ extension AppStore {
             }
         }
         if wasShown { emitPaneVisibility(.paneSplit, session: session, shown: false) }
+        onSplitPromoted?(session.id)
     }
 
     /// hasLiveSplit is whether a split pane is still running to take the primary slot: its surface on the Mac, or with
@@ -478,6 +468,26 @@ extension AppStore {
         save()
     }
 
+    // `restore.capture` can fill the capture slot mid-run, so the captured command goes too
+    func forgetSplit(of session: Session) {
+        dropPaneBackground(.right, of: session)
+        session.splitPaneIdentity = nil
+        session.splitCwd = nil
+        session.initialSplitCwd = nil
+        session.splitTitle = nil
+        session.splitAxis = .leftRight
+        session.splitRatio = nil
+        session.splitRestoreCommand = nil
+        session.pendingSplitRestoreCommand = nil
+        session.splitForegroundCommand = nil
+        session.pendingSplitForegroundCommand = nil
+        session.splitInitialCommand = nil
+        session.splitCommandWait = false
+        clearProgress(of: session.rightOverlaySurface, reason: .closed)
+        session.teardownPaneOverlay(.right)
+        dropRemoteOverlay(.right, of: session)
+    }
+
     /// The split pane's shell exited: collapses to the primary (`closeSplit`) ONLY when a genuine two-pane
     /// split is live, BOTH `surface` and `splitSurface` set. Otherwise this was the session's last pane —
     /// promoted into the primary slot (`splitSurface == nil`) while keeping the split pane's `onExit`, so its
@@ -499,6 +509,29 @@ extension AppStore {
             return
         }
         closeSplit(sessionID, alreadyFinalized: alreadyFinalized)
+    }
+
+    /// closePane ends the pane `identity` whichever slot it holds, the other pane then being the session's only one. False,
+    /// with nothing closed, unless `identity` is one of two panes: the last pane is never closed here.
+    public func closePane(_ sessionID: UUID, identity: UUID) -> Bool {
+        guard let session = session(withID: sessionID), session.hasSplit else { return false }
+        if session.splitPaneIdentity == identity {
+            closeSplit(sessionID)
+            return true
+        }
+        guard session.paneIdentity == identity, hasLiveSplit(session, survivor: session.splitSurface) else { return false }
+        // promotion follows an exit, so a pane that still runs is ended first
+        if heldElsewhere?().panes.contains(identity) != true, session.locallyManagedPaneIdentities.contains(identity) {
+            paneFinalizer?([identity])
+        }
+        launchPaneDrop?([identity])
+        promoteSplit(session)
+        return true
+    }
+
+    /// closePaneRefusal is what every host answers when `closePane` closed nothing.
+    public static func closePaneRefusal(_ paneID: String) -> String {
+        "pane \(paneID) is not one of two open panes of the session; nothing was closed"
     }
 
     /// closeLastPaneRow closes a row whose last pane went. A row its origin ended closes alone, as at relaunch, its
@@ -559,6 +592,8 @@ extension AppStore {
         guard let spec = session.hudSpec, session.hudActive else {
             session.overlaySizePercent = sizePercent.map { min(100, max(1, $0)) }
             session.overlayPoints = sizePercent == nil ? OverlayPointSize() : points
+            session.htmlOverlay?.isResized = true
+            keepReviewSize(of: session)
             return true
         }
         session.overlaySizePercent = sizePercent.map { HudLayout.clampSizePercent($0, for: spec) }
@@ -566,9 +601,7 @@ extension AppStore {
         return true
     }
 
-    /// Sets a live HUD's size as one step, the width bounded for its own spec. `forcedWidthPercent` is what
-    /// `overlay.resize` left in force, nil when the width is the spec's own; a rollback passes back what it
-    /// captured, so a failed write cannot turn a measured width into a forced one.
+    /// Apply both dimensions together. Only an explicit overlay resize overrides the spec's width.
     @discardableResult public func setHudSize(_ sessionID: UUID, size: HudPanelSize,
                                               forcedWidthPercent: Int?) -> Bool {
         guard let session = session(withID: sessionID), let spec = session.hudSpec, session.hudActive else {
@@ -606,6 +639,16 @@ extension AppStore {
             closeSession(sessionID)
             return true
         }
+        if let review = session.htmlOverlay?.source.reviewID, ReviewRegistry.shared.entry(review)?.visit != nil {
+            bringHome(review)
+            return true
+        }
+        releaseOverlay(of: session)
+        return true
+    }
+
+    /// releaseOverlay empties the session-wide slot of `session`, which a session inside its undo time still has.
+    func releaseOverlay(of session: Session) {
         if let page = session.htmlOverlay { dropPageCandidate(page.id.uuidString, in: session) }
         let replica = session.overlayReplica
         session.overlayReplica = nil
@@ -615,7 +658,8 @@ extension AppStore {
         clearProgress(of: session.overlaySurface, reason: .closed)
         session.overlaySurface?.teardown()
         session.overlaySurface = nil
-        HtmlOverlayReleases.shared.release(session.htmlOverlay)
+        let page = session.htmlOverlay
+        HtmlOverlayReleases.shared.release(page)
         session.htmlOverlay = nil
         session.overlayCommand = nil
         session.overlayCwd = nil
@@ -623,13 +667,11 @@ extension AppStore {
         session.overlaySizePercent = nil
         session.overlayPoints = OverlayPointSize()
         session.overlayBackgroundColor = nil
-        // every teardown routes through here — explicit close, ⌘W, the program's own exit, a replacement —
-        // so discarding the HUD here is what keeps `hudActive` and its body file from outliving the slot they
-        // describe, including for a HUD whose surface never realized and so never tore itself down.
         session.discardHudBody()
         if let replica { session.onReplicaOverlayClosed?(replica.job) }
+        if let review = page?.source.reviewID { forgetReview(review, in: session) }
+        placeWaitingReviews(of: session)
         scheduleTreeChanged()
-        return true
     }
 
     /// Removes HUD body files before a host discards this whole store without closing its sessions one by one.
@@ -637,15 +679,7 @@ extension AppStore {
         workspaces.flatMap(\.sessions).forEach { $0.discardHudBody() }
     }
 
-    /// Opens a HUD in the session's overlay slot: a passive message panel rendered by the app's bundled
-    /// helper, which `command` runs and which re-reads `file` every tick. Always FLOATING and always within
-    /// `HudLayout.clampSizePercent(_:for:)` — the app's measurement or the caller's `spec.sizePercent`, whichever
-    /// applies, bounded — because a HUD must never cover the session it is a message about.
-    ///
-    /// A live HUD is REPLACED (torn down and re-opened, so the helper picks up the new file), a live
-    /// PROGRAM overlay refuses. False for an unknown session or an occupied program slot. NOT persisted.
-    /// `fontSize` is the effective size the caller measured with; it is stored only after `openOverlay` has
-    /// torn down a replaced HUD, whose teardown clears it.
+    /// Linux hosts run the bundled HUD helper and retain its body file.
     @discardableResult public func openHud(_ sessionID: UUID, command: String, spec: HudSpec, file: String,
                                            size: HudPanelSize, paneIdentity: UUID? = nil,
                                            fontSize: Double? = nil) -> Bool {
@@ -663,14 +697,22 @@ extension AppStore {
         return true
     }
 
-    /// Rewrites a live HUD's message and size in place: the surface stays mounted and the helper re-reads
-    /// its body file on the next tick, so the panel changes with no re-spawn and no blink. The file path is
-    /// not an argument — an update rewrites the path `openHud` already gave the running helper, per
-    /// `HudLayout.renderedBody`. The background color and font size are not arguments either in practice: the
-    /// factory reads both at creation, so the LIVE panel's are carried into the stored spec and `spec`'s own
-    /// are dropped. Only a replacing `openHud` changes them, and the read-back keeps naming what the panel
-    /// actually paints. False with no HUD up, which is the only failure: `resizeOverlay` refuses an empty
-    /// slot alone, and a live HUD occupies one.
+    /// Reserve the same passive slot as the headless presenter, with local sizing and font metrics.
+    @discardableResult public func openHud(_ sessionID: UUID, spec: HudSpec,
+                                           size: HudPanelSize, paneIdentity: UUID? = nil,
+                                           fontSize: Double? = nil) -> Bool {
+        guard reserveHud(sessionID, spec: spec, paneIdentity: paneIdentity),
+              let session = session(withID: sessionID) else { return false }
+        session.overlaySizePercent = HudLayout.clampSizePercent(size.widthPercent, for: spec)
+        session.overlayBackgroundColor = spec.backgroundColor
+        session.hudHeightPercent = size.heightPercent
+        session.hudHeightPoints = size.heightPoints
+        session.hudResizedWidthPercent = nil
+        session.hudFontSize = fontSize
+        return true
+    }
+
+    /// Update the observed spec without replacing the panel or changing its generation.
     @discardableResult public func updateHud(_ sessionID: UUID, spec: HudSpec, size: HudPanelSize,
                                              paneIdentity: UUID? = nil) -> Bool {
         guard let session = session(withID: sessionID), let live = session.hudSpec,
@@ -695,6 +737,7 @@ extension AppStore {
     /// `Session.dropUnrealizedPaneOverlays` plus the tree invalidation a dropped slot owes.
     public func dropUnrealizedPaneOverlays(of session: Session) {
         if session.dropUnrealizedPaneOverlays() { scheduleTreeChanged() }
+        showWaitingReviews(of: session)
     }
 
     /// Opens a pane-scoped overlay covering `pane` only, leaving the sibling pane live and interactive.
@@ -729,7 +772,14 @@ extension AppStore {
     /// overlay, never kept alive. The exit code SURVIVES, cleared only by the next open on that pane. Used
     /// on explicit close and when the program exits. No-op (false) with no overlay on that pane.
     @discardableResult public func closePaneOverlay(_ sessionID: UUID, pane: OverlayPane) -> Bool {
-        guard let session = session(withID: sessionID), let overlay = session.paneOverlay(pane) else { return false }
+        guard let session = session(withID: sessionID), session.paneOverlay(pane) != nil else { return false }
+        releasePaneOverlay(pane, of: session)
+        return true
+    }
+
+    /// releasePaneOverlay is `releaseOverlay` for one pane's slot.
+    func releasePaneOverlay(_ pane: OverlayPane, of session: Session) {
+        guard let overlay = session.paneOverlay(pane) else { return }
         if let page = overlay.html { dropPageCandidate(page.id.uuidString, in: session) }
         HtmlOverlayReleases.shared.release(overlay.html)
         session.setPaneOverlay(nil, pane: pane)
@@ -737,8 +787,9 @@ extension AppStore {
         session.paneOverlaySurface(pane)?.teardown()
         session.setPaneOverlaySurface(nil, pane: pane)
         if let replica = overlay.replica { session.onReplicaOverlayClosed?(replica.job) }
+        if let review = overlay.html?.source.reviewID { forgetReview(review, in: session) }
+        placeWaitingReviews(of: session)
         scheduleTreeChanged()
-        return true
     }
 
     /// Toggles the scratch terminal — a third, full-overlay login shell. Its surface is created lazily by the

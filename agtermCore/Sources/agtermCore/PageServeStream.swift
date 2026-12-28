@@ -27,6 +27,8 @@ public protocol PageServeHost: AnyObject, SendableMetatype {
     func isCurrentPageClaim(_ page: UUID, token: String) -> Bool
     /// dispatchPageBridge runs one bridge request as a local page's would run; nil when control is unavailable.
     func dispatchPageBridge(_ request: ControlRequest) async -> ControlResponse?
+    /// Callback bridge entry point for hosts whose main loop does not drain Swift's main-actor executor.
+    func dispatchPageBridge(_ request: ControlRequest, completion: @escaping @MainActor (ControlResponse?) -> Void)
     /// pageMimeType names a served file's type, read off the main actor.
     nonisolated static func pageMimeType(_ path: String) -> String
 
@@ -59,6 +61,9 @@ public struct PendingPageClaim: Sendable {
 }
 
 extension PageServeHost {
+    public func dispatchPageBridge(_ request: ControlRequest, completion: @escaping @MainActor (ControlResponse?) -> Void) {
+        Task { completion(await dispatchPageBridge(request)) }
+    }
     public func pageChannelLost(_ page: UUID) {
         guard !reofferLostPage(page) else { return }
         endRemotePage(page)
@@ -177,7 +182,7 @@ public final class PageServeStream {
         owner.start(
             onLine: { [weak stream] line in stream?.take(Data(line)) },
             onClose: { [weak stream] in
-                DispatchQueue.main.async { MainActor.assumeIsolated { stream?.closed() } }
+                MainActorHop.enqueue { stream?.closed() }
             }
         )
         return stream
@@ -194,10 +199,10 @@ public final class PageServeStream {
         case .resource(let id, _), .logTail(let id, _):
             guard resourceSlots.tryAcquire() else { return refuse(id) }
             transfers.withLock { _ = $0.active.insert(id) }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.receive(frame) } }
+            MainActorHop.enqueue { self.receive(frame) }
         case .bridge(let id, _), .review(let id, _):
             guard bridgeSlots.tryAcquire() else { return refuse(id) }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.receive(frame) } }
+            MainActorHop.enqueue { self.receive(frame) }
         case .head, .chunk, .end, .failure, .reply, .logHead, .logUnchanged, .reviewPush:
             failOnMain("a frame only this host sends")
         }
@@ -244,7 +249,7 @@ public final class PageServeStream {
     }
 
     private nonisolated func failOnMain(_ reason: String) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { self.fail(reason) } }
+        MainActorHop.enqueue { self.fail(reason) }
     }
 
     private func fail(_ reason: String) {

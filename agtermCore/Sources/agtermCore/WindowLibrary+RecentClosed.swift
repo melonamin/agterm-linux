@@ -28,7 +28,9 @@ extension WindowLibrary {
         undos.insert(undo, at: undos.lastIndex { $0.initiated <= undo.initiated }.map { $0 + 1 } ?? 0)
         attachedUndos[window] = undos
         MainTimer.schedule(after: grace) { [weak self] in
-            self?.dropAttachedUndo(undo, window: window)
+            guard let self, attachedUndos[window]?.contains(undo) == true else { return }
+            dropAttachedUndo(undo, window: window)
+            cancelAttachedReviews(undo.reviewHolds)
         }
     }
 
