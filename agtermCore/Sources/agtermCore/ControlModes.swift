@@ -240,6 +240,27 @@ public struct ControlSessionCreateOptions: Equatable, Sendable {
     }
 }
 
+/// ControlWorkspaceCreateOptions are what `workspace.new` creates with.
+public struct ControlWorkspaceCreateOptions: Equatable, Sendable {
+    public let window: String?
+    public let name: String?
+    public let collapsed: Bool
+    /// after and `before` name an anchor workspace (id / prefix / `active`); at most one is set.
+    public let after: String?
+    public let before: String?
+    public let tint: SidebarTint?
+
+    public init(window: String? = nil, name: String? = nil, collapsed: Bool = false, after: String? = nil,
+                before: String? = nil, tint: SidebarTint? = nil) {
+        self.window = window
+        self.name = name
+        self.collapsed = collapsed
+        self.after = after
+        self.before = before
+        self.tint = tint
+    }
+}
+
 /// ControlAttachWorkspace is the workspace a `zmx.attach` row goes into instead of the window's current one:
 /// `id` takes an id, unique prefix or `active`; `name` an exact sidebar name, created when `create` is set.
 public enum ControlAttachWorkspace: Equatable, Sendable {
@@ -300,7 +321,7 @@ public struct ControlHudPlacement: Equatable, Sendable {
 /// `set` / `none` / `clear`. `pinNone` is not spelled `none`: a bare `case none` makes the compiler warn
 /// "assuming you mean Optional<T>.none" in an Optional context, which the dispatcher's parse step is.
 public enum ControlRestoreOverride: Equatable, Sendable {
-    /// wire `set` — pin this shell line, run verbatim on the next launch.
+    /// wire `set` — pin this shell line, run verbatim on the next launch, or when its closed session or window is reopened.
     case pin(String)
     /// wire `none` — pin the pane to nothing, so it restores a plain shell.
     case pinNone

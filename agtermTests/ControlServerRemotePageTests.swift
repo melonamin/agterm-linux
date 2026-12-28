@@ -121,7 +121,7 @@ final class ControlServerRemotePageTests: XCTestCase {
     private func present(_ fix: Fixture, _ page: PresentationPage) throws -> HtmlOverlayPage {
         try fix.transport.feed(.pageRequest(page))
         let local = try XCTUnwrap(fix.session.htmlOverlay?.id)
-        return try XCTUnwrap(HtmlOverlayRegistry.shared.existing(local))
+        return try XCTUnwrap(HtmlOverlayRegistry.shared.existingWeb(local))
     }
 
     private func closedNotices(_ fix: Fixture) -> Int {
@@ -150,6 +150,18 @@ final class ControlServerRemotePageTests: XCTestCase {
         XCTAssertTrue(fix.forwards.launches.isEmpty)
         XCTAssertEqual(fix.transport.sent.compactMap { if case .pageRejected(let change) = $0 { change.page } else { nil } },
                        [Self.origin.uuidString])
+    }
+
+    func testAPageSentWithoutAForwardNeverTakesFileDrops() throws {
+        let fix = try fixture()
+        var request = page(.url("http://127.0.0.1:3000/"))
+        request.javascript = true
+        request.chromeless = true
+        request.fileDrops = true
+
+        try fix.transport.feed(.pageRequest(request))
+
+        XCTAssertEqual(try XCTUnwrap(fix.session.htmlOverlay).fileDrops, false)
     }
 
     func testEachTeardownTriggerEndsThePageOnce() throws {

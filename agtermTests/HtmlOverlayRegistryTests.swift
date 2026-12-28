@@ -3,7 +3,7 @@ import SwiftUI
 import WebKit
 import XCTest
 @testable import agterm
-import agtermCore
+@testable import agtermCore
 
 private final class LoopbackServer: @unchecked Sendable {
     struct Response {
@@ -128,8 +128,8 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
 
     func testAPageIsCreatedOncePerIdentityAndReleasedByTheModel() throws {
         let page = try open()
-        let first = registry.page(for: page, store: store)
-        XCTAssertTrue(registry.page(for: page, store: store) === first)
+        let first = try registry.webPage(for: page, store: store)
+        XCTAssertTrue(try registry.webPage(for: page, store: store) === first)
 
         XCTAssertTrue(store.closeOverlay(session.id))
         XCTAssertNil(registry.existing(page.id))
@@ -142,14 +142,15 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
             (.url(try XCTUnwrap(URL(string: "http://127.0.0.1:9/"))), true),
             (.pdf(path: pages.appendingPathComponent("a.pdf").path), false),
             (.document(path: pages.appendingPathComponent("b.html").path), false),
-            (.markdown(path: pages.appendingPathComponent("a.md").path), false),
+            (.replica(path: "/origin/a.md", content: .markdown), false),
             (.replica(path: "/origin/a.pdf", content: .pdf), false),
         ]
         for (source, previews) in sources {
             let origin: UUID? = if case .replica = source { UUID() } else { nil }
             let overlay = HtmlOverlay(source: source, replicaOf: origin)
             XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
-            XCTAssertEqual(registry.page(for: overlay, store: store).webView.allowsLinkPreview, previews, "\(source)")
+            let page = source.kind == .markdown ? phoneWebPage(overlay) : try registry.webPage(for: overlay, store: store)
+            XCTAssertEqual(page.webView.allowsLinkPreview, previews, "\(source)")
             XCTAssertTrue(store.closeOverlay(session.id))
         }
     }
@@ -157,27 +158,34 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     func testAnOffScreenPageLeavesTheDropToTheViewBeneathIt() throws {
         let (window, content, beneath) = try dropFixture()
         defer { window.orderOut(nil) }
-        let view = registry.page(for: try open(), store: store).webView
-        view.frame = content.bounds
-        content.addSubview(view)
-        XCTAssertTrue(try dropTarget(in: content) === view)
+        for make in [{ try self.open() }, { try self.openText("a.swift", "let x = 1\n") }] {
+            let overlay = try make()
+            let page = registry.page(for: overlay, store: store)
+            page.view.frame = content.bounds
+            content.addSubview(page.view)
+            page.view.layoutSubtreeIfNeeded()
+            let points = [NSPoint(x: content.frame.midX, y: content.frame.midY), NSPoint(x: 4, y: content.frame.midY)]
+            for point in points { XCTAssertTrue(try dropTarget(in: content, at: point) === page.view, "\(overlay.source)") }
 
-        view.setDropsEnabled(false)
-        XCTAssertTrue(view.registeredDraggedTypes.isEmpty)
-        XCTAssertFalse(view.isHidden)
-        XCTAssertTrue(try dropTarget(in: content) === beneath)
+            page.setDropsEnabled(false)
+            XCTAssertTrue(page.view.registeredDraggedTypes.isEmpty)
+            XCTAssertFalse(page.view.isHidden)
+            for point in points { XCTAssertTrue(try dropTarget(in: content, at: point) === beneath, "\(overlay.source)") }
 
-        view.setDropsEnabled(true)
-        XCTAssertTrue(try dropTarget(in: content) === view)
-        view.setDropsEnabled(false)
-        XCTAssertTrue(try dropTarget(in: content) === beneath)
+            page.setDropsEnabled(true)
+            for point in points { XCTAssertTrue(try dropTarget(in: content, at: point) === page.view, "\(overlay.source)") }
+            page.setDropsEnabled(false)
+            for point in points { XCTAssertTrue(try dropTarget(in: content, at: point) === beneath, "\(overlay.source)") }
+            page.view.removeFromSuperview()
+            XCTAssertTrue(store.closeHtmlOverlay(overlay.id))
+        }
     }
 
     func testAFailedPageStaysTheDropTargetAndRefusesEveryDrop() async throws {
         let (window, content, _) = try dropFixture()
         defer { window.orderOut(nil) }
         let overlay = try open(file: "later.html")
-        let view = registry.page(for: overlay, store: store).webView
+        let view = try registry.webPage(for: overlay, store: store).webView
         view.frame = content.bounds
         content.addSubview(view)
         let text = testPasteboard { $0.setString("words", forType: .string) }
@@ -191,6 +199,26 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
         try await waitFor("the file loaded") { self.current?.loadState == .loaded }
         XCTAssertTrue(try dropTarget(in: content) === view)
         XCTAssertNotEqual(view.draggingEntered(FakeDrag(text, over: view)), [])
+    }
+
+    func testAPageFromAnotherMacRefusesDropsUntilItIsShown() async throws {
+        let port = try await serve(.ipv4(.loopback), ["/": .init(body: """
+            <!doctype html><title>R</title><body style="height:300px"><script>
+            addEventListener('dragover', e => e.preventDefault());
+            </script></body>
+            """)])
+        let overlay = HtmlOverlay(source: .url(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))), javascript: true,
+                                  replicaOf: UUID())
+        XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
+        let view = try registry.webPage(for: overlay, store: store).webView
+        let window = try host(view)
+        defer { window.orderOut(nil) }
+        let drag = FakeDrag(testPasteboard { $0.setString("words", forType: .string) }, over: view)
+        XCTAssertEqual(view.draggingEntered(drag), [])
+        XCTAssertFalse(view.performDragOperation(drag))
+
+        try await waitFor("loaded") { self.current?.loadState == .loaded }
+        try await waitFor("the page allowed the drop") { view.draggingUpdated(drag) != [] }
     }
 
     func testAThemeChangeHandsThePageNoUserActivation() async throws {
@@ -207,7 +235,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
             """)
         for grant in [nil, pages.path] {
             let probe = PageProbe()
-            let page = registry.page(for: try open(file: "hostile.html", grant: grant, javascript: true), store: store)
+            let page = try registry.webPage(for: try open(file: "hostile.html", grant: grant, javascript: true), store: store)
             page.webView.configuration.userContentController.add(probe, name: "probe")
             try await waitFor("first load") { probe.messages.contains("ready:false") }
             page.applyTheme(HtmlOverlayTheme(background: "#000000", foreground: "#102030", dark: true))
@@ -220,7 +248,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
 
     func testTheFileAloneGrantKeepsSiblingScriptsOut() async throws {
         let page = try open(javascript: true)
-        _ = registry.page(for: page, store: store)
+        _ = try registry.webPage(for: page, store: store)
         try await waitFor("loaded") { self.current?.loadState == .loaded && self.current?.current?.title != nil }
         XCTAssertEqual(current?.current?.title, "A")
     }
@@ -229,7 +257,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
         try "document.title = 'outside ran'".write(to: directory.appendingPathComponent("outside.js"), atomically: true, encoding: .utf8)
         try write("c.html", #"<title>C</title><script src="../outside.js"></script>"#)
         let page = try open(file: "c.html", grant: pages.path, javascript: true)
-        _ = registry.page(for: page, store: store)
+        _ = try registry.webPage(for: page, store: store)
         try await waitFor("loaded") { self.current?.loadState == .loaded && self.current?.current?.title != nil }
         XCTAssertEqual(current?.current?.title, "C")
     }
@@ -240,11 +268,11 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
             "/landed": .init(body: "<title>landed</title>"),
             "/away": .init(status: 302, headers: ["Location": "http://example.invalid/"]),
         ])
-        _ = registry.page(for: try openURL("http://127.0.0.1:\(port)/start"), store: store)
+        _ = try registry.webPage(for: try openURL("http://127.0.0.1:\(port)/start"), store: store)
         try await waitFor("redirect followed") { self.current?.current?.title == "landed" && self.current?.loadState == .loaded }
         XCTAssertTrue(store.closeOverlay(session.id))
 
-        _ = registry.page(for: try openURL("http://127.0.0.1:\(port)/away"), store: store)
+        _ = try registry.webPage(for: try openURL("http://127.0.0.1:\(port)/away"), store: store)
         try await waitFor("blocked redirect failed") { self.current?.loadState == .failed }
         XCTAssertEqual(current?.loadError, "navigation blocked: http://example.invalid/")
     }
@@ -252,7 +280,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     func testABrowsingPageKeepsNamingTheShownSiteWhileAnotherSiteLoads() async throws {
         let first = try await serve(.ipv4(.loopback), ["/": .init(body: "<title>first</title>")])
         let slow = try await serve(.ipv4(.loopback), ["/": .init(hold: true)])
-        let live = registry.page(for: try openURL("http://127.0.0.1:\(first)/", browse: true), store: store)
+        let live = try registry.webPage(for: try openURL("http://127.0.0.1:\(first)/", browse: true), store: store)
         try await waitFor("first loaded") { self.current?.current?.title == "first" && self.current?.loadState == .loaded }
 
         _ = try await live.webView.evaluateJavaScript("location.href = 'http://127.0.0.1:\(slow)/'")
@@ -265,19 +293,19 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     func testAnInMemoryPageAndThePersistentStoreNeverSeeEachOther() async throws {
         let port = try await serve(.ipv4(.loopback), ["/": .init(body: "<title>store</title>")])
         let address = "http://127.0.0.1:\(port)/"
-        let saved = registry.page(for: try openURL(address, persistent: true), store: store)
+        let saved = try registry.webPage(for: try openURL(address, persistent: true), store: store)
         try await waitFor("saved loaded") { self.current?.loadState == .loaded }
         _ = try await saved.webView.evaluateJavaScript("localStorage.setItem('k', 'saved'); document.cookie = 'c=saved; max-age=3600'")
         XCTAssertTrue(store.closeOverlay(session.id))
 
-        let memory = registry.page(for: try openURL(address), store: store)
+        let memory = try registry.webPage(for: try openURL(address), store: store)
         try await waitFor("memory loaded") { self.current?.loadState == .loaded }
         let unseen = try await memory.webView.evaluateJavaScript("localStorage.getItem('k') + '|' + document.cookie")
         XCTAssertEqual(unseen as? String, "null|")
         _ = try await memory.webView.evaluateJavaScript("localStorage.setItem('k', 'memory'); document.cookie = 'c=memory; max-age=3600'")
         XCTAssertTrue(store.closeOverlay(session.id))
 
-        let again = registry.page(for: try openURL(address, persistent: true), store: store)
+        let again = try registry.webPage(for: try openURL(address, persistent: true), store: store)
         try await waitFor("again loaded") { self.current?.loadState == .loaded }
         let kept = try await again.webView.evaluateJavaScript("localStorage.getItem('k') + '|' + document.cookie")
         XCTAssertEqual(kept as? String, "saved|c=saved")
@@ -286,7 +314,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     func testClearEmptiesTheSavedStoreAndKeepsItsProfile() async throws {
         let port = try await serve(.ipv4(.loopback), ["/": .init(body: "<title>store</title>")])
         let address = "http://127.0.0.1:\(port)/"
-        let first = registry.page(for: try openURL(address, persistent: true), store: store)
+        let first = try registry.webPage(for: try openURL(address, persistent: true), store: store)
         try await waitFor("loaded") { self.current?.loadState == .loaded }
         _ = try await first.webView.evaluateJavaScript("localStorage.setItem('k', 'v'); document.cookie = 'c=1; max-age=3600'")
         _ = try await first.webView.callAsyncJavaScript(Self.putRecord, contentWorld: .page)
@@ -298,7 +326,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
 
         XCTAssertNil(failure)
         XCTAssertEqual(try profile.existingIdentifier(), id)
-        let next = registry.page(for: try openURL(address, persistent: true), store: store)
+        let next = try registry.webPage(for: try openURL(address, persistent: true), store: store)
         try await waitFor("next loaded") { self.current?.loadState == .loaded }
         let left = try await next.webView.evaluateJavaScript("localStorage.getItem('k') + '|' + document.cookie")
         XCTAssertEqual(left as? String, "null|")
@@ -309,7 +337,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     func testClearIsRefusedWhileAPersistentPageIsOpenOrSoftClosed() async throws {
         let port = try await serve(.ipv4(.loopback), ["/": .init(body: "<title>store</title>")])
         let address = "http://127.0.0.1:\(port)/"
-        let page = registry.page(for: try openURL(address, persistent: true), store: store)
+        let page = try registry.webPage(for: try openURL(address, persistent: true), store: store)
         try await waitFor("loaded") { self.current?.loadState == .loaded }
         _ = try await page.webView.evaluateJavaScript("localStorage.setItem('k', 'v')")
 
@@ -330,7 +358,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     func testAPageClickingLinksInALoopOpensOnlyWhatTheUserApproves() async throws {
         try write("loop.html", #"<title>L</title><a id="x" href="https://example.com/x">x</a>"#
             + "<script>setInterval(() => document.getElementById('x').click(), 20)</script>")
-        let page = registry.page(for: try open(file: "loop.html", javascript: true), store: store)
+        let page = try registry.webPage(for: try open(file: "loop.html", javascript: true), store: store)
         let window = try host(page.webView)
         defer { window.orderOut(nil) }
         let target = try XCTUnwrap(URL(string: "https://example.com/x"))
@@ -360,7 +388,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
 
     func testAPageOutOfSightAsksNothingAndLosesItsPrompt() async throws {
         try write("link.html", #"<title>L</title><a id="x" href="https://example.com/x">x</a>"#)
-        let page = registry.page(for: try open(file: "link.html"), store: store)
+        let page = try registry.webPage(for: try open(file: "link.html"), store: store)
         try await waitFor("loaded") { self.current?.loadState == .loaded }
         _ = try await page.webView.evaluateJavaScript("document.getElementById('x').click()")
         try await waitFor("prompt") { self.browser.prompts.count == 1 }
@@ -375,7 +403,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     }
 
     func testAPageRefusesDraggedFilesAndTakesDraggedText() throws {
-        let view = registry.page(for: try open(), store: store).webView
+        let view = try registry.webPage(for: try open(), store: store).webView
         let window = try host(view)
         defer { window.orderOut(nil) }
         let files = NSPasteboard(name: NSPasteboard.Name("agterm-test-\(UUID().uuidString)"))
@@ -405,7 +433,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
             </script>
             """)
         let probe = PageProbe()
-        let page = registry.page(for: try open(file: "paste.html", javascript: true), store: store)
+        let page = try registry.webPage(for: try open(file: "paste.html", javascript: true), store: store)
         page.webView.configuration.userContentController.add(probe, name: "probe")
         let window = try host(page.webView)
         defer { window.orderOut(nil) }
@@ -428,10 +456,43 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
         XCTAssertFalse(probe.messages.contains { $0.hasPrefix("file:") || $0.hasPrefix("paste:1") }, "\(probe.messages)")
     }
 
+    func testAFileDropsPageTakesAFileDragAndRefusesAPromiseAndAPaste() async throws {
+        let file = pages.appendingPathComponent("b.html") as NSURL
+        let port = try await serve(.ipv4(.loopback), ["/": .init(body: """
+            <!doctype html><title>D</title><body style="height:300px"><textarea id="t"></textarea><script>
+            addEventListener('dragover', e => e.preventDefault());
+            </script></body>
+            """)])
+        let overlay = HtmlOverlay(source: .url(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))), javascript: true,
+                                  fileDrops: true, chromeless: true)
+        XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
+        let view = try registry.webPage(for: overlay, store: store).webView
+        let window = try host(view)
+        defer { window.orderOut(nil) }
+        window.makeKeyAndOrderFront(nil)
+        try await waitFor("loaded") { self.current?.loadState == .loaded }
+
+        let promise = testPasteboard {
+            $0.writeObjects([file])
+            $0.addTypes([NSPasteboard.PasteboardType(NSFilePromiseReceiver.readableDraggedTypes[0])], owner: nil)
+        }
+        XCTAssertEqual(view.draggingEntered(FakeDrag(promise, over: view)), [])
+        XCTAssertFalse(view.performDragOperation(FakeDrag(promise, over: view)))
+        let files = testPasteboard { $0.writeObjects([file]) }
+        window.makeFirstResponder(view)
+        _ = try await view.evaluateJavaScript("document.getElementById('t').focus(); true")
+        XCTAssertTrue(view.readSelection(from: testPasteboard { $0.setString("plain words", forType: .string) }))
+        XCTAssertFalse(view.readSelection(from: files))
+
+        let drag = FakeDrag(files, over: view)
+        _ = view.draggingEntered(drag)
+        try await waitFor("the page allowed the drop") { view.draggingUpdated(drag) != [] }
+    }
+
     // #753: an Esc the page leaves unhandled reached the window's cancelOperation:, which exits full screen
     func testEscapeOnAPageWithNoKeyHandlerNeverReachesTheWindow() async throws {
         try write("plain.html", "<title>P</title><p>no handlers</p>")
-        let page = registry.page(for: try open(file: "plain.html"), store: store)
+        let page = try registry.webPage(for: try open(file: "plain.html"), store: store)
         let window = try presentRecording(page.webView)
         defer { window.orderOut(nil) }
         try await waitFor("loaded") { self.current?.loadState == .loaded }
@@ -474,7 +535,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
                 ("url", { try self.openURL("http://127.0.0.1:\(port)/", javascript: javascript) }),
             ]
             for (name, make) in sources {
-                let page = registry.page(for: try make(), store: store)
+                let page = try registry.webPage(for: try make(), store: store)
                 try await waitFor("\(name) loaded") { self.current?.loadState == .loaded }
                 try await Task.sleep(for: .milliseconds(300))
                 let seen = try await scriptEffects(page.webView)
@@ -493,8 +554,8 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
         session.splitSurface = StubSurface("right")
         let closing = try open(pane: .left, file: "a.html", javascript: true)
         let staying = try open(pane: .right, file: "b.html")
-        let live = registry.page(for: closing, store: store)
-        _ = registry.page(for: staying, store: store)
+        let live = try registry.webPage(for: closing, store: store)
+        _ = try registry.webPage(for: staying, store: store)
         try await waitFor("both loaded") {
             self.session.paneOverlay(.left)?.html?.loadState == .loaded && self.session.paneOverlay(.right)?.html?.loadState == .loaded
         }
@@ -515,7 +576,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
         }
         let (row, page) = try openPageRow()
         let companion = try store.addCompanion(to: row.id).get()
-        let live = registry.page(for: page, store: store)
+        let live = try registry.webPage(for: page, store: store)
 
         live.webViewDidClose(live.webView)
         try await waitFor("the group soft-closed") { self.store.pendingCloseSession(withID: companion.id) != nil }
@@ -538,7 +599,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
             return true
         }
         let page = try open(javascript: true)
-        let live = registry.page(for: page, store: store)
+        let live = try registry.webPage(for: page, store: store)
 
         live.webViewDidClose(live.webView)
         try await waitFor("the overlay closed") { !self.session.overlayActive }
@@ -569,7 +630,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     private func checkTaggedControls(grant: String?, destination: String, javascript: Bool) async throws {
         let requests = recordDispatch()
         try write("tags.html", Self.taggedPage(destination: destination))
-        let page = registry.page(for: try open(file: "tags.html", grant: grant, javascript: javascript), store: store)
+        let page = try registry.webPage(for: try open(file: "tags.html", grant: grant, javascript: javascript), store: store)
         let window = try present(page.webView)
         defer { window.orderOut(nil) }
         try await waitFor("loaded") { self.current?.loadState == .loaded }
@@ -608,7 +669,7 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
               <button id="main" name="value" value="main">Main</button><button id="dev" name="value" value="dev">Dev</button>
             </form>
             """)
-        let page = registry.page(for: try open(file: "buttons.html"), store: store)
+        let page = try registry.webPage(for: try open(file: "buttons.html"), store: store)
         try await waitForTitle("B", in: page.webView)
         _ = try await page.webView.evaluateJavaScript("document.getElementById('f').requestSubmit(document.getElementById('dev'))")
         try await waitFor("dev request") { requests.value.count == 1 }
@@ -626,14 +687,14 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
               .then(() => { parent.document.title = 'leaked' }, e => { parent.document.title = 'refused:' + e.message })
             </script>"></iframe>
             """#)
-        let page = registry.page(for: try open(file: "frame.html", javascript: true), store: store)
+        let page = try registry.webPage(for: try open(file: "frame.html", javascript: true), store: store)
         try await waitForTitle("refused:requests from frames are refused", in: page.webView)
         XCTAssertTrue(requests.value.isEmpty)
     }
 
     func testAUrlPageGetsNoBridge() async throws {
         let port = try await serve(.ipv4(.loopback), ["/": .init(body: "<title>app</title>")])
-        let page = registry.page(for: try openURL("http://127.0.0.1:\(port)/", javascript: true), store: store)
+        let page = try registry.webPage(for: try openURL("http://127.0.0.1:\(port)/", javascript: true), store: store)
         try await waitFor("loaded") { self.current?.loadState == .loaded && self.current?.current?.title == "app" }
         let helper = try await page.webView.evaluateJavaScript("typeof window.agterm + '|' + typeof window.webkit?.messageHandlers?.agterm")
         XCTAssertEqual(helper as? String, "undefined|undefined")
@@ -642,13 +703,24 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
         XCTAssertEqual(bridge as? String, "undefined")
     }
 
+    // an unstyled site's black text stayed on the dark theme when the site cancelled the report that it had drawn
+    func testAWebPageCancellingItsFrameCallbacksStillGetsTheBrowserCanvas() async throws {
+        let cancel = "<script>for (let i = requestAnimationFrame(() => {}); i > 0; i--) cancelAnimationFrame(i)</script>"
+        let port = try await serve(.ipv4(.loopback), ["/": .init(body: cancel + "<p>plain</p>")])
+        let (page, window) = try shown(try openURL("http://127.0.0.1:\(port)/", javascript: true))
+        defer { window.close() }
+        window.orderFront(nil)
+        XCTAssertEqual(page.webView.value(forKey: "drawsBackground") as? Bool, false)
+        try await waitFor("browser canvas") { page.webView.value(forKey: "drawsBackground") as? Bool == true }
+    }
+
     func testAClickedDocumentRunsNoTaggedControlAndNoScript() async throws {
         let requests = recordDispatch()
         try write("tags.html", Self.taggedPage(destination: "about:blank"))
         let overlay = HtmlOverlay(source: .document(path: pages.appendingPathComponent("tags.html").path))
         XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
 
-        try await checkInertDocument(registry.page(for: overlay, store: store), requests: requests)
+        try await checkInertDocument(try registry.webPage(for: overlay, store: store), requests: requests)
     }
 
     func testAClickedDocumentLoadsNothingFromTheNetwork() async throws {
@@ -656,7 +728,50 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
         let overlay = HtmlOverlay(source: .document(path: path))
         XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
 
-        try await checkSilentDocument(registry.page(for: overlay, store: store), server: server)
+        try await checkSilentDocument(try registry.webPage(for: overlay, store: store), server: server)
+    }
+
+    func testAReviewedPageRunsAndLoadsNothingAndStillTakesANote() async throws {
+        let server = try LoopbackServer(.ipv4(.loopback), routes: [:])
+        servers.append(server)
+        let origin = "http://127.0.0.1:\(try await server.start())"
+        let attack = "document.getElementById('p').textContent = 'ran'; webkit.messageHandlers.agtermReview.postMessage({do: 'cancel'})"
+        let html = """
+            <!doctype html><style>@import "\(origin)/import"; body { background: url(\(origin)/bg) }</style>
+            <base href="\(origin)/"><meta http-equiv="refresh" content="0; url=\(origin)/refresh">
+            <link rel="preconnect" href="\(origin)"><link rel="stylesheet" href="\(origin)/css">
+            <p id="p">text</p>
+            <img src="\(origin)/img" onerror="\(attack)"><iframe src="\(origin)/frame"></iframe>
+            <iframe srcdoc="<script>parent.\(attack)</script>"></iframe><script>\(attack)</script>
+            """
+        let review = Review(title: "page.html", path: "page.html", kind: .html)
+        _ = try store.openReview(ReviewSource(review: review, text: html, content: ReviewSource.content(html, of: review)),
+                                 in: session.id, pane: nil).get()
+        let page = try registry.webPage(for: try XCTUnwrap(current), store: store)
+        let window = try present(page.webView)
+        defer { window.orderOut(nil) }
+        let bridge = try XCTUnwrap(page.reviewPage)
+        func text() async throws -> String? {
+            try await page.webView.callAsyncJavaScript("return document.querySelector('iframe')?.contentDocument?.getElementById('p')?.textContent",
+                                                       arguments: [:], in: nil, contentWorld: ReviewPageBridge.world) as? String
+        }
+        for _ in 0..<2 {
+            bridge.load()
+            for _ in 0..<100 where try await text() == nil { try await Task.sleep(for: .milliseconds(20)) }
+            try await Task.sleep(for: .milliseconds(300))
+            let shown = try await text()
+            XCTAssertEqual(shown, "text")
+        }
+        XCTAssertEqual(server.connections, 0)
+        XCTAssertNotNil(ReviewRegistry.shared.entry(review.id))
+
+        let place = try await page.webView.callAsyncJavaScript("""
+            const frame = document.querySelector('iframe'), at = frame.getBoundingClientRect();
+            const r = frame.contentDocument.getElementById('p').getBoundingClientRect();
+            return [at.x + r.x + 5, at.y + r.y + r.height / 2];
+            """, arguments: [:], in: nil, contentWorld: ReviewPageBridge.world)
+        try click(try XCTUnwrap(place as? [Double]), in: page.webView, window: window)
+        try await waitFor("the note's editor") { bridge.model?.editor?.target == .note(ReviewAnchor(lines: ReviewLines(4, 4))) }
     }
 
     private func writeBeacon() async throws -> (LoopbackServer, String) {
@@ -725,7 +840,10 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
             (() => { const r = document.getElementById('\(id)').getBoundingClientRect();
                      return [r.x + r.width / 2, r.y + r.height / 2] })()
             """)
-        let center = try XCTUnwrap(value as? [Double])
+        try click(try XCTUnwrap(value as? [Double]), in: view, window: window)
+    }
+
+    private func click(_ center: [Double], in view: WKWebView, window: NSWindow) throws {
         let local = NSPoint(x: center[0], y: view.isFlipped ? center[1] : view.bounds.height - center[1])
         let point = view.convert(local, to: nil)
         let content = try XCTUnwrap(window.contentView)
@@ -742,14 +860,8 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
 
     private func pressReturn(in id: String, view: WKWebView, window: NSWindow) async throws {
         try await click(id, in: view, window: window)
-        let responder = try XCTUnwrap(window.firstResponder)
-        for type in [NSEvent.EventType.keyDown, .keyUp] {
-            let event = try XCTUnwrap(NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-                isARepeat: false, keyCode: 36))
-            if type == .keyDown { responder.keyDown(with: event) } else { responder.keyUp(with: event) }
-        }
+        XCTAssertTrue(window.firstResponder === view)
+        XCTAssertTrue(ControlServer.pressReturn(in: window).ok)
     }
 
     private func waitForTitle(_ title: String, in view: WKWebView) async throws {
@@ -783,11 +895,11 @@ final class HtmlOverlayRegistryTests: HtmlPageTestCase {
     }
 
     // the drag-destination lookup AppKit runs, private and so reached through its implementation
-    private func dropTarget(in container: NSView) throws -> NSView? {
+    private func dropTarget(in container: NSView, at spot: NSPoint? = nil) throws -> NSView? {
         let selector = NSSelectorFromString("_hitTest:dragTypes:")
         let method = try XCTUnwrap(class_getInstanceMethod(type(of: container), selector))
         typealias Lookup = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<NSPoint>, NSSet) -> NSView?
-        var point = NSPoint(x: container.frame.midX, y: container.frame.midY)
+        var point = spot ?? NSPoint(x: container.frame.midX, y: container.frame.midY)
         let types: NSSet = [NSPasteboard.PasteboardType.fileURL.rawValue]
         return unsafeBitCast(method_getImplementation(method), to: Lookup.self)(container, selector, &point, types)
     }

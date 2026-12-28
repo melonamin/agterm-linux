@@ -60,7 +60,7 @@ paths:
   the free, which is what joins the render thread. The current pin carries the upstream fix, so this is
   defence against building on a libghostty that does not — keep it even though it looks redundant.
 - `ghostty_surface_set_occlusion(false)` stops hidden rendering and releases the Metal swap chain on the
-  current pin. Drive it from `deckOnScreen`, not `deckVisible`: dashboard cells and passive HUDs paint while
+  current pin. Drive it from `deckOnScreen`, not `deckVisible`: dashboard cells paint while
   non-interactive, and `deckVisible`'s quick-terminal `holdsKey` term is focus ownership, not visibility —
   the inset panel leaves panes on screen. A detached quick/scratch/split host is hidden regardless of its
   last deck value, and the ordered-out quick panel clears `deckOnScreen` itself since `orderOut` keeps
@@ -188,6 +188,10 @@ paths:
 
 ## Resources and lifecycle
 
+- libghostty catches a crash of the app itself, so macOS writes no crash report and launchd logs a plain exit
+  whose code is the Mach exception type (1 is `EXC_BAD_ACCESS`).
+  The next launch writes the dump to `~/.local/state/ghostty/crash/*.ghosttycrash`: JSON header lines, each followed
+  by a body of its `length`; the body that starts with `MDMP` opens with `lldb -c <file>`.
 - `GHOSTTY_RESOURCES_DIR` points to `Contents/Resources/ghostty`; terminfo must be its sibling at
   `Contents/Resources/terminfo`. Never set `TERMINFO`; libghostty derives and overwrites it at spawn.
 - Sessions own surfaces. The eager detail deck mounts every session once in a ZStack and toggles only
@@ -196,7 +200,7 @@ paths:
   primary launches, takes its pacer turn, and a right-pane exit collapses to it (`closeSplitPane` reads `surface`).
 - `dismantleNSView` is a no-op. Every close and pane swap frees through `retireSurface` (scripts/ghostty-patches
   0003); `destroySurface` is the synchronous free. Both run `releaseCallbacksAndFiles` before the free: it reads
-  the overlay exit status, deletes the HUD body file, then nils every store-capturing callback to break the
+  the overlay exit status, then nils every store-capturing callback to break the
   store/session/surface/closure cycle, so none of it waits on a retired surface.
   A retired surface takes no config, binding or IO pushes (the 0003 README says why).
   Quit runs `SurfaceRetirement.drainForQuitOnceWindowless` from the last window's `willClose` and from
@@ -258,6 +262,11 @@ paths:
   while `setDropsEnabled(false)` holds.
   `HtmlOverlayRegistryTests.testAnOffScreenPageLeavesTheDropToTheViewBeneathIt` pins it through the
   container's own lookup.
+- Chrome drawn over a deck view (an ask, a window modal, the search bar, a floating page's strip, a connection notice)
+  is SwiftUI, so the lookup still finds the terminal or page under it. Both refuse the drag themselves through
+  `NSDraggingInfo.isCovered`, by point, since a pane ask leaves the other half of a split or of a session-wide page
+  open. Do not unregister for it: a floating page would hand the drop to the pane behind.
+  A HUD is left out: it passes clicks to the pane, so it passes drops too.
 - File drop uses `insertPasted`/`ghostty_surface_text`, preserving bracketed-paste behavior. It may still
   submit a trailing newline when the program disables mode 2004. Do not reuse `inject`, which intentionally
   translates newline/return into Return for `session.type`. `PasteOffer.urlText` is shared with the clipboard
@@ -265,9 +274,9 @@ paths:
 - One seam pastes for ⌘V, Edit ▸ Paste, `session.paste` and a drop: `GhosttySurfaceView.paste(_:drop:)`, fed a
   `PasteOffer` read synchronously from the pasteboard. `PasteOffer.route(onOrigin:)` decides; what needs no copy
   takes the exact pre-seam call (`paste_from_clipboard`, or `insertPasted` for a drop), and files or an image are
-  copied by `PasteTransfer.shared.text`, which the app points at `ControlServer.pasteText`. `pasteRefusal` (a lead
-  cover, a copy in flight) is checked before the pasteboard is read, and a cover gained during the copy drops the
-  insert. `keyDown` sends exactly-Command ⌘V to the seam by the keymap's chord rule (`isPasteChord`, the produced
+  copied by `PasteTransfer.shared.text`, which the app points at `ControlServer.pasteText`. `pasteRefusal` (a stopped
+  remote attach, a lead cover, a copy in flight) is checked before the pasteboard is read, and a link lost or a cover
+  gained during the copy drops the insert. `keyDown` sends exactly-Command ⌘V to the seam by the keymap's chord rule (`isPasteChord`, the produced
   character through the Command table, per [[keymap]]), so a non-Latin layout's V position reaches it. On a Latin
   alternative layout the V position types its own letter and falls to the bundled physical `super+key_v`, which
   is libghostty's paste and copies no files to a remote pane.
@@ -299,7 +308,8 @@ paths:
   view holds first responder, because `inputContext` resolves to the shared context and discarding from a
   background pane would abandon whichever view is really composing.
 - Never change the `sessionDetail` ZStack shape for per-session toggles; doing so rehosts `NSSplitView`
-  into the titlebar. Search bar is a `detailPane` top-trailing overlay, above deck, scratch, and overlays.
+  into the titlebar. Search bar is a `detailPane` overlay at the searched pane's top right corner, hidden while a
+  page or program covers that pane (`Session.searchSurfaceCovered`).
   Overlay panel stays in an always-present `sessionDetail` overlay preference layer whose internal
   content changes.
 - The boundary is the arranged subview, not what it contains. Inside one, a constant-shape ZStack may swap

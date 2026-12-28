@@ -3,20 +3,34 @@ import XCTest
 @testable import agterm
 import agtermCore
 
+private final class KeyHoverWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+
+    func hover(_ view: NSView, at point: NSPoint) throws {
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .mouseMoved, location: view.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+        for area in view.trackingAreas where area.options.contains(.mouseMoved) {
+            (area.owner as? NSObject)?.perform(#selector(NSResponder.mouseMoved(with:)), with: event)
+        }
+    }
+}
+
 @MainActor
 final class HtmlOverlayWebViewTests: HtmlPageTestCase {
     private static let code = "document.querySelector('pre code')?.textContent ?? ''"
     private static let count = "document.querySelector('.agterm-count')?.textContent ?? ''"
 
-    private func failedViewer() async throws -> (HtmlOverlay, HtmlOverlayPage, CancelRecordingWindow) {
-        let overlay = HtmlOverlay(source: .markdown(path: pages.appendingPathComponent("gone.md").path))
+    private func failedViewer(markdown: Bool = false) async throws -> (HtmlOverlay, any OverlayPage, CancelRecordingWindow) {
+        let gone = pages.appendingPathComponent(markdown ? "gone.md" : "gone.png").path
+        let overlay = HtmlOverlay(source: markdown ? .markdown(path: gone) : .image(path: gone))
         XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
         let page = registry.page(for: overlay, store: store)
         let window = CancelRecordingWindow()
-        _ = try host(page.webView, in: window)
+        _ = try host(page.view, in: window)
         window.makeKeyAndOrderFront(nil)
         try await waitFor("the missing file failed") { self.current?.loadState == .failed }
-        window.makeFirstResponder(page.webView)
+        window.makeFirstResponder(page.focusView)
         return (overlay, page, window)
     }
 
@@ -41,18 +55,116 @@ final class HtmlOverlayWebViewTests: HtmlPageTestCase {
         XCTAssertIdentical(window.firstResponder, terminal)
     }
 
-    func testAFailedViewerLeavesMenuChordsToTheMenuAndClosesOnlyOnABareEscape() async throws {
-        let (overlay, page, window) = try await failedViewer()
+    // a page's tooltip stayed on screen over what hid or covered the page
+    func testAPageOutOfSightKeepsNoToolTip() async throws {
+        let url = pages.appendingPathComponent("tip.html")
+        try """
+            <style>body{margin:0}div{height:50vh}</style><div title='one'></div>
+            <div title='two' onmouseover='seen = true'></div><script>seen = false</script>
+            """.write(to: url, atomically: true, encoding: .utf8)
+        let overlay = HtmlOverlay(source: .file(path: url.path, grantRoot: pages.path), javascript: true)
+        XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
+        let view = try registry.webPage(for: overlay, store: store).webView
+        let window = KeyHoverWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        _ = try host(view, in: window)
         defer { window.orderOut(nil) }
-        XCTAssertTrue(page.webView.holdsFocus)
-        XCTAssertFalse(window.performKeyEquivalent(with: try keyEvent("k", keyCode: 40, modifiers: .command, in: window)))
-        for modifier in [NSEvent.ModifierFlags.option, .control, .shift, .command] {
-            try sendKey("\u{1b}", keyCode: 53, modifiers: modifier, to: window)
+        window.orderFrontRegardless()
+        try await waitForScript("window.seen", in: view) { $0 == "false" }
+        let hasToolTip = { view.trackingAreas.contains { ($0.owner as? NSObject)?.className == "NSToolTipManager" } }
+
+        view.toolTipsShown = true
+        try window.hover(view, at: NSPoint(x: 200, y: 75))
+        try await waitFor("the page set its tooltip") { hasToolTip() }
+        view.toolTipsShown = false
+        XCTAssertFalse(hasToolTip())
+
+        try window.hover(view, at: NSPoint(x: 200, y: 225))
+        try await waitForScript("window.seen", in: view) { $0 == "true" }
+        XCTAssertFalse(hasToolTip())
+
+        view.toolTipsShown = true
+        XCTAssertTrue(hasToolTip())
+
+        // an area left behind points at a freed tooltip, and the next pointer move crashes the app
+        view.toolTipsShown = false
+        XCTAssertFalse(hasToolTip())
+    }
+
+    func testAFailedViewerLeavesMenuChordsToTheMenuAndClosesOnlyOnABareEscape() async throws {
+        for markdown in [false, true] {
+            let (overlay, page, window) = try await failedViewer(markdown: markdown)
+            defer { window.orderOut(nil) }
+            XCTAssertTrue(page.holdsFocus)
+            XCTAssertFalse(window.performKeyEquivalent(with: try keyEvent("k", keyCode: 40, modifiers: .command, in: window)))
+            for modifier in [NSEvent.ModifierFlags.option, .control, .shift, .command] {
+                try sendKey("\u{1b}", keyCode: 53, modifiers: modifier, to: window)
+            }
+            XCTAssertNotNil(store.htmlOverlaySlot(overlay.id))
+            try sendEscape(to: window)
+            XCTAssertEqual(window.cancels, 0)
+            try await waitFor("the viewer closed") { self.store.htmlOverlaySlot(overlay.id) == nil }
         }
-        XCTAssertNotNil(store.htmlOverlaySlot(overlay.id))
+    }
+
+    func testEscapeLeavesAPageUnderAnOpenPalette() async throws {
+        let fixture = try SessionAskTestFixture()
+        defer { fixture.close() }
+        let palette = PaletteController()
+        fixture.actions.palette = palette
+        GhosttySurfaceView.actions = fixture.actions
+        defer { GhosttySurfaceView.actions = nil }
+        let (overlay, _, window) = try await failedViewer()
+        defer { window.orderOut(nil) }
+        WindowRegistry.shared.register(try XCTUnwrap(fixture.library.activeWindowID), window: window)
+
+        palette.open(.actions)
         try sendEscape(to: window)
-        XCTAssertEqual(window.cancels, 0)
-        try await waitFor("the viewer closed") { self.store.htmlOverlaySlot(overlay.id) == nil }
+        XCTAssertNotNil(store.htmlOverlaySlot(overlay.id))
+
+        palette.close()
+        try sendEscape(to: window)
+        XCTAssertNil(store.htmlOverlaySlot(overlay.id))
+    }
+
+    func testAnInsertReplacesTheSelectionAndRefusesWhatTheFieldWouldCutOrCancel() async throws {
+        let url = pages.appendingPathComponent("form.html")
+        try """
+            <textarea id='t'>hello world</textarea><input id='i' maxlength='5' value='ab'><textarea id='c'>x</textarea><p id='agtermInsert'></p>
+            <script>document.getElementById('c').addEventListener('beforeinput', e => e.preventDefault())</script>
+            """.write(to: url, atomically: true, encoding: .utf8)
+        let overlay = HtmlOverlay(source: .file(path: url.path, grantRoot: pages.path), javascript: true)
+        XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
+        let (page, window) = try shown(overlay)
+        defer { window.orderOut(nil) }
+        window.makeKeyAndOrderFront(nil)
+        XCTAssertTrue(window.makeFirstResponder(page.webView))
+        try await waitForScript("document.getElementById('c') !== null", in: page.webView) { $0 == "true" }
+
+        try await select("t", from: 6, to: 11, in: page.webView)
+        let textarea = await page.preflightInsert("dictated\nline", token: "t")
+        XCTAssertEqual(textarea, .ready)
+        page.webView.insertText("dictated\nline")
+        let confirmed = await page.verifyInsert(token: "t")
+        XCTAssertTrue(confirmed)
+        try await waitForScript("document.getElementById('t').value", in: page.webView) { $0 == "hello dictated\nline" }
+
+        try await select("i", from: 2, to: 2, in: page.webView)
+        let limited = await page.preflightInsert("cdefgh", token: "i")
+        XCTAssertEqual(limited, .tooLong)
+        try await waitForScript("document.getElementById('i').value", in: page.webView) { $0 == "ab" }
+
+        try await select("c", from: 0, to: 1, in: page.webView)
+        let cancelling = await page.preflightInsert("x", token: "c")
+        XCTAssertEqual(cancelling, .ready)
+        page.webView.insertText("x")
+        let cancelled = await page.verifyInsert(token: "c")
+        XCTAssertFalse(cancelled)
+        try await waitForScript("document.getElementById('c').value", in: page.webView) { $0 == "x" }
+    }
+
+    private func select(_ id: String, from start: Int, to end: Int, in view: WKWebView) async throws {
+        _ = try await view.evaluateJavaScript("document.getElementById('\(id)').focus(); "
+                                              + "document.getElementById('\(id)').setSelectionRange(\(start), \(end)); 0")
     }
 }
 

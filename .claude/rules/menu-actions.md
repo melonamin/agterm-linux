@@ -4,7 +4,7 @@ paths:
   - "agterm/AppDelegate+DockMenu.swift"
   - "agterm/agtermApp*.swift"
   - "agterm/Views/Palette.swift"
-  - "agterm/Views/PaneShortcuts.swift"
+  - "agterm/Commands/KeyboardMonitor.swift"
   - "agterm/Views/SessionSwitcher.swift"
   - "agtermCore/Sources/agtermCore/PaletteCatalog.swift"
   - "agtermCore/Sources/agtermCore/RecencyStack.swift"
@@ -21,19 +21,25 @@ paths:
   (control-api.md).
 - `@MainActor AppActions` shares nontrivial behavior among titlebar/footer, menu, palette, and control:
   placement, directory picking, split/focus, and font. Trivial toggles may call their owner directly.
-- **`PaletteCommand.isEnabled(in:)` is the single owner of menu enablement.** Every menu item backed by a
+- **`Action.isEnabled(in:)` is the single owner of menu enablement.** Every menu item backed by a
   palette row spells its `.disabled(…)` as that predicate, the palette row renders inert on it, and a
-  `keymap.conf` alternative dispatches through it in `AppActions.perform(_:in:)` (see [[keymap]]), so the
+  `keymap.conf` alternative dispatches through it in `ActionRunner.run(_:in:)` (see [[keymap]]), so the
   three cannot drift. It layers `isVisible(in:)`, then the modal cover, then the presence terms
-  (no active session, no current workspace). Add a term to `PaletteContext` and the predicate; never to one
+  (no active session, no current workspace). Add a term to `ActionContext` and the predicate; never to one
   item's `.disabled(…)`. An action's own `AppActions` method keeps its guard as well — belt and braces, not
   the contract.
 - Window modal covers include terminal zoom, the dashboard, picks, and GUI asks. Terminal asks use
   session/pane input ownership; see [[control-api]] for priority and lifecycle.
-  Close Session, both reloads, the three font sizes and Toggle Terminal Zoom carry no modal term
+  Close Session, both reloads, the three font sizes, Toggle Full Screen and Toggle Terminal Zoom carry no modal term
   (⌘W is how a cover is dismissed); Dashboard carries every cover but its own grid, its item being that
-  grid's escape hatch. Items with no palette row (window management, the three palette launchers) keep the
-  bare `context.modalActive`.
+  grid's escape hatch. Use `menuButton` on a menu label to share dispatch, shortcut and enablement.
+  Route agterm menu shortcuts through `MenuContext.dispatch` so KeyboardMonitor tracks the press
+  before the action changes focus. Native AppKit items stay outside that path.
+  Keep Close Session's window fallback, the synchronous Attention and Snoozed toggles, and Reload Page's
+  conditional shortcut explicit. Reopen Closed Item leaves ⌘Z to `KeyboardMonitor` so text fields keep Undo.
+  The launchers have no palette rows. Window rows check live enablement like
+  other actions. If only one window remains, an existing Delete Window row becomes inert and Return
+  leaves the palette open.
 - `isVisible(in:)` stays WIDER than `isEnabled(in:)`: the palette lists Rename Session with no session and
   renders it disabled, and `runItem` neither runs nor dismisses it. Do not narrow `isVisible` to match the
   menu — that deletes rows users search for.
@@ -52,7 +58,7 @@ paths:
 - File ▸ Attach Remote… picks among `remotes.conf` entries (`destination [label]`, parsed by
   `parseRemotesConf`) other than this Mac (`RemotesWatcher.others`, [[control-api]] `remote.list`) in the window
   picker, skipping the question for a single entry, and is disabled when no other entry is left
-  (`PaletteContext.hasRemotes`). It is `BuiltinAction.attachRemote`, default
+  (`ActionContext.hasRemotes`). It is `Action.attachRemote`, default
   Command-Shift-R, with a palette row. `RemotesWatcher` re-reads on file and directory events
   and banners once when an edit turns a clean file into one with bad lines or an unreadable one,
   because SwiftUI rebuilds `Commands` on its own schedule and a read in the menu body would go stale.
@@ -63,8 +69,9 @@ paths:
   a partial group attach moves the failure to the new parent row, and a window with no session or a parent
   row already gone falls back to `notifyCommandFailure`. `RemoteAttachHud` opens only into an empty slot, its own
   panel, or an error panel an earlier one left: another operation's progress or a script's HUD stays, and the
-  failure goes to the notification. Paste reuses it for its copy panel.
-- File ▸ Edit Remotes… (keyless, palette row, no `BuiltinAction`) follows Reload Config and opens `remotes.conf` in the
+  failure goes to the notification. Paste reuses it for its copy panel
+  with a longer time, since a copy may outlast an attach.
+- File ▸ Edit Remotes… (palette row, cannot be bound) follows Reload Config and opens `remotes.conf` in the
   editor overlay through `AppActions.editRemotes`, writing `ConfigPaths.starterRemotesConf` only then: a launch never
   creates the file. It has no Reload twin, since `RemotesWatcher` follows the file, and no control command, by the
   Edit Keymap exemption in [[keymap]]. The overlay is local, so it edits this Mac's file over a remote row too.
@@ -84,8 +91,8 @@ paths:
   `session.remote.new` runs, with failures in the Attach Remote HUD.
 
 - File ▸ New Top-Level Session (`new_root_session`, keyless) follows New Session, with a palette row, through
-  `AppActions.newRootSession`, which shares New Session's path into the root. `PaletteContext.hasRootWorkspace` disables it
-  in a server window whose owner has no root. Focus items read `PaletteContext.focusNoun`, "Top-Level Sessions" while the
+  `AppActions.newRootSession`, which shares New Session's path into the root. `ActionContext.hasRootWorkspace` disables it
+  in a server window whose owner has no root. Focus items read `ActionContext.focusNoun`, "Top-Level Sessions" while the
   active container is the root, and the focus editor lists a disabled root row for a rootless owner.
 
 - New Companion (`new_companion`, keyless) sits beside Duplicate Session in the row menu and the Session
@@ -96,7 +103,7 @@ paths:
   `CompanionDuplicating`, which `ControlServer` implements, so the GUI and `session.companion.duplicate` share one
   planner; a refusal shows in a timed `RemoteAttachHud` over the session, falling back to `notifyCommandFailure`.
 - Convert to Companion (`convert_companion`, keyless) follows Duplicate as Companion in both menus, with a palette row;
-  a top-level page takes it too. `PaletteContext.activeSessionIsCompanion` disables it; a server window's row is
+  a top-level page takes it too. `ActionContext.activeSessionIsCompanion` disables it; a server window's row is
   converted by its server and a row attached from another host by its origin.
   `AppActions.convertToCompanion` shares `AppStore.convertToCompanion` with `session.companion.convert`, and a
   refusal reaches the same timed HUD Duplicate as Companion uses.
@@ -128,16 +135,22 @@ paths:
   stepping, pane focus, and Dashboard. File UI tests against the menu that owns the item.
 - Workspace focus controls are mode-agnostic because membership applies when tree mode returns.
   Expand/Collapse Workspaces and Collapse/Expand Workspace need workspace ROWS
-  (`PaletteContext.sidebarShowsWorkspaceRows`): the ordinary tree or the flagged tree, not the flat flagged list.
+  (`ActionContext.sidebarShowsWorkspaceRows`): the ordinary tree or the flagged tree, not the flat flagged list.
   Previous/Next Workspace keep the narrower `sidebarShowsWorkspaceTree`, since `navigateWorkspace` steps the
   focus projection and would land on a workspace the flagged tree has no row for.
   An init call that omits `sidebarShowsWorkspaceRows` takes `sidebarShowsWorkspaceTree`, which is what keeps
   the `agterm-linux` fork's fold commands visible.
-- Dashboard uses Command-Shift-G, `BuiltinAction.dashboard`, and `toggleDashboard`; it toggles an MRU,
+- Dashboard uses Command-Shift-G, `Action.dashboard`, and `toggleDashboard`; it toggles an MRU,
   auto-sized grid unless terminal zoom is active. Share `dashboardMembers` with control.
 - View ▸ Hide/Show Overlays, the palette's Toggle Overlays, the optional title-bar button and `toggle_overlay`
   run `AppActions.toggleOverlays`, the store toggle `session.overlay.toggle` uses. The item's title follows the
-  active session's state; it is enabled through `PaletteContext.activeSessionHasOverlay`.
+  active session's state; it is enabled through `ActionContext.activeSessionHasOverlay`.
+- View ▸ Reload Page (`reload_page`, default Command-R) reloads `Session.reloadablePage`, the topmost page unless
+  an ask covers the focused pane, through the toolbar's `HtmlOverlayRegistry.reload(.current)`; its control twin is
+  `session overlay reload --current`. It is enabled through `ActionContext.activeSessionShowsPage`, which the
+  quick terminal holding the keys also clears. The item carries its chord only while enabled and no palette is open
+  (`ownsPageReloadShortcut(in:)`), keeping ⌘R available to the terminal. `ActionRunner` applies
+  the same palette rule to the key monitor, because a page can hold first responder under an open palette.
 - The View menu carries no fullscreen item of agterm's own, and `toggle_fullscreen` rides the key monitor
   rather than a menu shortcut; see [[windows]]. It remains rebindable and control-drivable.
 - Font shortcuts call libghostty binding actions on the key window's first-responder surface, falling back
@@ -148,7 +161,7 @@ paths:
 
 ## Search
 
-- `BuiltinAction.toggleSearch` defaults to Command-F and drives the focused surface's `start_search`.
+- `Action.toggleSearch` defaults to Command-F and drives the focused surface's `start_search`.
   View > Find and the palette read its configured equivalent.
 - `START_SEARCH` toggles: if this session's bar is visible, send `end_search`; otherwise open, seed the
   returned needle, and focus. `END_SEARCH` clears all four ephemeral fields and refocuses the terminal.
@@ -158,13 +171,16 @@ paths:
   state and `searchDisplayText` back `session.search`.
 - What is on top owns Command-F. `AppActions.coverTakesSearch` runs before the close branch: the quick terminal
   holding the keys, or `Session.visibleCover` (a shown page or program overlay over the focused pane, full or
-  floating), takes the key, so the terminal behind never opens or closes its bar. A text page focuses its own
-  field; every other cover does nothing with it. A HUD is passive and a pane overlay on the other pane of a split
+  floating), takes the key, so the terminal behind never opens or closes its bar. A text or markdown page
+  opens or closes its own Find unless an ask covers it; every other cover does nothing with it.
+  On a page session Find is enabled only for such a page (`Session.searchablePage`).
+  A HUD is passive and a pane overlay on the other pane of a split
   covers nothing the user types into, so neither takes it.
 - Scratch is searchable. With no cover on top, `searchTarget` checks the scratch FIRST, then the focused surface,
   so the scratch above a pane overlay keeps Command-F.
 - On scratch exit, clear search only when `searchSurface === scratchSurface`; pane-owned search survives.
-  Split/primary teardown follows the same ownership rule.
+  Split/primary teardown follows the same ownership rule, and every pane close leaves the keyboard in a Find field
+  still open on the survivor (`AppActions.findHasKeyboard`), a hidden survivor included.
 
 ## Split panes
 
@@ -178,8 +194,8 @@ paths:
   command; `closeSplitPane` keeps primary when both exist and otherwise closes the session.
   `focusAfterReparent` restores focus after the surviving view changes host.
 - Pane focus actions, menu/palette, and `session.focus` gate on `hasSplit`, not `isSplit`, so they also swap
-  the maximized hidden pane. Ctrl-1/Ctrl-2 use an app-wide event monitor and always consume these reserved
-  keys, even when no split exists.
+  the maximized hidden pane. KeyboardMonitor uses physical Ctrl-1 and Ctrl-2 as fallbacks when
+  no binding matches and consumes the fallback even when no split exists.
 - Swap Panes is a role-and-view exchange, exposed through View, the action palette, and `session.swap` with
   no default shortcut. It gates on `hasSplit`, including a hidden split, and stays available under terminal
   zoom and the dashboard. Focus follows the terminal; axis and ratio stay with the layout.
@@ -213,7 +229,7 @@ paths:
   reads as 1pt against 32pt shown: its opacity-0 wrapper sits at the deck top. Every switch therefore
   resized both panes by about 2 rows and showed a stale frame under the titlebar. `DeckPaneInset` lays
   every pane out from `terminalDeckTop` instead, and the probe's top/bottom inset uses the same value.
-  A zero deck top (hidden toolbar) has no offset wrapper, so both keep the native inset there.
+  A split pane's host applies the native inset with the toolbar hidden too, so a zero deck top gets no exception.
   SwiftUI still moves a hidden top/bottom divider when the native inset flips, so that change stays a
   re-arm trigger and leaves a one-frame divider jump on show. Moving the content below the band
   removed every resize but made the compact toolbar look taller, which was rejected.
@@ -236,7 +252,7 @@ paths:
 - The menu item diverts to a plain `performClose` when the key window is not an agterm terminal window —
   Settings, the About panel, an open/save panel — because `applyCloseSessionChord` takes ⌘W off the stock
   File ▸ Close item and nothing else would close them (issue #401). `WindowRegistry.contains` is the
-  predicate, as in `CustomCommandRunner`, EXCEPT for `QuickTerminalPanel`: it is unregistered too but it is
+  predicate, as in `KeyboardMonitor`, EXCEPT for `QuickTerminalPanel`: it is unregistered too but it is
   a cover, not an auxiliary window, and being borderless it has no close button, so `performClose` would
   only beep and the ladder's own panel rungs would never run. A `nil` key window still runs the deck sequence: with every
   window minimized the equivalent still dispatches, and `performClose` on nothing would make ⌘W silently
@@ -276,10 +292,14 @@ paths:
   captured indicator exactly as plain session nav does. **Collapse is not a navigation filter** —
   `navigableSessions` and `navigateWorkspace` both ignore `isExpanded`, and adding a term to either would
   silently rewrite where every existing keystroke, `session.go` call and Ctrl-Tab candidate lands.
+- Only Previous/Next Visible Session skip sessions inside folds within `navigableSessions`. Use the coordinator's
+  expansion mirrors while shown. While hidden use saved folds, treating the sole focused workspace as open
+  only under `showsOrdinaryTree`. Flagged layouts never nest companions. Both steps start at the first
+  eligible session when there is no selection in scope.
 - Previous/Next Window are the level above THAT, and the only navigation pair keyed on the library rather
   than a store: `WindowLibrary.navigateWindow` steps the open windows in library order, wrapping, and raises
   the target. Keyless, and live in either sidebar mode — a window has no sidebar row for flagged mode to
-  hide. `PaletteContext.canStepWindows` is the enablement term, so one open window disables rather than
+  hide. `ActionContext.canStepWindows` is the enablement term, so one open window disables rather than
   no-ops. Menu, palette and `window.go` share the one step. The raise and the frontmost publication follow
   [[windows]]: `WindowRegistry.raise` directly, never the `openWindow` hub, and `takeFrontmost` explicitly,
   because the key monitor fires this from the quick terminal with agterm inactive.
@@ -296,6 +316,15 @@ paths:
 - `revealActiveBlockedPane` focuses right only while the split exists, realized or not,
   explicitly chooses primary for left/nil, and shows/focuses scratch. Promotion retags right to left.
   Idle/active never change pane or dismiss scratch.
+  Plain visits (session/workspace navigation, session palette, sidebar, Dock recents, Snoozed) pass `keepingChosenPane`:
+  a hidden split keeps the pane chosen since the status asked for one (`Session.keepsChosenPane`),
+  and a scratch over it while the status is on the other pane.
+  A new completion or block ends the choice; a repeated block of the same pane does not.
+  Viewers tell the two apart by the origin's `PresentationStatus.attentionSince`, across a reconnect or a swap too.
+  An explicit pane pick goes through `Session.choosePane`; a reveal writes `splitFocused` alone.
+  A hide counts only for whoever asked for it: a layout from another Mac and a split relayed with
+  `--attach-pending` record none, and a hide sent to another host counts once that host confirms it;
+  until the answer the pane is only held (`Session.choiceByHiding`).
   Navigation, palettes, sidebar, Dock menu, titlebar attention, and auto-follow share it.
 - Sidebar selection expansion/scroll makes the target visible. Spatial navigation is distinct from MRU
   Ctrl-Tab and fuzzy Ctrl-P.
@@ -307,7 +336,7 @@ paths:
   GUI create, reopen and undo record once from the selection they replace; in a remote window only create does,
   since its reopen and undo never select.
   The step itself selects without recording and moves the cursor, through `navigatePlain`; closes prune.
-  `PaletteContext.canGoBack`/`canGoForward` are the enablement terms, and `session.go --to back|forward` the
+  `ActionContext.canGoBack`/`canGoForward` are the enablement terms, and `session.go --to back|forward` the
   control twin.
 
 ## Palettes, rename, and switcher
@@ -327,7 +356,7 @@ paths:
   before the field's `onSubmit`. Navigate ▸ Snoozed (N), the titlebar popover and the palette share one actions set
   (`AppActions+Snooze`): Unsnooze, Snooze for ▸, Wake Mode ▸, named for the parent on a companion its parent hides.
   The Navigate submenu offers the actions only; the popover opens on click.
-  The six presets and `go_to_snoozed` are keyless `BuiltinAction`s enabled through `PaletteContext.hasActiveSession`
+  The six presets and `go_to_snoozed` are bindable actions without default shortcuts enabled through `ActionContext.hasActiveSession`
   and `hasSnoozed`.
 - Flat session lists title a companion `parent › child` through `AppStore.listLabel(for:)`: ⌃P, ⌃Tab, the
   attention palette, both titlebar popovers, the Dock menu, dashboard captions, the flagged editor and every
@@ -357,13 +386,21 @@ paths:
   on a non-Latin layout. See [[keymap]] for the layout rule.
 - Keep the next-runloop `fieldFocused = true` retry: button-opened palettes otherwise lose first responder,
   even though no current titlebar button uses this path.
+- An open palette owns its window's keyboard: `focusActiveSession` checks `palette.mode`, `focusCover` and both
+  surface focus retries check `GhosttySurfaceView.paletteOwnsFocus`, a search bar appearing under it leaves the
+  field alone, and closing the palette refocuses the cover.
+  Keep it out of `pickOwnsFocus`, which also sets `deckActive`, gates the mouse and hands focus to an ask.
+- A pane exit refocuses only when its session was selected or the selection moved, and `focusAfterReparent`
+  stops on `hiddenInDeck`: a hook selecting another session mid-retry must not have the keys pulled back.
 - Rename actions post begin-edit notifications; the Coordinator edits the selected row asynchronously after
   palette dismissal. `renamePending` suppresses terminal focus restoration for about 0.6 seconds.
 - Ctrl-Tab snapshots `sessionRecency` and cycles without reordering until commit. Limit candidates to 10
   while retaining 100 history entries. Persist optional recency, drop stale IDs, and float restored
   selection on load (#110).
-- Use app-wide key-down and flags-changed monitors for Ctrl-Tab, reverse, Esc, and release-to-commit.
+- Use the shared `KeyboardMonitor` for Ctrl-Tab, reverse, Esc, and release-to-commit.
   The overlay has no focusable control, so terminal first responder remains.
+  Any window losing key cancels it: a Control release elsewhere never reaches the monitor, and the next modifier
+  event would commit a stale pick.
 
 ## Titlebar popovers
 

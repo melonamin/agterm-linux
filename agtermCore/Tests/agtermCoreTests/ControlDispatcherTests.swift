@@ -4,34 +4,20 @@ import Testing
 
 @MainActor
 struct ControlDispatcherTests {
-    @Test func resizeRoutesEveryRoleAndPhysicalPositionWithoutCollapsingIt() async {
+    @Test func actionsUseTheCurrentUIAndRejectExplicitAddresses() async {
         let actions = MockControlActions()
         let dispatcher = ControlDispatcher(actions: actions)
-        let cases: [(String, ControlSplitResizeTarget)] = [
-            ("primary", .primary), ("split", .split), ("left", .left),
-            ("right", .right), ("top", .top), ("bottom", .bottom),
-        ]
-
-        for (pane, _) in cases {
-            let response = await dispatcher.dispatch(ControlRequest(
-                cmd: .sessionResize,
-                args: ControlArgs(pane: pane, ratioDelta: 0.1)
-            ))
-            #expect(response == ControlResponse(ok: true))
+        let args = ControlArgs(name: "toggle_split")
+        let result = await dispatcher.dispatch(ControlRequest(cmd: .actionRun, args: args))
+        #expect(result?.ok == true)
+        for request in [ControlRequest(cmd: .actionRun, target: "abc", args: args),
+                        ControlRequest(cmd: .actionRun, args: ControlArgs(name: "toggle_split", window: "abc")),
+                        ControlRequest(cmd: .actionRun, args: ControlArgs(name: "unknown")),
+                        ControlRequest(cmd: .actionRun)] {
+            let refused = await dispatcher.dispatch(request)
+            #expect(refused?.ok == false)
         }
-        #expect(actions.calls == cases.map { .sessionResize(target: nil, window: nil, .paneDelta($0.1, 0.1)) })
-    }
-
-    @Test func recentClearRoutesThroughActions() async {
-        let actions = MockControlActions()
-        let dispatcher = ControlDispatcher(actions: actions)
-        let expected = ControlResponse(ok: true, result: ControlResult(affected: 2))
-        actions.nextRecentResponse = expected
-
-        let response = await dispatcher.dispatch(ControlRequest(cmd: .recentClear))
-
-        #expect(response == expected)
-        #expect(actions.calls == [.recentClear])
+        #expect(actions.calls == [.actionRun(.toggleSplit)])
     }
 
     @Test func sessionSelectGoCloseAndRenameRouteThroughActions() async {

@@ -15,16 +15,13 @@ struct agtermApp: App {
     @State var library: WindowLibrary
     @State var actions: AppActions
     @State var palette = PaletteController()
-    @State private var sessionSwitcher: SessionSwitcher
-    @State private var paneShortcuts: PaneShortcuts
-    @State private var undoCloseShortcut: UndoCloseShortcut
+    @State var keyboardMonitor: KeyboardMonitor
     @State private var globalHotkey: GlobalHotkey
     @State var settingsModel: SettingsModel
     @State private var hookController: HookController
     @State private var controlServer: ControlServer
     @State var liveReset: LiveResetCoordinator
     var updates: UpdateController { .shared }
-    @State private var customCommandRunner: CustomCommandRunner
     @State private var appearanceObserver: SystemAppearanceObserver
     @State private var accessibilityObserver: SystemAccessibilityObserver
     @State private var wakeObserver: SystemWakeObserver
@@ -93,9 +90,8 @@ struct agtermApp: App {
         LaunchTrace.shared.mark(.initEntry)
         // before NSApplicationMain restores: windows opt out, so state left by an unclean exit restores none and no launch window opens
         UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
-        if !HtmlOverlayWebView.canSuppressFocusRequests {
-            AppStore.sidebarPanelUnavailable = HtmlOverlayWebView.focusSuppressionUnavailable
-        }
+        AppStore.searchesMarkdown = true
+        AppStore.sidebarPanelUnavailable = HtmlOverlayWebView.canSuppressFocusRequests ? nil : HtmlOverlayWebView.focusSuppressionUnavailable
         #if DEBUG
         // in the environment, ahead of every reader of the variable and of every child that inherits it
         if let adopted = DebugStateDirectory.adopted(environment: ProcessInfo.processInfo.environment,
@@ -119,10 +115,13 @@ struct agtermApp: App {
         // the pacer exists before the library so the model can discard the key of a pane it removes before
         // that pane's window ever mounts; the registry that routes grants comes after
         let pacer = SpawnPacer()
+        // the library puts open reviews back on the sessions it loads
+        ReviewRegistry.shared.load(from: stateDirectory.appendingPathComponent("reviews", isDirectory: true))
         let restored = agtermApp.restoredRuntime(stateDirectory: stateDirectory, pacer: pacer,
                                                  flaggedLayout: launchSettings.effectiveFlaggedViewLayout)
         spawnRegistry = SpawnRegistry(pacer: pacer)
         let library = restored.library
+        library.adoptReviews()
         zmxForegroundResolver = restored.foregroundResolver
         launchContext = restored.spawnContext
         _library = State(initialValue: library)
@@ -168,14 +167,11 @@ struct agtermApp: App {
                                              selection: { [weak controlServer] in controlServer?.liveResetSelection() })
         controlServer.liveReset = liveReset
         _liveReset = State(initialValue: liveReset)
-        _sessionSwitcher = State(initialValue: SessionSwitcher(library: library, canSwitch: { actions.uiActionsEnabled }))
-        _paneShortcuts = State(initialValue: PaneShortcuts(library: library, actions: actions))
-        _undoCloseShortcut = State(initialValue: UndoCloseShortcut(actions: actions))
         _globalHotkey = State(initialValue: GlobalHotkey(settings: settingsModel))
         // built last: needs the keymap (settings), the action hub for built-in monitor binds, and the control
         // server's bound socket path for `{AGT_SOCKET}`.
-        let customCommandRunner = CustomCommandRunner(
-            library: library, settings: settingsModel, actions: actions,
+        let actionRunner = ActionRunner(
+            library: library, actions: actions,
             usage: CustomCommandUsageStore(directory: stateDirectory),
             socketProvider: { controlServer.resolvedSocketPath },
             failureHud: FailureHud(
@@ -184,15 +180,15 @@ struct agtermApp: App {
                     let response = controlServer.openCommandFailureHud(sessionID, spec: spec, pane: pane)
                     return response.ok ? nil : response.error ?? "refused without a reason"
                 }))
-        _customCommandRunner = State(initialValue: customCommandRunner)
+        _keyboardMonitor = State(initialValue: KeyboardMonitor(actions: actions, settings: settingsModel, runner: actionRunner))
         LinkOpener.shared.opener = { settingsModel.keymap.opener(forFile: $0) }
-        LinkOpener.shared.runOpener = { [weak customCommandRunner] rule, location, surface in
-            customCommandRunner?.runOpener(rule, location: location, surface: surface)
+        LinkOpener.shared.runOpener = { [weak actionRunner] rule, location, surface in
+            actionRunner?.runOpener(rule, location: location, surface: surface)
         }
         controlServer.remoteOpeners.rules = { settingsModel.keymap.openers }
-        controlServer.remoteOpeners.launch = { [weak customCommandRunner] rule, location, surface, host in
-            guard let customCommandRunner else { return "no command runner" }
-            return customCommandRunner.runOpener(rule, location: location, surface: surface, host: host)
+        controlServer.remoteOpeners.launch = { [weak actionRunner] rule, location, surface, host in
+            guard let actionRunner else { return "no command runner" }
+            return actionRunner.runOpener(rule, location: location, surface: surface, host: host)
         }
         let openerStaging = controlServer.remoteOpeners.staging
         Task.detached(priority: .utility) { openerStaging.sweep() }
@@ -216,6 +212,8 @@ struct agtermApp: App {
         // the library restored the model and ran the reap inside its init, and no window has mounted yet;
         // arm records expectations only, so nothing here waits on a view.
         if !Self.isHostedUnitTest {
+            appDelegate.launchLibrary = library
+            appDelegate.captureOnExit = captureOnExit
             ForegroundAutosave(library: library, zmxForeground: restored.daemonForeground,
                                restoreMode: { settingsModel.settings.effectiveRestoreMode }).start()
             let plan = library.launchSpawnPlan()
@@ -262,13 +260,12 @@ struct agtermApp: App {
                     captureOnExit: captureOnExit,
                     actions: actions,
                     palette: palette,
-                    sessionSwitcher: sessionSwitcher
+                    sessionSwitcher: keyboardMonitor.switcher
                 )
                     .frame(minWidth: 640, minHeight: 400)
                     .task {
                         LaunchTrace.shared.mark(.sceneTask)
                         appDelegate.library = library
-                        appDelegate.captureOnExit = captureOnExit
                         // `openWindow` lives only in the scene: hand it to the action hub for cross-window
                         // reveal and `window.new`/`window.select` (raise if on-screen, else claim + spawn).
                         // MUST precede `controlServer.start()`, or an early command finds it nil: ok, no window.
@@ -285,18 +282,10 @@ struct agtermApp: App {
                         // bind the app-level quick terminal (idempotent); its env needs the bound socket, so
                         // this follows `start()` like the surface environment does.
                         wireQuickTerminal(library: library)
-                        // Ctrl-Tab session-switcher key monitors (idempotent).
-                        sessionSwitcher.start()
-                        // Ctrl-1/Ctrl-2 direct pane-focus key monitor (idempotent).
-                        paneShortcuts.start()
-                        // undo-close shortcut (idempotent); passes through text fields so native undo wins there.
-                        undoCloseShortcut.start()
                         // the OS-registered quick-terminal chord (idempotent), re-registered on keymap reload.
                         // Must follow `wireQuickTerminal`, the hotkey being able to summon the panel at once.
                         globalHotkey.start()
-                        // custom-command key monitor (idempotent): rebuilds its matcher from the keymap on
-                        // `.agtermKeymapChanged`, removed on terminate via the delegate reference.
-                        appDelegate.customCommandRunner = customCommandRunner
+                        appDelegate.keyboardMonitor = keyboardMonitor
                         appDelegate.settingsModel = settingsModel
                         appDelegate.liveResetMarkerStore = liveResetMarkerStore
                         appDelegate.liveReset = liveReset
@@ -310,12 +299,13 @@ struct agtermApp: App {
                         // a hook on it calls back over the socket, so an unbound launch emits nothing
                         library.emitAppLaunched(ready: controlServer.boundSocketPath != nil)
                         appDelegate.drainPendingOpenDirectories()
-                        customCommandRunner.start()
+                        keyboardMonitor.start()
                         // seed the per-window settings into every open store now the model is wired: idempotent
                         // and order-independent of resolveStore/onAppear (later windows seed in resolveStore).
                         settingsModel.applyWindowSettingsToAllWindows()
-                        actions.customCommandRunner = customCommandRunner
-                        // the action hub opens the .themes palette for the "Select Theme…" launcher + menu.
+                        actions.actionRunner = keyboardMonitor.runner
+                        GhosttySurfaceView.keyboardPresses = keyboardMonitor.presses
+                        GhosttySurfaceView.actions = actions
                         actions.palette = palette
                         // register the notification delegate + request authorization (idempotent); the hub +
                         // library let a banner click reach the firing pane and stamp its window id in.
@@ -343,9 +333,13 @@ struct agtermApp: App {
                             let prior = server?.priorLeader(daemon: daemon)
                             return { server?.ownerRespawned(session: session, daemon: daemon, prior: prior) }
                         }
+                        PaneLead.awaitsDaemon = { [weak server = controlServer, library] view, waits in
+                            Self.remotePaneAwaitsDaemon(view, waits: waits, library: library, attach: server)
+                            if waits, let session = view.session ?? view.scratchOwner { server?.settleWaitingPanes(of: session.id) }
+                        }
                         PaneLead.waitToReconnect = { [weak server = controlServer, library] view, cover, reclaim in
                             guard let session = view.session, let store = library.store(holdingSession: session.id) else { return }
-                            Self.remotePaneStopped(view, store: store, sessionID: session.id, library: library, attach: server)
+                            Self.remotePaneStopped(view, store: store, sessionID: session.id, attach: server)
                             server?.waitToReconnect(view, cover: cover, reclaim: reclaim)
                         }
                         // drive the Dock badge (via UNUserNotifications) from the app-wide unseen total — the
@@ -565,7 +559,7 @@ struct agtermApp: App {
         let sessionID = session.id
         view.onExit = { [weak view] in
             guard let view else { return }
-            Self.handlePaneExit(view, store: store, sessionID: sessionID, library: services.library)
+            Self.handlePaneExit(view, store: store, sessionID: sessionID)
         }
         view.onFocusChange = { [weak view] focused in
             guard let splitFocused = Self.focusedSplitState(focused, surface: view) else { return }
@@ -601,6 +595,9 @@ struct agtermApp: App {
         if session.remoteHost != nil, let pane = view.isSplitPane ? session.splitPaneIdentity : session.paneIdentity {
             RemoteEndBook.shared.clear(pane: pane)
         }
+        if session.remoteHost != nil {
+            view.onRealized = { DispatchQueue.main.async { store.applyMissedHide(forSession: sessionID) } }
+        }
         view.onExitHeld = { [weak view] in
             guard let view else { return }
             // the wrapper is gone, so no key can end a wait; a replaced surface's late exit is not this pane's
@@ -609,7 +606,7 @@ struct agtermApp: App {
                 RemoteReconnectBook.shared.cancel(pane: pane)
                 store.clearProgress(token: view.paneToken, reason: .exited)
             }
-            Self.remotePaneStopped(view, store: store, sessionID: sessionID, library: services.library,
+            Self.remotePaneStopped(view, store: store, sessionID: sessionID,
                                    attach: services.actions.remoteAttacher as? RemoteAttachLines)
             PaneLead.heldExit?(view)
         }
@@ -664,8 +661,9 @@ struct agtermApp: App {
     /// passes with both slots live — tearing down the fresh right pane, stranding the session on the dead left.
     @MainActor
     static func handlePaneExit(_ view: GhosttySurfaceView, store: AppStore, sessionID: UUID,
-                               library: WindowLibrary, alreadyFinalized: UUID? = nil) {
+                               alreadyFinalized: UUID? = nil) {
         guard let session = store.session(withID: sessionID), session.surface === view || session.splitSurface === view else { return }
+        let selectedBefore = store.selectedSessionID
         // the catalog owns a remote window's panes: an exit here attaches again, or keeps an ended row's screen
         if session.remotePresentation?.binding.catalogOwned == true {
             let pane = view.isSplitPane ? session.splitPaneIdentity : session.paneIdentity
@@ -677,27 +675,13 @@ struct agtermApp: App {
         } else {
             // the daemon's leader is read before the respawn replaces it, so its successor can be told apart
             let publishRespawn = view.backedByZmx ? view.zmxSessionName.flatMap { PaneLead.ownerRespawn?(sessionID, $0) } : nil
-            // makeSplitSurface omits onFontSizeChange, but a promoted survivor is the sole pane and must persist
-            // its own cmd +/-. a respawned parent gets a fresh primary surface, which wires its own.
-            let outcome = store.closePrimaryPane(sessionID, alreadyFinalized: alreadyFinalized)
-            if outcome == .respawned { publishRespawn?() }
-            if outcome == .promoted {
-                // a split promoted with no surface gets a primary view from the factory, which wires its own
-                (store.session(withID: sessionID)?.surface as? GhosttySurfaceView)?.onFontSizeChange = { store.setFontSize(sessionID, $0) }
-                // the same "session survived ⇒ its split was promoted" test, for a dashboard holding this
-                // session by `<id>:right`. synchronous, so it lands before the reconcile onChange prunes the
-                // cell; this is the only place that can tell promotion from the split's own shell exiting.
-                library.windowID(for: store)
-                    .flatMap { DashboardControllerRegistry.shared.controller(for: $0) }?
-                    .promoteSplitMember(session: sessionID)
-            }
+            if store.closePrimaryPane(sessionID, alreadyFinalized: alreadyFinalized) == .respawned { publishRespawn?() }
         }
-        // focus the surviving (now maximized) pane, else the session reselected to; the collapse/switch re-hosts
-        // the target, hence the retry. `topmostSurface` prefers an overlay/scratch cover over the pane it hides.
-        if let survivor = store.session(withID: sessionID) ?? store.activeSession,
-           HtmlOverlayRegistry.shared.focusCover(of: survivor) { return }
-        let target = store.session(withID: sessionID)?.topmostSurface ?? store.activeSession?.topmostSurface
-        (target as? GhosttySurfaceView)?.focusAfterReparent()
+        // refocus the selected session's survivor, or the session reselected to: a background session's exit
+        // leaves the keys where they are. The collapse/switch re-hosts the target, hence `refocus`'s retry.
+        guard selectedBefore == sessionID || store.selectedSessionID != selectedBefore, let active = store.activeSession,
+              GhosttySurfaceView.actions?.exitLeavesKeyboard(active, in: store) != true else { return }
+        HtmlOverlayRegistry.shared.refocus(active)
     }
 
     /// This launch's replay policy, latched before the deck mounted: the rerun master switch, the user's
@@ -739,6 +723,8 @@ struct agtermApp: App {
             session.searchActive = true
             session.searchSurface = view
             if let needle, !needle.isEmpty { session.searchNeedle = needle }
+            if store.selectedSessionID == sessionID { actions.supersedePaneFocus(for: session) }
+            if actions.store?.activeSession === session { actions.activeFocusGeneration += 1 }
         }
         view.onSearchEnd = {
             guard let session = store.session(withID: sessionID) else { return }
@@ -758,6 +744,8 @@ struct agtermApp: App {
             // terminal zoom owns focus above the deck and zoom-enter ends an open search; this END lands a tick
             // later, so refocusing would steal first responder back from the zoomed terminal.
             guard windowID.flatMap({ TerminalZoomRegistry.shared.controller(for: $0) })?.target == nil else { return }
+            // the dashboard ends an open search the same way and keeps the keyboard for its grid.
+            guard windowID.flatMap({ DashboardControllerRegistry.shared.controller(for: $0) })?.isOpen != true else { return }
             // a control picker is the topmost modal: `session.search --to close` stays valid cleanup while one
             // is pending, but its async END must not return focus behind it.
             guard PickRegistry.shared.controller(for: windowID)?.modalPending != true else { return }
@@ -835,33 +823,23 @@ struct agtermApp: App {
     /// session-wide overlay, `left`/`right` the pane-scoped one covering that split pane alone. The temp
     /// exit-code file is minted per call, so two pane overlays open at once never share one.
     ///
-    /// A HUD occupies the session-wide slot with the bundled helper as its command: it spawns NON-FOCUSING
-    /// and captures no exit status, since it is a message the app painted rather than a program the caller
-    /// ran. Its body file is the helper's only input, deleted with the surface like the exit-code file.
     @MainActor
     static func makeOverlaySurface(for session: Session, store: AppStore, pane: OverlayPane?,
                                    env: [String: String], library: WindowLibrary) -> GhosttySurfaceView {
         let sessionID = session.id
         let spec = Self.overlaySpec(for: session, pane: pane)
-        // the session-wide slot's occupant decides passivity; the body file is what that occupant needs
-        let isHud = pane == nil && session.hudActive
-        let hudFile = isHud ? session.hudFile : nil
         let codeFile = (NSTemporaryDirectory() as NSString).appendingPathComponent("agterm-ovl-\(UUID().uuidString).code")
         // an explicit `--cwd` is the caller's local choice; only the inherited default follows the remote rule.
         let context = OverlayLaunchContext(
             command: spec.command,
             cwd: OverlayLaunchContext.cwd(explicit: spec.cwd, session: session, homeDirectory: NSHomeDirectory()),
             sessionEnvironment: env)
-        let fontSize = isHud ? session.hudFontSize ?? session.fontSize : session.fontSize
+        let fontSize = session.fontSize
         let view = GhosttySurfaceView(workingDirectory: context.cwd,
                                       fontSize: fontSize.map(Float.init), command: OverlayCapture.surfaceCommand,
-                                      waitAfterCommand: spec.wait, autoFocus: !isHud,
-                                      env: context.localEnvironment(codeFile: codeFile, hudFile: hudFile))
+                                      waitAfterCommand: spec.wait, autoFocus: true,
+                                      env: context.localEnvironment(codeFile: codeFile))
         view.overlayCodeFile = codeFile
-        view.hudBodyFile = hudFile
-        // the panel was sized from an estimated cell before this surface existed; once it has a grid, and
-        // whenever a config reload changes its cell, the refresh measures with the cell libghostty draws
-        if isHud { view.onGridChange = { [weak session] in session?.onHudGeometryChange?() } }
         // the overlay's own background color (`session.overlay.open --background-color`), applied in
         // createSurface — the overlay is sessionless, so it can't read it off the session there.
         view.overlayBackgroundColorHex = spec.backgroundColor
@@ -894,19 +872,14 @@ struct agtermApp: App {
                 store.session(withID: sessionID)?.splitFocused = livePane() == .right
             }
         } else {
-            // a HUD records nothing: its "program" is the app's own painter, so an exit status would put a
-            // number `session.overlay.result` could report for a message nobody ran.
-            if !isHud {
-                view.onExitCodeCaptured = { store.recordOverlayExit(sessionID, code: $0) }
-            }
+            view.onExitCodeCaptured = { store.recordOverlayExit(sessionID, code: $0) }
             view.onExit = { store.closeOverlay(sessionID) }
             view.onExitHeld = { [weak view] in
                 if let view { store.clearProgress(token: view.progressToken, reason: .exited) }
                 store.replicaOverlayHeld(forSession: sessionID, pane: nil)
             }
         }
-        // the HUD's helper is the app's own painter and never reports
-        if !isHud { Self.wireProgress(view, sessionID: sessionID, library: library) }
+        Self.wireProgress(view, sessionID: sessionID, library: library)
         // typing is user activity: resets the auto-follow idle timer so an idle fire can't change the selection
         // (vanishing the overlay) mid-typing. destroySurface nils this, breaking the store->surface->closure cycle.
         view.onUserInput = { _ in store.noteUserActivity() }

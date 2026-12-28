@@ -1,8 +1,6 @@
 import Foundation
 
-/// HudMarkdown lays a markdown HUD message out for the painter: Foundation parses standard markdown, `lines`
-/// walks the parsed blocks into prefixed logical rows of styled runs, `rows` wraps them, `fitted` clips them
-/// to the panel's grid and `sgr` encodes each finished row.
+/// Parses Markdown into styled runs and wraps them to the native panel grid.
 public enum HudMarkdown {
     public struct Style: OptionSet, Hashable, Sendable {
         public let rawValue: UInt8
@@ -12,13 +10,22 @@ public enum HudMarkdown {
         public static let strikethrough = Style(rawValue: 4)
         public static let dim = Style(rawValue: 8)
         public static let underline = Style(rawValue: 16)
+        public static let detectedLink = Style(rawValue: 32)
     }
 
     public struct Run: Equatable, Sendable {
         public var text: String
         public var style: Style
-        /// link is the target a click on this run opens, set only for a URL `linkTarget` accepts.
+        /// A Markdown destination or a detected URL or path, preserved across line breaks.
         public var link: String?
+        /// span places this fragment in the visible text of its link, so a cut one can be found.
+        var span: Span?
+    }
+
+    /// Span is a fragment's scalar offset into the visible text of one link occurrence, and that text.
+    struct Span: Equatable, Sendable {
+        var offset: Int
+        var text: String
     }
 
     /// Line is one logical row. `lead` prefixes its first wrapped row (indent, quote bars, list marker) and `hang`
@@ -96,8 +103,73 @@ public enum HudMarkdown {
         return String(out)
     }
 
-    /// linkTarget is the URL a click may act on, or nil when `LinkPolicy` would ignore it. Only printable
-    /// ASCII passes, so the target can ride inside an OSC 8 sequence without ending it early.
+    /// Mark visible URLs and absolute paths before wrapping so every fragment has the full destination.
+    /// Explicit Markdown destinations always win over the text of their labels.
+    private static let linkPattern: NSRegularExpression? = {
+        // Follow Ghostty's URL and rooted-path branches. Dotted paths only extend across spaces
+        // into another path component. A diagnostic's trailing colon ends either kind of path.
+        let url = #"(?:(?:https?|ftp)://|mailto:|file:)[\w\-.~:/?#@!$&*+,;=%()\[\]]+"#
+        let part = #"[\w\-.~:/?#@!$&*+;=%]"#
+        let space = #"(?<!:) (?!\w+://|\.{0,2}/|~/)"#
+        let dotted = #"(?=\#(part)*\.)\#(part)+(?:\#(space)\#(part)*[/.])*"#
+        let directory = #"(?!\#(part)*\.)\#(part)+(?:\#(space)\#(part)+)*"#
+        let path = #"~?/(?!/)(?:\#(dotted)|\#(directory))(?<!:)"#
+        return try? NSRegularExpression(pattern: #"(?i)(?<![\w:/.])(?:\#(url)|\#(path))"#)
+    }()
+
+    /// Keep balanced URL brackets (including IPv6 hosts). Leave path punctuation intact so
+    /// LinkPolicy can try the literal filename before its trimmed spellings.
+    private static func destination(_ match: Substring) -> Substring {
+        if match.hasPrefix("/") || match.hasPrefix("~/") { return match }
+        var brackets: [(Character, String.Index)] = []
+        var end = match.endIndex
+        for index in match.indices {
+            let ch = match[index]
+            if ch == "(" || ch == "[" {
+                brackets.append((ch == "(" ? ")" : "]", index))
+            } else if ch == ")" || ch == "]" {
+                guard brackets.last?.0 == ch else { end = index; break }
+                brackets.removeLast()
+            }
+        }
+        var url = match[..<(brackets.first?.1 ?? end)]
+        while url.last == "." || url.last == "," { url.removeLast() }
+        return url
+    }
+
+    /// isSlashCommand tells a bare command such as /help from a path. The matcher carries a rooted path across
+    /// spaces into the prose after one ("/help for help."), so the first word alone decides, and a root-level
+    /// name with no extension needs an explicit Markdown link.
+    private static func isSlashCommand(_ raw: String) -> Bool {
+        guard raw.hasPrefix("/") else { return false }
+        var head = raw.prefix { $0 != " " }
+        while let last = head.last, ".,;:!?".contains(last) { head = head.dropLast() }
+        return !head.dropFirst().contains("/") && !head.contains(".")
+    }
+
+    static func detectingLinks(_ run: Run) -> [Run] {
+        guard run.link == nil, let linkPattern else { return [run] }
+        let text = run.text
+        var start = text.startIndex
+        var result: [Run] = []
+        for match in linkPattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = Range(match.range, in: text) else { continue }
+            let candidate = destination(text[range])
+            let raw = String(candidate)
+            if isSlashCommand(raw) { continue }
+            guard LinkPolicy.disposition(for: raw) != .ignore else { continue }
+            if start < range.lowerBound {
+                result.append(Run(text: String(text[start..<range.lowerBound]), style: run.style))
+            }
+            result.append(Run(text: raw, style: run.style.union(.detectedLink), link: raw))
+            start = candidate.endIndex
+        }
+        guard !result.isEmpty else { return [run] }
+        if start < text.endIndex { result.append(Run(text: String(text[start...]), style: run.style)) }
+        return result
+    }
+
+    /// Keep explicit targets printable and restrict their schemes through the normal link policy.
     static func linkTarget(_ url: URL) -> String? {
         let raw = url.absoluteString
         guard LinkPolicy.disposition(for: raw) != .ignore,
@@ -352,7 +424,12 @@ public enum HudMarkdown {
 }
 
 extension HudMarkdown {
-    private typealias Cell = (scalar: Unicode.Scalar, style: Style, link: String?)
+    private struct Cell {
+        let scalar: Unicode.Scalar
+        let style: Style
+        let link: String?
+        let span: Span?
+    }
 
     static let ellipsis = "…"
     static let ruleGlyph = "─"
@@ -361,9 +438,42 @@ extension HudMarkdown {
     /// (continuations); a blank line is one empty row. A rule spans the widest other row, and its glyphs
     /// number at least `minRuleWidth` after any container prefix.
     static func rows(_ lines: [Line], width: Int) -> [[Run]] {
-        let widest = lines.filter { $0.kind != .rule }.flatMap { wrapped($0, width: width) }.map(HudMarkdown.width).max() ?? 0
+        var widest = 0
+        let rows = lines.map { line -> [[Run]] in
+            guard line.kind != .rule else { return [] }
+            var linked = line
+            linked.runs = placingLinks(line.runs.flatMap(detectingLinks))
+            let result = wrapped(linked, width: width)
+            widest = max(widest, result.map(HudMarkdown.width).max() ?? 0)
+            return result
+        }
         let ruleWidth = min(max(widest, minRuleWidth), width)
-        return lines.flatMap { wrapped($0, width: $0.kind == .rule ? ruleWidth : width) }
+        return zip(lines, rows).flatMap { line, result in
+            line.kind == .rule ? wrapped(line, width: ruleWidth) : result
+        }
+    }
+
+    /// placingLinks gives each linked run its span: adjacent runs with one target, such as the styled parts
+    /// of `[read **this**](url)`, form one occurrence, as HudLinkClick reads them.
+    private static func placingLinks(_ runs: [Run]) -> [Run] {
+        var out = runs
+        var start = 0
+        while start < out.count {
+            guard let link = out[start].link else {
+                start += 1
+                continue
+            }
+            var end = start + 1
+            while end < out.count, out[end].link == link { end += 1 }
+            let text = out[start..<end].map(\.text).joined()
+            var offset = 0
+            for index in start..<end {
+                out[index].span = Span(offset: offset, text: text)
+                offset += out[index].text.unicodeScalars.count
+            }
+            start = end
+        }
+        return out
     }
 
     /// fitted clips `rows` to a `columns` x `rows` budget. A row too wide keeps `columns - 1` cells and ends in
@@ -375,7 +485,44 @@ extension HudMarkdown {
             kept = Array(rows.prefix(limit - 1))
             kept.append([Run(text: "\(ellipsis) \(rows.count - kept.count) more", style: .dim)])
         }
-        return kept.map { clipped($0, columns: columns) }
+        return unlinkingCutTargets(kept.map { clipped($0, columns: columns) })
+    }
+
+    /// unlinkingCutTargets drops the target of every link whose visible text the budget cut, labels included:
+    /// a click opens the whole target, and a parser-normalized one cannot be checked against what is shown.
+    /// Fragments of one link chain by offset in reading order; only the spaces a wrap drops may lie between two,
+    /// before the first or after the last.
+    private static func unlinkingCutTargets(_ rows: [[Run]]) -> [[Run]] {
+        func blank(_ scalars: ArraySlice<Unicode.Scalar>) -> Bool { scalars.allSatisfy { $0 == " " } }
+        struct Chain {
+            let link: String
+            let text: [Unicode.Scalar]
+            let whole: Bool
+            var reached: Int
+        }
+        var chains: [Chain] = []
+        var chainOf: [Int] = []
+        for run in rows.joined() {
+            guard let span = run.span, let link = run.link else { continue }
+            let end = span.offset + run.text.unicodeScalars.count
+            let text = Array(span.text.unicodeScalars)
+            if let last = chains.last, last.link == link, last.text == text,
+               last.reached <= span.offset, blank(text[last.reached..<span.offset]) {
+                chains[chains.count - 1].reached = end
+            } else {
+                chains.append(Chain(link: link, text: text, whole: blank(text[..<span.offset]), reached: end))
+            }
+            chainOf.append(chains.count - 1)
+        }
+        var next = chainOf.makeIterator()
+        return rows.map { row in
+            row.map { run in
+                guard run.span != nil, let index = next.next() else { return run }
+                let chain = chains[index]
+                guard !chain.whole || !blank(chain.text[chain.reached...]) else { return run }
+                return Run(text: run.text, style: run.style.subtracting([.detectedLink, .underline]))
+            }
+        }
     }
 
     static func clipped(_ row: [Run], columns: Int) -> [Run] {
@@ -386,52 +533,6 @@ extension HudMarkdown {
 
     static func width(_ row: [Run]) -> Int {
         row.reduce(0) { $0 + HudLayout.cellCount($1.text) }
-    }
-
-    /// sgr encodes `row` for the painter. A style change emits only the codes it needs, and every style
-    /// opened is closed with its own reset (22, 23, 24, 29), never SGR 0, so the header's text color holds.
-    /// A linked run is wrapped in an OSC 8 hyperlink, closed by the end of the row.
-    static func sgr(_ row: [Run]) -> String {
-        var out = ""
-        var current: Style = []
-        var link: String?
-        for run in row where !run.text.isEmpty {
-            if run.link != link { out += hyperlink(run.link) }
-            out += transition(from: current, to: run.style) + run.text
-            current = run.style
-            link = run.link
-        }
-        return out + transition(from: current, to: []) + (link == nil ? "" : hyperlink(nil))
-    }
-
-    /// hyperlink opens an OSC 8 link to `target`, or closes the open one when it is nil.
-    private static func hyperlink(_ target: String?) -> String {
-        "\u{1B}]8;;" + (target ?? "") + "\u{1B}\\"
-    }
-
-    private static func transition(from current: Style, to next: Style) -> String {
-        var codes: [String] = []
-        var open = current
-        // 22 is the only reset for both bold and dim, so dropping either drops both and reopens the survivor
-        if open.contains(.bold) && !next.contains(.bold) || open.contains(.dim) && !next.contains(.dim) {
-            codes.append("22")
-            open.subtract([.bold, .dim])
-        }
-        if open.contains(.italic) && !next.contains(.italic) {
-            codes.append("23")
-            open.remove(.italic)
-        }
-        if open.contains(.underline) && !next.contains(.underline) {
-            codes.append("24")
-            open.remove(.underline)
-        }
-        if open.contains(.strikethrough) && !next.contains(.strikethrough) {
-            codes.append("29")
-            open.remove(.strikethrough)
-        }
-        let on: [(Style, String)] = [(.bold, "1"), (.dim, "2"), (.italic, "3"), (.underline, "4"), (.strikethrough, "9")]
-        for (flag, code) in on where next.contains(flag) && !open.contains(flag) { codes.append(code) }
-        return codes.isEmpty ? "" : "\u{1B}[" + codes.joined(separator: ";") + "m"
     }
 
     private static func wrapped(_ line: Line, width: Int) -> [[Run]] {
@@ -510,16 +611,22 @@ extension HudMarkdown {
     }
 
     private static func cells(_ runs: [Run]) -> [Cell] {
-        runs.flatMap { run in run.text.unicodeScalars.map { (scalar: $0, style: run.style, link: run.link) } }
+        runs.flatMap { run in
+            run.text.unicodeScalars.enumerated().map { index, scalar in
+                Cell(scalar: scalar, style: run.style, link: run.link,
+                     span: run.span.map { Span(offset: $0.offset + index, text: $0.text) })
+            }
+        }
     }
 
     private static func merged(_ cells: [Cell]) -> [Run] {
         var runs: [Run] = []
         for cell in cells {
-            if let last = runs.last, last.style == cell.style, last.link == cell.link {
+            if let last = runs.last, last.style == cell.style, last.link == cell.link,
+               last.span.map({ $0.offset + last.text.unicodeScalars.count }) == cell.span?.offset {
                 runs[runs.count - 1].text.unicodeScalars.append(cell.scalar)
             } else {
-                runs.append(Run(text: String(cell.scalar), style: cell.style, link: cell.link))
+                runs.append(Run(text: String(cell.scalar), style: cell.style, link: cell.link, span: cell.span))
             }
         }
         return runs

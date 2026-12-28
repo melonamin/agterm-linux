@@ -46,6 +46,7 @@ final class RemoteCatalogMirrorTests {
         var onViewSave: (() -> Void)?
 
         var claimed: [UUID] = []
+        var focused: [UUID] = []
         var reclaims: [UUID: String] = [:]
         func catalogViewStateChanged() {
             viewSaves += 1
@@ -56,6 +57,7 @@ final class RemoteCatalogMirrorTests {
             return "attach \(host) \(pane.daemon)\(claim ? " claim" : "")"
         }
         func catalogClaimLead(_ identity: UUID, session _: UUID) { claimed.append(identity) }
+        func catalogFocusSplit(_ session: Session) { focused.append(session.id) }
         func catalogRowAdded(_ session: Session) { added.append(session.id) }
         func catalogRowRemoved(_ sessionID: UUID) { removed.append(sessionID) }
         func catalogRowEnded(_ sessionID: UUID) { ended.append(sessionID) }
@@ -124,6 +126,22 @@ final class RemoteCatalogMirrorTests {
         _ = mirror.receive(.snapshot(snapshot([replacement], rev: 1)))
 
         #expect(store.selectedSessionID == replacement.fields.id)
+    }
+
+    @Test func aSnapshotReplacingBothPanesEndsFindOnTheOldPrimary() throws {
+        let entry = session(panes: [pane(), pane()])
+        _ = open([entry])
+        let row = try #require(store.session(withID: entry.id))
+        let primary = Surface()
+        row.surface = primary
+        row.splitSurface = Surface()
+        row.searchActive = true
+        row.searchSurface = primary
+
+        _ = mirror.receive(.snapshot(snapshot([session(entry.id, panes: [pane(), pane()])], rev: 1)))
+
+        #expect(primary.tornDown)
+        #expect(!row.searchActive)
     }
 
     @Test func aLostDaemonKeepsTheRowAndItsScreenAndMarksItEnded() throws {
@@ -344,6 +362,59 @@ final class RemoteCatalogMirrorTests {
         #expect(ZmxLeadBook.shared.pendingReclaim(pane: left.identity) == nil)
         #expect(ZmxLeadBook.shared.pendingReclaim(pane: hiddenPane.identity) == nil)
         #expect(ZmxLeadBook.shared.pendingReclaim(pane: laterPane.identity) == nil)
+    }
+
+    @Test func aSplitAddedFromHereTakesTheKeyboardAndOneAddedThereDoesNot() throws {
+        for (requested, focuses) in [(true, true), (true, false), (false, false)] {
+            let only = pane()
+            let entry = session(panes: [only])
+            _ = open([entry])
+            let row = try #require(store.session(withID: entry.fields.id))
+            if requested { mirror.claimSplitWhenShown(row.id, focuses: focuses) }
+
+            let panes = [only, pane()]
+            _ = mirror.receive(.snapshot(snapshot([session(row.id, panes: panes, shown: false)], rev: 1)))
+            _ = mirror.receive(.snapshot(snapshot([session(row.id, panes: panes)], rev: 2)))
+
+            #expect(row.isSplit)
+            #expect(row.splitFocused == focuses)
+            #expect(effects.focused.contains(row.id) == focuses)
+        }
+    }
+
+    @Test func aSplitClosedBeforeItsReplyLeavesNothingForTheNextOne() throws {
+        let only = pane()
+        let entry = session(panes: [only])
+        _ = open([entry])
+        _ = mirror.receive(.snapshot(snapshot([entry], rev: 2)))
+        mirror.claimSplitWhenShown(entry.fields.id, rev: 1)
+
+        _ = mirror.receive(.snapshot(snapshot([session(entry.fields.id, panes: [only, pane()])], rev: 3)))
+
+        #expect(store.session(withID: entry.fields.id)?.isSplit == true)
+        #expect(effects.focused.isEmpty)
+    }
+
+    @Test func aSplitHiddenBeforeItRanLeavesTheKeyboardWhereItIsWhenShownLater() throws {
+        for hiddenBeforeReply in [false, true] {
+            reopen(claimOnOpen: false)
+            let only = pane(), added = pane()
+            let entry = session(panes: [only])
+            _ = open([entry])
+            let row = try #require(store.session(withID: entry.id))
+            _ = mirror.receive(.snapshot(snapshot([session(row.id, panes: [only, held(added)])], rev: 2)))
+            if !hiddenBeforeReply { mirror.claimSplitWhenShown(row.id, rev: 2) }
+            _ = mirror.receive(.snapshot(snapshot([session(row.id, panes: [only, held(added)], shown: false)], rev: 3)))
+            if hiddenBeforeReply { mirror.claimSplitWhenShown(row.id, rev: 2) }
+
+            _ = mirror.receive(.snapshot(snapshot([session(row.id, panes: [only, added], shown: false)], rev: 4)))
+            #expect(row.splitInitialCommand == attach(added, claim: true))
+            _ = mirror.receive(.snapshot(snapshot([session(row.id, panes: [only, added])], rev: 5)))
+
+            #expect(row.isSplit)
+            #expect(!row.splitFocused)
+            #expect(effects.focused.isEmpty)
+        }
     }
 
     @Test func aReconnectSnapshotClaimsNothing() {

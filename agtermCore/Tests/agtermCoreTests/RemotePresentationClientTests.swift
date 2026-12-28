@@ -62,6 +62,7 @@ struct RemotePresentationClientTests {
         var respawns: [(PresentationRespawns, Bool)] = []
         var linkRefusals: [RemoteLinkRefusal] = []
         var refusedClicks: [UUID] = []
+        var saves: Set<UUID> = []
         var snapshots: [PresentationLinkSnapshot] = []
         var warnings: [String] = []
         var leads: Set<UUID> = []
@@ -70,6 +71,7 @@ struct RemotePresentationClientTests {
         var ends = 0
         var acks = 0
         var renamed: [String] = []
+        var statusSinces: [Double?] = []
         var onRenamed: ((String) -> Void)?
         var onName: ((String?) -> Void)?
     }
@@ -89,8 +91,9 @@ struct RemotePresentationClientTests {
         let recorder = recorder
         let clock = clock
         let effects = RemotePresentationEffects(
-            status: { recorder.statuses.append($0) },
+            status: { recorder.statuses.append($0); recorder.order.append("status") },
             snapshotStatus: {
+                recorder.order.append("status")
                 recorder.statuses.append($0)
                 recorder.snapshotStatuses.append($0)
             },
@@ -120,6 +123,7 @@ struct RemotePresentationClientTests {
             respawns: { recorder.respawns.append(($0, $1)); recorder.order.append("respawns") },
             linkRefused: { recorder.linkRefusals.append($0) },
             linkClickRefused: { recorder.refusedClicks.append($0) },
+            linkSaveRefused: { click, _ in recorder.saves.contains(click) },
             linkSnapshot: { recorder.snapshots.append($0) },
             message: { recorder.messages.append($0) },
             mail: { recorder.mails.append($0) },
@@ -133,6 +137,7 @@ struct RemotePresentationClientTests {
             ended: { recorder.ends += 1 },
             acked: { recorder.acks += 1 },
             renamed: { recorder.renamed.append($0); recorder.onRenamed?($0) },
+            statusSince: { recorder.statusSinces.append($0); recorder.order.append("since") },
             warn: { recorder.warnings.append($0) })
         return RemotePresentationClient(argv: ["ssh", "buildbox", "present"], presentationVersion: version,
                                         transport: transport, effects: effects, now: { clock.now }, observer: observer, activeMirror: activeMirror,
@@ -229,7 +234,7 @@ struct RemotePresentationClientTests {
         transport.deliver(line(.presenterVacant, rev: 3))
         transport.deliver(line(.presenterGranted, rev: 4))
 
-        #expect(transport.links[0].sent.map(\.body).filter { $0 == .presenterAcquire }.count == 2)
+        #expect(transport.links[0].sent.filter { $0.body == .presenterAcquire }.count == 2)
         #expect(recorder.modes == [.mirror, .presenter])
     }
 
@@ -256,6 +261,18 @@ struct RemotePresentationClientTests {
 
         #expect(transport.links[1].sent.map(\.body).last == .presenterAcquire)
         #expect(recorder.modes == [.mirror, .presenter, .mirror, .presenter])
+    }
+
+    @Test func theOriginsStatusStampFollowsTheSnapshotAndEachStatus() throws {
+        let client = makeClient()
+        client.start()
+        connect(client, snapshot: PresentationSnapshot(status: nil, hud: nil, statusSince: 10))
+        let live = PresentationFrame(gen: 7, rev: 2, body: .status(Self.blocked), statusSince: 20)
+        transport.deliver(try PresentationCodec.encode(live).dropLast())
+
+        #expect(recorder.statuses == [nil, Self.blocked])
+        #expect(recorder.statusSinces == [10, 20])
+        #expect(recorder.order == ["status", "since", "status", "since"])
     }
 
     @Test func aFrameFromAnotherGenerationOrAnOldRevisionIsIgnored() {
@@ -356,6 +373,19 @@ struct RemotePresentationClientTests {
 
         #expect(!client.reconnect())
         #expect(transport.launches.isEmpty)
+    }
+
+    @Test func aRefusedSaveIsNotReportedAsAPageRefusalToo() {
+        let client = presenter()
+        let save = UUID(), page = UUID()
+        recorder.saves = [save]
+
+        transport.deliver(line(.linkRefused(PresentationLinkRefusal(reason: .tooLarge, click: save)), rev: 3))
+        transport.deliver(line(.linkRefused(PresentationLinkRefusal(reason: .notFound, click: page)), rev: 4))
+
+        #expect(recorder.refusedClicks == [page])
+        #expect(recorder.linkRefusals == [.notFound])
+        client.stop()
     }
 
     // a queued callback outlived its link and was taken for the current link's first frame

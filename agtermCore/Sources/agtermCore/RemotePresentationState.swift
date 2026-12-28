@@ -59,9 +59,9 @@ public struct RemoteBinding: Equatable, Sendable {
     }
 
     /// adding is this binding with one more local pane attached to `daemon`, for a pane the origin added after the
-    /// attach. A mapping is never removed, so a pane closed here is never attached again.
+    /// attach or one brought back here. It takes over the daemon's mapping, so one daemon never has two panes here.
     func adding(local: UUID, daemon: String) -> RemoteBinding {
-        RemoteBinding(remoteSessionID: remoteSessionID, daemonsByLocalPane: daemonsByLocalPane.merging([local: daemon]) { $1 },
+        RemoteBinding(remoteSessionID: remoteSessionID, daemonsByLocalPane: daemonsByLocalPane.filter { $0.value != daemon }.merging([local: daemon]) { $1 },
                       presentationVersion: presentationVersion, origin: origin, catalogOwned: catalogOwned,
                       originHeadless: originHeadless)
     }
@@ -128,11 +128,29 @@ public struct RemotePresentationState: Equatable, Sendable {
     /// apart from `connection`, which a page row's page channel also writes.
     public internal(set) var streamPaused = false
     public internal(set) var layout: PresentationLayout?
+    /// originSendsLayouts is what the last connected origin agreed; it counts only while connected.
+    var originSendsLayouts = true
     /// originEnded is set once the origin said it removed the session for good. Unlike `Session.ended`, which a
     /// catalog or headless row keeps, the row itself is on its way out.
     public internal(set) var originEnded = false
     /// followsCompanions is the `tree` read-back of the app holding the origin's companion list for this row.
     public internal(set) var followsCompanions = false
+    /// splitRequests are the requests sent for a split this Mac does not show yet, each with whether it leads the pane.
+    var splitRequests: [UUID: Bool] = [:]
+    /// splitRequested is whether the next split to arrive is led and focused here.
+    public var splitRequested: Bool { splitRequests.values.contains(true) }
+    /// SplitGrant is a request the origin carried out: only then does a pane closed here come back. It ends, since the
+    /// origin can hide or close the split again before its layout gets here.
+    struct SplitGrant: Equatable {
+        static let life: TimeInterval = 10
+        let request: UUID
+        let until: Date
+    }
+    var splitGrant: SplitGrant?
+    /// status is the origin's last one, for a pane that comes back after it was reported.
+    var status: PresentationStatus?
+    /// statusSince is the origin's stamp that came with `status`.
+    var statusSince: Double?
     var heldPanes: Set<UUID> = []
     /// Whether the glyph on the row is the bridge's. A flag and not a comparison of values: a pane swap
     /// rewrites the indicator without changing who set it, and a local write of the very same value does
@@ -160,12 +178,57 @@ public struct RemotePresentationState: Equatable, Sendable {
     var seenKeySent = false
     var seenSubmitSent = false
 
+    mutating func grantSplit(_ request: UUID, now: Date) {
+        if let earlier = splitGrant?.request, earlier != request { splitRequests[earlier] = nil }
+        splitGrant = SplitGrant(request: request, until: now.addingTimeInterval(SplitGrant.life))
+    }
+
+    mutating func expireSplitGrant(now: Date) {
+        guard let grant = splitGrant, grant.until <= now else { return }
+        splitRequests[grant.request] = nil
+        splitGrant = nil
+    }
+
     /// Whether the glyph on the row stands for a pane this Mac has no counterpart for. Every layer that
     /// turns `statusPane` into a local pane reads this first, since nil otherwise means the primary.
     public var statusOwnerUnknown: Bool { statusBridged && !statusOwnerResolved }
 
     /// Typing in a pane here must not clear a status that pane does not stand for.
     public var allowsKeystrokeStatusClear: Bool { !statusOwnerUnknown }
+
+    /// originMayStart is whether the pane `local` attaches can still come up on its origin, so an attach waits for it:
+    /// the last layout lists it, or none has arrived on this stream yet. A headless origin keeps a lost pane in its
+    /// layout and never starts it again by itself.
+    public func originMayStart(local: UUID) -> Bool {
+        guard !originEnded, !connectedWithoutLayouts, !binding.originHeadless, !binding.catalogOwned, binding.presentationVersion != nil,
+              let remote = binding.remotePane(forLocal: local) else { return false }
+        return layout.map { $0.panes.contains(remote) } ?? (connection != .connected)
+    }
+
+    /// originLists is whether a Mac origin's last layout still has that scratch, so it can still come up there.
+    public func originLists(scratch: UUID) -> Bool {
+        !originEnded && !connectedWithoutLayouts && !binding.originHeadless && layout?.scratch == scratch
+    }
+
+    /// layoutWithoutLost is the origin's layout less what this row waits for and the daemons `claimed` there leave out:
+    /// one of its `panes` while the other is still claimed, so a row never loses its last one, and its scratch. Nil when
+    /// neither is gone.
+    public func layoutWithoutLost(panes: [UUID], waiting: Set<UUID>, scratchWaits: Bool, claimed: Set<String>) -> PresentationLayout? {
+        func isClaimed(_ pane: UUID) -> Bool { binding.daemon(forLocalPane: pane).map(claimed.contains) == true }
+        var result = layout
+        if panes.contains(where: { waiting.contains($0) && !isClaimed($0) }),
+           let remaining = panes.first(where: isClaimed).flatMap({ binding.remotePane(forLocal: $0) }) {
+            result = PresentationLayout(panes: [remaining], primary: remaining, shown: false, scratch: layout?.scratch,
+                                        scratchShown: layout?.scratchShown)
+        }
+        if scratchWaits, !binding.originHeadless, let scratch = result?.scratch, !claimed.contains(binding.scratchDaemon(for: scratch)) {
+            result?.scratch = nil
+            result?.scratchShown = false
+        }
+        return result == layout ? nil : result
+    }
+
+    private var connectedWithoutLayouts: Bool { connection == .connected && !originSendsLayouts }
 
     init(binding: RemoteBinding) {
         self.binding = binding

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 import XCTest
 @testable import agterm
 import agtermCore
@@ -21,6 +22,28 @@ final class AskDialogViewTests: XCTestCase {
         catcher.updateFocus(revision: 1)
         XCTAssertTrue(fixture.window.firstResponder === responder)
         XCTAssertEqual(AskRegistry.shared.result(for: ask.id)?.result.result, .answered)
+    }
+
+    func testADropOnAPaneAskNeverReachesThePaneOrPageBehindIt() throws {
+        let fix = try SessionAskTestFixture()
+        defer { fix.close() }
+        try fix.open(pane: .left)
+        fix.mount()
+        let content = try XCTUnwrap(fix.window.contentView)
+        let page = HtmlOverlayWebView(frame: content.bounds, configuration: WKWebViewConfiguration())
+        content.addSubview(page)
+        let terminal = GhosttySurfaceView(workingDirectory: NSTemporaryDirectory())
+        let text = testPasteboard { $0.setString("words", forType: .string) }
+        let onAsk = FakeDrag(text, over: content, at: NSPoint(x: 100, y: 150))
+        let beside = FakeDrag(text, over: content, at: NSPoint(x: 450, y: 150))
+
+        for view in [page, terminal] as [NSView] {
+            XCTAssertNotEqual(view.draggingEntered(beside), [], "\(type(of: view))")
+            XCTAssertEqual(view.draggingUpdated(onAsk), [], "\(type(of: view))")
+            XCTAssertFalse(view.performDragOperation(onAsk), "\(type(of: view))")
+            XCTAssertEqual(view.draggingEntered(onAsk), [], "\(type(of: view))")
+            XCTAssertNotEqual(view.draggingUpdated(beside), [], "\(type(of: view))")
+        }
     }
 
     func testLettersInTheOtherFieldNeverFireButtonHotkeys() throws {
@@ -65,6 +88,34 @@ final class AskDialogViewTests: XCTestCase {
         fixture.mount()
         let remounted = try XCTUnwrap(fixture.window.firstResponder as? NSTextView)
         XCTAssertEqual(remounted.string, "kept")
+    }
+
+    func testAnInsertNamingOneAskNeverReachesAnotherAsksEditor() throws {
+        let fixture = try SessionAskTestFixture()
+        defer { fixture.close() }
+        try fixture.open(form: .input(AskInputForm(mode: .line)))
+        fixture.mount()
+        let editor = try XCTUnwrap(fixture.window.firstResponder as? NSTextView)
+        let pick = PickController()
+        PickRegistry.shared.register(fixture.windowID, controller: pick)
+        let unmounted = PendingAsk(id: UUID().uuidString, title: "Other", buttons: [ControlAskButton(id: "ok", label: "OK")],
+                                   form: .input(AskInputForm(mode: .line)))
+        XCTAssertTrue(pick.openAsk(unmounted))
+
+        let refused = ControlServer.insertIntoAsk(unmounted.id, store: fixture.store, window: fixture.window,
+                                                  windowID: fixture.windowID, text: "dictated")
+        XCTAssertEqual(refused.error, InsertRefusal.noFocus)
+        XCTAssertEqual(editor.string, "")
+        XCTAssertEqual(fixture.session.askDraft?.text ?? "", "")
+        XCTAssertEqual(pick.askDraft?.text ?? "", "")
+        pick.cancelAsk()
+
+        let shown = try XCTUnwrap(fixture.session.askPending?.id)
+        let inserted = ControlServer.insertIntoAsk(shown, store: fixture.store, window: fixture.window,
+                                                   windowID: fixture.windowID, text: "dictated")
+        XCTAssertTrue(inserted.ok, inserted.error ?? "")
+        XCTAssertEqual(editor.string, "dictated")
+        XCTAssertEqual(fixture.session.askDraft?.text, "dictated")
     }
 
     func testHotkeysFoldCaseAndIgnoreCommandControlOrOption() throws {

@@ -79,6 +79,7 @@ struct WindowContentView: View {
     /// bar) so non-terminal text tracks the theme.
     @State var chromeText: Color = WindowContentView.resolvedChromeText()
     @State private var sidebarColumnHeight: CGFloat = 0
+    @State private var sidebarFooterHeight: CGFloat = 0
     @State var splitDividerColor: NSColor = GhosttyApp.shared.splitDividerColor
     /// When true the title bar shows the attention bell.
     @State var attentionButtonEnabled: Bool = WindowContentView.resolvedAttentionButtonEnabled()
@@ -111,7 +112,7 @@ struct WindowContentView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
+        let layers = ZStack(alignment: .top) {
             // the AppKit HSplitView overruns into the titlebar and steals header clicks, so the deck stays
             // inset below it; kept mounted while zoomed so background sessions and overlays still realize.
             alwaysMountedSplitLayer
@@ -142,6 +143,9 @@ struct WindowContentView: View {
                 .padding(.top, titlebarHeight)
                 .zIndex(20)
         }
+        // a window modal is SwiftUI drawn over the terminals and pages, a zoomed one included, which HudLinkClick's
+        // event monitor and AppKit's drag lookup cannot see
+        .background { if chromeCovered { HudClickCover() } }
         .overlayPreferenceValue(AskAnchorPreferenceKey.self) { anchors in
             askDialogOverlay(anchors).zIndex(20)
                 .allowsHitTesting(pick.pendingAsk != nil)
@@ -149,6 +153,8 @@ struct WindowContentView: View {
         // with the title bar hidden (.hiddenTitleBar), pull our header to the very top so the traffic
         // lights overlay it as one row; no system title bar is left to clip the content.
         .ignoresSafeArea(.container, edges: .top)
+
+        let observedLayers = layers
         // re-tint the sidebar after a collapse/expand: the re-attached NSScrollView comes back with a
         // default (lighter) background until the next WindowAppearance sync; nudge that sync now.
         .onChange(of: store.sidebarVisible) { _, visible in
@@ -188,6 +194,8 @@ struct WindowContentView: View {
         .onChange(of: openOverlaySessionIDs) { old, new in
             handleClosedEditorOverlays(previousOpenOverlaySessionIDs: old, currentOpenOverlaySessionIDs: new)
         }
+
+        observedLayers
         // a palette owns the keyboard: suppress auto-follow while it is open so an armed idle jump can't
         // reshuffle the selection under it and an action-palette run hit the wrong session.
         .onChange(of: palette.mode == nil) { _, closed in
@@ -344,10 +352,12 @@ struct WindowContentView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
                 if let panel = store.sidebarPanel, !store.sidebarPanelReleased {
-                    SidebarPanelView(store: store, panel: panel, maxHeight: sidebarColumnHeight * SidebarPanel.maxShare,
-                                     tint: chromeText)
+                    SidebarPanelView(store: store, panel: panel,
+                                     room: sidebarColumnHeight - sidebarFooterHeight - SidebarPanel.minListHeight, tint: chromeText,
+                                     toolTipsShown: sidebarToolTipsShown)
                 }
                 bottomBar
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sidebarFooterHeight = $0 }
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sidebarColumnHeight = $0 }
@@ -429,6 +439,9 @@ struct WindowContentView: View {
             titlebarHairline
             detailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // with the title bar hidden the top rows lie in the window server's drag region, where a drag moves
+                // the window instead of selecting text; see `WindowControlArea`
+                .background { Color.clear.contentShape(Rectangle()) }
                 // the overlay renders in-deck inside `sessionDetail` (`overlayPanel`), not at this level.
                 .overlay(alignment: .topTrailing) { searchBarLayer }
                 // over the terminals, not above them: a row would resize every pane on each connection change
@@ -437,7 +450,9 @@ struct WindowContentView: View {
     }
 
     @ViewBuilder private var remoteConnectionLayer: some View {
-        if let state = store.catalogState, let host = library.windows.first(where: { $0.id == windowID })?.source?.host {
+        // zoom hides the deck by opacity alone, which would leave the notices covering the zoomed pane
+        if terminalZoom.target == nil, let state = store.catalogState,
+           let host = library.windows.first(where: { $0.id == windowID })?.source?.host {
             VStack(spacing: 6) {
                 if store.catalogPaused, !state.isRefused {
                     RemoteConnectionStrip(notice: RemoteCatalogMirror.pausedNotice(host: host), symbol: "exclamationmark.icloud",
@@ -461,9 +476,12 @@ struct WindowContentView: View {
 
     /// A top-aligned `.overlay` on `detailPane` — NOT inside any session's `sessionDetail`/HSplitView ZStack,
     /// so toggling it can't perturb the split and overrun the NSSplitView into the titlebar. Shown while zoom
-    /// is off and the active session's `searchActive` is set.
+    /// is off and the active session's `searchActive` is set, and out of the way of a page or program covering the
+    /// searched pane, whose own Find takes that corner. It sits at the top right of the searched pane, so it never
+    /// covers the other pane's page; the pane frames are the ones the deck publishes for HUDs.
+    /// The frames are not observed, so a divider drag moves the bar at the next redraw.
     @ViewBuilder private var searchBarLayer: some View {
-        if terminalZoom.target == nil, let session = store.activeSession, session.searchActive {
+        if terminalZoom.target == nil, let session = store.activeSession, session.searchActive, !session.searchSurfaceCovered {
             TerminalSearchBar(
                 needle: Binding(
                     get: { session.searchNeedle },
@@ -476,11 +494,20 @@ struct WindowContentView: View {
                 onClose: { actions.endSearch() },
                 chromeText: chromeText,
                 terminalColor: terminalColor,
-                toolTipsShown: !chromeCovered
+                toolTipsShown: !chromeCovered,
+                takesFocus: !(isFrontmost && palette.mode != nil)
             )
-            .padding(.top, 8)
-            .padding(.trailing, 8)
+            .background(HudClickCover())
+            .padding(.top, 8 + (searchPaneInsets(session)?.top ?? 0))
+            .padding(.trailing, 8 + (searchPaneInsets(session)?.trailing ?? 0))
         }
+    }
+
+    // how far the searched pane's top-right corner sits from the session detail's, nil to use the detail's own corner
+    private func searchPaneInsets(_ session: Session) -> (top: CGFloat, trailing: CGFloat)? {
+        guard let pane = session.searchPane, session.rendersPane(pane), let frame = session.hudPaneFrames[pane].map(CGRect.init),
+              let detail = session.hudPaneFrames.detail else { return nil }
+        return (frame.minY, max(0, CGFloat(detail.width) - frame.maxX))
     }
 
     /// Keeps the primary host stable through lazy surface creation, but remounts it when one live surface
@@ -578,7 +605,7 @@ struct WindowContentView: View {
     /// The base text with the action's current shortcut appended (`Toggle Sidebar (⌃⌘S)`), or bare when it
     /// has none — via the SAME `AppActions.shortcutGlyph` the palette uses, so a rebind shows the new chord.
     /// Non-private so the `+RecentSessions` attention button can build its tooltip.
-    func helpHint(_ base: String, _ action: BuiltinAction) -> String {
+    func helpHint(_ base: String, _ action: Action) -> String {
         guard let glyph = actions.shortcutGlyph(for: action) else { return base }
         return "\(base) (\(glyph))"
     }
@@ -734,14 +761,20 @@ struct WindowContentView: View {
     /// Whether a window modal (a palette, the switcher, a pick or an ask) is drawn over the sidebar and the
     /// deck, which AppKit tooltips cannot see, so chrome there gates its tooltips on it.
     var chromeCovered: Bool {
-        pick.modalPending || (isFrontmost && (palette.mode != nil || sessionSwitcher.isActive))
+        // zoom draws neither the palette nor the switcher, and one opened in another window stays set
+        let paletteDrawn = isFrontmost && terminalZoom.target == nil && (palette.mode != nil || sessionSwitcher.isActive)
+        return pick.modalPending || paletteDrawn
+    }
+
+    private var sidebarToolTipsShown: Bool {
+        terminalZoom.target == nil && !dashboard.isOpen && !chromeCovered
     }
 
     /// The sidebar footer, source-list style: two add controls on the left (a workspace; a menu adding a
     /// session at the default cwd or a picked directory) and two view toggles on the right (the workspace
     /// focus filter, the flagged working-set view). Each is hideable via Settings ▸ Interface (`shows(_:)`).
     private var bottomBar: some View {
-        let tipsShown = terminalZoom.target == nil && !dashboard.isOpen && !chromeCovered
+        let tipsShown = sidebarToolTipsShown
         return HStack(spacing: 2) {
             if shows(.newWorkspace) {
                 Button {
@@ -803,10 +836,10 @@ struct WindowContentView: View {
                 }
                 .buttonStyle(.borderless)
                 // disable entering an empty flagged view (tree mode + no flags); stays enabled in flagged
-                // mode so the button can always switch back to the tree. Hand-muted, like the filter above.
-                .disabled(store.sidebarMode == .tree && store.flaggedSessions.isEmpty)
-                .opacity(store.sidebarMode == .tree && store.flaggedSessions.isEmpty ? 0.35 : 1)
-                .toolTip(helpHint(store.sidebarMode == .flagged ? "Show all sessions" : "Show flagged sessions", .toggleFlaggedView),
+                // mode and a projection so the button can always switch back to the tree. Hand-muted, like the filter above.
+                .disabled(store.showsOrdinaryTree && store.flaggedSessions.isEmpty)
+                .opacity(store.showsOrdinaryTree && store.flaggedSessions.isEmpty ? 0.35 : 1)
+                .toolTip(helpHint(store.showsOrdinaryTree ? "Show flagged sessions" : "Show all sessions", .toggleFlaggedView),
                          isShown: tipsShown)
                 .accessibilityLabel("Toggle Flagged View")
                 .accessibilityIdentifier("flagged-view-toggle")

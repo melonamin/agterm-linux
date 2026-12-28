@@ -63,6 +63,25 @@ final class HtmlOverlayFileDropTests: HtmlPageTestCase {
     }
 
     @MainActor
+    private final class HeldFetch {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var released = false
+
+        func holding(_ name: String, in link: HtmlReplicaLink) -> HtmlReplicaLink {
+            HtmlReplicaLink(fetch: { path, revision in
+                if path.hasSuffix(name), !self.released { await withCheckedContinuation { self.waiting.append($0) } }
+                return try await link.fetch(path, revision)
+            }, bridge: link.bridge, logTail: link.logTail)
+        }
+
+        func release() {
+            released = true
+            waiting.forEach { $0.resume() }
+            waiting = []
+        }
+    }
+
+    @MainActor
     private final class HeldDispatch {
         var pending: [CheckedContinuation<ControlResponse, Never>] = []
         var answered = 0
@@ -77,7 +96,7 @@ final class HtmlOverlayFileDropTests: HtmlPageTestCase {
         let held = holdDispatch()
         defer { held.release() }
         try write("later.html", Self.activationProbe)
-        let page = registry.page(for: try open("later.html"), store: store)
+        let page = try registry.webPage(for: try open("later.html"), store: store)
         try await waitFor("request held") { held.pending.count == 1 }
         try await waitFor("title before reply") { page.webView.title == "W" }
         held.release()
@@ -147,16 +166,42 @@ final class HtmlOverlayFileDropTests: HtmlPageTestCase {
     }
 
     func testAPageShownForAnotherMacCopiesThroughItsOrigin() async throws {
-        try write("drop.html", Self.listening())
+        try write("drop.html", Self.listening(extra: "<img src=\"held.png\">"))
+        let image = HeldFetch()
+        defer { image.release() }
         let overlay = HtmlOverlay(source: .replica(path: pages.appendingPathComponent("drop.html").path, content: .html),
                                   javascript: true, acceptFiles: true, replicaOf: UUID())
         XCTAssertNil(store.openHtmlOverlay(session.id, pane: nil, overlay: overlay, sizePercent: nil))
-        let page = registry.page(for: overlay, store: store, replica: replicaLink(mimeType: "text/html"))
+        let page = try registry.webPage(for: overlay, store: store, replica: image.holding("held.png", in: replicaLink(mimeType: "text/html")))
         page.webView.configuration.userContentController.add(probe, name: "probe")
         let window = try host(page.webView)
         defer { window.orderOut(nil) }
 
         try await ready(page)
+        XCTAssertEqual(page.webView.awaitsFirstContent?(), true)
+        XCTAssertFalse(page.webView.readSelection(from: testPasteboard { $0.setData(Self.png, forType: .png) }))
+        XCTAssertEqual(copies.refusals, [HtmlOverlayFileDrop.notReady])
+        XCTAssertTrue(copies.calls.isEmpty)
+        window.makeKeyAndOrderFront(nil)
+        XCTAssertTrue(window.makeFirstResponder(page.webView))
+        try await waitForScript("(document.getElementById('t').focus(), document.activeElement.id)", in: page.webView) { $0 == "t" }
+        _ = try await page.webView.evaluateJavaScript("window.keys = []; addEventListener('keydown', e => keys.push(e.key)); 0")
+        XCTAssertFalse(page.webView.readSelection(from: testPasteboard { $0.setString("pasted", forType: .string) }))
+        window.sendEvent(try keyEvent("a", keyCode: 0, in: window))
+        window.sendEvent(try keyEvent("", keyCode: 55, modifiers: .command, in: window, type: .flagsChanged))
+        XCTAssertFalse(window.performKeyEquivalent(with: try keyEvent("v", keyCode: 9, modifiers: .command, in: window)))
+        image.release()
+
+        try await waitFor("replica ready to receive files") {
+            page.webView.fileDrop?.ready == true && page.webView.awaitsFirstContent?() == false
+        }
+        XCTAssertTrue(window.performKeyEquivalent(with: try keyEvent("v", keyCode: 9, modifiers: .command, in: window, repeating: true)))
+        window.sendEvent(try keyEvent("a", keyCode: 0, in: window, repeating: true))
+        window.sendEvent(try keyEvent("a", keyCode: 0, in: window, type: .keyUp))
+        try sendKey("b", keyCode: 11, to: window)
+        try await waitForScript("document.getElementById('t').value", in: page.webView) { $0.hasSuffix("b") }
+        let typed = try await page.webView.evaluateJavaScript("document.getElementById('t').value + ' ' + keys") as? String
+        XCTAssertEqual(typed, "b b")
         XCTAssertTrue(page.webView.performDragOperation(FakeDrag(testPasteboard { $0.setData(Self.png, forType: .png) }, over: page.webView)))
 
         try await waitFor("delivered") { self.events.count == 1 }
@@ -199,7 +244,7 @@ final class HtmlOverlayFileDropTests: HtmlPageTestCase {
 
     private func accepting(probe html: String = listening()) async throws -> (HtmlOverlayPage, NSWindow) {
         let overlay = try open("drop.html", html: html, accepting: true)
-        let page = registry.page(for: overlay, store: store)
+        let page = try registry.webPage(for: overlay, store: store)
         page.webView.configuration.userContentController.add(probe, name: "probe")
         let window = try host(page.webView)
         try await waitFor("loaded") { page.webView.title == "P" }

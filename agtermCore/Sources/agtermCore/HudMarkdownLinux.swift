@@ -334,3 +334,10 @@ private struct LinuxParser {
     }
 }
 #endif
+
+#if canImport(Glibc)
+extension HudMarkdown {
+    /// Linux's terminal HUD helper accepts plain text rows from the portable markdown model.
+    static func sgr(_ row: [Run]) -> String { row.map(\.text).joined() }
+}
+#endif

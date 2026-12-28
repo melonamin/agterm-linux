@@ -13,6 +13,24 @@ public extension ControlActions {
         .failure(.unsupported)
     }
 
+    func openReview(_: String?, window _: String?, options _: ControlReviewOpenOptions) async -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("review.open"))
+    }
+
+    func endReview(_: UUID, outcome _: ReviewOutcome, with _: ReviewAnswers?) async -> ReviewFailure? {
+        .refused(ControlActionsUnsupported.message("review"))
+    }
+
+    func moveReview(_: UUID, to _: String) async -> ReviewFailure? { .refused(ControlActionsUnsupported.message("review.move")) }
+
+    func putReviewAside(_: UUID) async -> ReviewFailure? { .refused(ControlActionsUnsupported.message("review.later")) }
+
+    var remoteReviews: Set<UUID> { [] }
+
+    func runRemoteReview(_ request: ControlRequest, id _: UUID) async -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message(request.cmd.rawValue))
+    }
+
     func messageQueued(_: UUID, from _: String?, to _: [MessageRecipient]) {}
 
     func pasteSessionText(_: String?, window _: String?, pane _: StatusPane?, paneID _: String?,
@@ -140,6 +158,10 @@ public extension ControlActions {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("ask.result"))
     }
 
+    func insertText(window _: String, target _: InsertTarget, text _: String) async -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("insert"))
+    }
+
     func cancelAsk(_: String, window _: String?) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("ask.cancel"))
     }
@@ -189,6 +211,10 @@ public extension ControlActions {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("browser.links"))
     }
 
+    func runAction(_: Action) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message(Command.actionRun.rawValue))
+    }
+
     func runCustomCommand(name _: String, target _: String?, window _: String?) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("keymap.run"))
     }
@@ -217,6 +243,10 @@ public extension ControlActions {
 
     func readZmxScreen(name _: String, fullBuffer _: Bool, lines _: Int?) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("zmx.screen"))
+    }
+
+    func closeSessionPane(_ target: String?, window: String?, paneID _: String) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("session.split.close.pane"))
     }
 
     func killZmxPane(target _: String, window _: String?, pane _: ZmxPaneRole, paneID _: String) -> ControlResponse {
@@ -332,6 +362,10 @@ public extension ControlActions {
         splitSession(target, window: window, mode: mode)
     }
 
+    func splitSession(_ target: String?, window: String?, mode: String?, axis: SplitAxis?, focus _: Bool) -> ControlResponse {
+        splitSession(target, window: window, mode: mode, axis: axis)
+    }
+
     func scratchSession(_ target: String?, window: String?, mode: String?, command: String?,
                         follow _: Bool) -> ControlResponse {
         scratchSession(target, window: window, mode: mode, command: command)
@@ -361,6 +395,24 @@ public extension ControlActions {
         ControlResponse(ok: false, error: "sidebar.width is not supported by this control host")
     }
 
+    /// setSidebarViewMode forwards a nil window to the frontmost-window form and refuses a named one.
+    func setSidebarViewMode(_ mode: ControlSidebarViewMode, window: String?) -> ControlResponse {
+        guard window == nil else { return ControlResponse(ok: false, error: ControlActionsUnsupported.message("sidebar.mode --window")) }
+        return setSidebarViewMode(mode)
+    }
+
+    func setSidebarProjection(_: String, sessions _: [String], window _: String?) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("sidebar.projection.set"))
+    }
+
+    func showSidebarProjection(_: String, window _: String?) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("sidebar.projection.show"))
+    }
+
+    func deleteSidebarProjection(_: String, window _: String?) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("sidebar.projection.delete"))
+    }
+
     func openSidebarPanel(_: ControlSidebarPanelOpenOptions, window _: String?) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("sidebar.panel.open"))
     }
@@ -376,6 +428,28 @@ public extension ControlActions {
     func setSidebarPanelCollapsed(_ collapsed: Bool, window _: String?) -> ControlResponse {
         let command = collapsed ? "sidebar.panel.collapse" : "sidebar.panel.expand"
         return ControlResponse(ok: false, error: ControlActionsUnsupported.message(command))
+    }
+
+    func setSidebarPanelHeight(_: Int, window _: String?) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("sidebar.panel.height"))
+    }
+
+    func closeSidebarPanel(window: String?, page: String?) -> ControlResponse {
+        guard page == nil else {
+            return ControlResponse(ok: false, error: "sidebar.panel.close --page is not supported by this control host")
+        }
+        return closeSidebarPanel(window: window)
+    }
+
+    func reloadSidebarPanel(window: String?, page: String?) -> ControlResponse {
+        guard page == nil else {
+            return ControlResponse(ok: false, error: "sidebar.panel.reload --page is not supported by this control host")
+        }
+        return reloadSidebarPanel(window: window)
+    }
+
+    func attachSidebarPanel(window _: String?) -> ControlResponse {
+        ControlResponse(ok: false, error: ControlActionsUnsupported.message("sidebar.panel.attach"))
     }
 
     func closeSession(_ target: String?, window: String?, undoable: Bool) -> ControlResponse {
@@ -457,6 +531,13 @@ public extension ControlActions {
         return createWorkspace(window: window, name: name, collapsed: collapsed)
     }
 
+    func createWorkspace(_ options: ControlWorkspaceCreateOptions) -> ControlResponse {
+        guard options.after == nil, options.before == nil else {
+            return ControlResponse(ok: false, error: ControlActionsUnsupported.message("workspace.new --after/--before"))
+        }
+        return createWorkspace(window: options.window, name: options.name, collapsed: options.collapsed, tint: options.tint)
+    }
+
     func windowGo(direction _: WorkspaceNavigation) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("window.go"))
     }
@@ -493,5 +574,9 @@ public extension ControlActions {
 
     func openRecentClosed(_: String?, window _: String?) -> ControlResponse {
         ControlResponse(ok: false, error: ControlActionsUnsupported.message("recent.open"))
+    }
+
+    func openRecentClosed(_ target: String?, window: String?, attachPending _: Bool) -> ControlResponse {
+        openRecentClosed(target, window: window)
     }
 }

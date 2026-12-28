@@ -13,6 +13,7 @@ action=${1:-}
 [ -n "$action" ] || exit 0
 shift
 
+# shellcheck disable=SC1007 # CDPATH is emptied for this cd alone
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
 status_wrapper=${AGTERM_STATUS_WRAPPER:-"$script_dir/agterm-agent-status.sh"}
 
@@ -28,22 +29,24 @@ report_status() {
 
 # macOS 14 ships plutil but no jq. A Linux plutil, swift-corelibs' port, has no -type, so the platform picks the
 # tool, and the server installer requires jq there.
-# json_string prints a top-level string field of the JSON on stdin and fails when it is absent or not a string.
+# json_string prints a top-level string field of $payload and fails when it is absent or not a string.
 json_string() {
+  [ -n "${payload:-}" ] || return 1
   if [[ $OSTYPE == darwin* ]]; then
-    /usr/bin/plutil -extract "$1" raw -o - - 2>/dev/null
+    printf '%s' "$payload" | /usr/bin/plutil -extract "$1" raw -expect string -o - - 2>/dev/null
     return
   fi
-  jq -er --arg key "$1" '.[$key] | strings' 2>/dev/null
+  printf '%s' "$payload" | jq -er --arg key "$1" '.[$key] | strings' 2>/dev/null
 }
 
-# json_null succeeds when the JSON on stdin has the field and it is null.
+# json_null succeeds when $payload has the field and it is null.
 json_null() {
+  [ -n "${payload:-}" ] || return 1
   if [[ $OSTYPE == darwin* ]]; then
-    [ "$(/usr/bin/plutil -type "$1" - 2>/dev/null)" = "(any)" ]
+    [ "$(printf '%s' "$payload" | /usr/bin/plutil -type "$1" - 2>/dev/null)" = "(any)" ]
     return
   fi
-  jq -e --arg key "$1" 'has($key) and .[$key] == null' >/dev/null 2>&1
+  printf '%s' "$payload" | jq -e --arg key "$1" 'has($key) and .[$key] == null' >/dev/null 2>&1
 }
 
 assistant_message_contains_question() {
@@ -51,22 +54,43 @@ assistant_message_contains_question() {
   message=$(json_string last_assistant_message) || return 1
   # a ? that opens quoted text ("? for shortcuts") ends no word, yet its opener would pass as one
   quoted_mark=$'s/(^|[[:space:]])([“‘"\'([*_]+)\\?/\\1\\2/g'
+  # a block ends only at a bare fence of its own character, at least as long as the opening one, and
+  # a line of inline ```code``` opens none.
   # a span becomes a word rather than nothing so "run `make test`?" keeps its ? attached
+  # shellcheck disable=SC2016 # the backticks are literal markdown
   prose=$(printf '%s\n' "$message" \
-    | /usr/bin/awk '/^[[:space:]]*```/ { fenced = !fenced; next } !fenced' \
+    | /usr/bin/awk '
+      match($0, /^[[:space:]]*(```+|~~~+)/) {
+        mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1); sub(/^[[:space:]]+/, "", mark)
+        if (fence == "") {
+          if (mark ~ /^~/ || rest !~ /`/) { fence = mark; next }
+        } else if (index(mark, fence) == 1 && rest !~ /[^[:space:]]/) { fence = ""; next }
+      }
+      fence == ""' \
     | /usr/bin/sed -E -e 's/`[^`]*`/code/g' -e "$quoted_mark")
   # bash 3.2 cannot parse this bracket set inline in [[ ]]
   question=$'[^[:space:]]\\?[]"\')*_!’”]*([[:space:]]|$)'
   [[ "$prose" =~ $question ]]
 }
 
-read_visible_screen() {
-  "${AGTERMCTL:-agtermctl}" session text \
+read_footer() {
+  local screen
+  screen=$("${AGTERMCTL:-agtermctl}" session text "$@" \
     --target "$AGTERM_SESSION_ID" \
     "${socket_args[@]+"${socket_args[@]}"}" \
-    "${pane_args[@]+"${pane_args[@]}"}" 2>/dev/null
+    "${pane_args[@]+"${pane_args[@]}"}" 2>/dev/null) || return 1
+  printf '%s\n' "$screen" | /usr/bin/tail -n 12 | /usr/bin/tr '[:upper:]' '[:lower:]'
 }
 
+shows_prompt() {
+  case "$1" in
+    *"press enter to confirm"*|*"enter to submit answer"*|*"enter to submit all"*|*"allow command?"*) return 0 ;;
+  esac
+  return 1
+}
+
+# the watch file is missing when no main turn is recorded, empty when one has no watcher, and otherwise holds the
+# watcher's token: completed-* clears an answered prompt to completed, any other token to active.
 watch_file_path() {
   if [ -n "${AGTERM_CODEX_WATCH_FILE:-}" ]; then
     printf '%s' "$AGTERM_CODEX_WATCH_FILE"
@@ -83,62 +107,96 @@ stop_watcher() {
 }
 
 start_watcher() {
-  local token token_file
+  local clear_mode=${1:-active} token token_file
   token_file=$(watch_file_path)
-  token="$$-${RANDOM:-0}"
+  if [ "$clear_mode" = "completed" ]; then
+    token="completed-$$-${RANDOM:-0}"
+  else
+    token="$$-${RANDOM:-0}"
+  fi
   (umask 077; printf '%s\n' "$token" > "$token_file") 2>/dev/null || return 0
-  "$0" __watch-blocked "$token" "$token_file" </dev/null >/dev/null 2>&1 &
+  "$0" __watch-blocked "$token" "$token_file" "$clear_mode" </dev/null >/dev/null 2>&1 &
 }
 
 watch_for_blocker() {
-  local token=${1:-} token_file=${2:-}
+  local token=${1:-} token_file=${2:-} clear_mode=${3:-active}
   [ -n "$token" ] && [ -n "$token_file" ] || return 0
 
   local max_checks=${AGTERM_CODEX_WATCH_MAX_CHECKS:-5400}
   local interval=${AGTERM_CODEX_WATCH_INTERVAL:-2}
   case "$max_checks" in ''|*[!0-9]*) max_checks=5400 ;; esac
 
-  local checks=0 prompt_was_visible=0 current_token screen footer
+  local checks=0 prompt_was_visible=0 current_token footer
   while [ "$checks" -lt "$max_checks" ]; do
     current_token=$(cat "$token_file" 2>/dev/null) || break
     [ "$current_token" = "$token" ] || break
-    screen=$(read_visible_screen) || break
-    footer=$(printf '%s\n' "$screen" | /usr/bin/tail -n 12 | /usr/bin/tr '[:upper:]' '[:lower:]')
+    footer=$(read_footer) || break
+    # a newer event may have replaced the token during the read, and its status must not be overwritten
+    current_token=$(cat "$token_file" 2>/dev/null) || break
+    [ "$current_token" = "$token" ] || break
 
-    case "$footer" in
-      *"press enter to confirm"*|*"enter to submit answer"*|*"enter to submit all"*|*"allow command?"*)
-        if [ "$prompt_was_visible" -eq 0 ]; then
-          # Re-check the token right before writing: a superseding lifecycle event (stop /
-          # pre-tool-use / post-tool-use) may have fired during read_visible_screen, and its
-          # status must not be clobbered by a late blocked from this now-stale pane read.
-          current_token=$(cat "$token_file" 2>/dev/null) || break
-          [ "$current_token" = "$token" ] || break
-          report_status blocked
-          prompt_was_visible=1
+    if shows_prompt "$footer"; then
+      if [ "$prompt_was_visible" -eq 0 ]; then
+        report_status blocked
+        prompt_was_visible=1
+        # a prompt that opens near the end of the watch gets a full one, or it would stay blocked
+        # once answered
+        checks=0
+      fi
+    # a scrolled pane hides an open prompt, so confirm on the end of the buffer. only then, since that read copies
+    # the whole scrollback, and a failed one is tried again on the next check.
+    elif [ "$prompt_was_visible" -eq 1 ] && footer=$(read_footer --lines 12); then
+      current_token=$(cat "$token_file" 2>/dev/null) || break
+      [ "$current_token" = "$token" ] || break
+      if ! shows_prompt "$footer"; then
+        if [ "$clear_mode" = "completed" ]; then
+          report_status completed --auto-reset
+        else
+          report_status active --blink
         fi
-        ;;
-      *)
-        # The prompt cleared: restore active so a resolved dialog — especially a denied
-        # request that fires no follow-up tool event — doesn't linger blocked until the
-        # next lifecycle hook lands.
-        [ "$prompt_was_visible" -eq 1 ] && report_status active --blink
         prompt_was_visible=0
-        ;;
-    esac
+      fi
+    fi
 
     checks=$((checks + 1))
     [ "$checks" -ge "$max_checks" ] && break
     [ "$interval" = "0" ] || sleep "$interval"
   done
+
+  current_token=$(cat "$token_file" 2>/dev/null || true)
+  if [ "$current_token" = "$token" ]; then
+    if [ "$clear_mode" = "completed" ]; then
+      rm -f -- "$token_file" >/dev/null 2>&1 || true
+    else
+      (umask 077; : > "$token_file") 2>/dev/null || true
+    fi
+  fi
 }
 
 if [ "$action" = "__watch-blocked" ]; then
-  watch_for_blocker "${1:-}" "${2:-}"
+  watch_for_blocker "${1:-}" "${2:-}" "${3:-active}"
   exit 0
 fi
 
+# shellcheck source=agterm/Resources/agent-status/agent-owner.sh disable=SC1091 # a per-file run does not follow it
 . "$script_dir/agent-owner.sh"
 spawned_by_agent && exit 0
+
+payload=
+[ -t 0 ] || payload=$(cat)
+
+# Drop subagent events, not --if-idle: a visited completed session goes idle, so the next tool call would leave it active.
+agent_id=$(json_string agent_id) || agent_id=
+if [ -n "$agent_id" ]; then
+  if [ "$action" = "permission-request" ]; then
+    if current_token=$(cat "$(watch_file_path)" 2>/dev/null); then
+      [ -n "$current_token" ] || start_watcher active
+    else
+      start_watcher completed
+    fi
+  fi
+  exit 0
+fi
 
 case "$action" in
   session-start|user-prompt-submit|pre-tool-use|post-tool-use)
@@ -151,14 +209,19 @@ esac
 
 case "$action" in
   session-start)
+    [ "$(json_string source)" = compact ] && exit 0
     stop_watcher
     report_status idle
     ;;
   user-prompt-submit)
-    report_status active --blink
     start_watcher
+    report_status active --blink
     ;;
   pre-tool-use|post-tool-use)
+    # a structured question fires no permission request, so a turn that lost its watcher gets one here
+    case "$(cat "$(watch_file_path)" 2>/dev/null)" in
+      ''|completed-*) start_watcher ;;
+    esac
     report_status active --blink
     ;;
   permission-request)

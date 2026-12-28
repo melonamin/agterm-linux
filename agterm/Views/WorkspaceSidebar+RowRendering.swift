@@ -34,6 +34,17 @@ extension WorkspaceSidebar.Coordinator {
         return SidebarInfoMetrics.rowHeight(base: base, density: density)
     }
 
+    /// updateRowHeight re-asks a row's height without AppKit's default animation: a reload that lands while the
+    /// height animates leaves the new cell misplaced for good.
+    func updateRowHeight(of node: SidebarNode, in outline: NSOutlineView) {
+        let row = outline.row(forItem: node)
+        guard row >= 0 else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            outline.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
+        }
+    }
+
     /// sessionInfo is the info line a session row shows, shared by the height, the cell builder and the row diff.
     /// The display setting gates drawing only, so a hidden line keeps its value and its timer.
     func sessionInfo(forSession id: UUID) -> [SessionInfoSpan]? {
@@ -73,6 +84,7 @@ extension WorkspaceSidebar.Coordinator {
         // glyph: each branch assigns it in full, and an idle round-trip restarts the blink on reload.
         applyBadge(toCell: cell, count: 0)
         cell.setAddButtonVisible(false)
+        cell.mouseButtonsDown = foldBack.mouseButtonsDown
         cell.addButton?.isEnabled = !store.serverActionsBlocked
         cell.notice = nil
         cell.setIconVisible(!GhosttyApp.shared.hiddenInterfaceElements.contains(node.kind.iconElement))
@@ -89,7 +101,7 @@ extension WorkspaceSidebar.Coordinator {
             field.setAccessibilityLabel(workspace?.name ?? "")
             // roll-up badge so an unseen notification stays visible when the workspace is collapsed
             // (gated by the Settings badge toggle, like the session badge below)
-            applyBadge(toCell: cell, count: effectiveUnseen(workspace.map(displayedUnseen(for:)) ?? 0))
+            applyBadge(toCell: cell, count: effectiveUnseen(workspace.map { displayedUnseen(for: $0, shows: rowFilter()) } ?? 0))
             // a workspace in the focus set draws the SAME grid glyph at BLACK weight, keyed on MEMBERSHIP
             // alone and NOT on `focusEnabled` — so the marked set stays legible with the filter off, while
             // looking at the whole tree.
@@ -103,7 +115,7 @@ extension WorkspaceSidebar.Coordinator {
             let session = store.session(withID: node.id)
             // the row's value carries its name, so the companion role goes in the label
             field.setAccessibilityLabel(session?.parentID != nil ? "companion" : nil)
-            cell.setCompanionMarker(foldedAttention(forSession: node.id))
+            cell.setCompanionMarker(foldedAttention(forSession: node.id, projected: store.projectedSessionIDs))
             applyBadge(toCell: cell, count: effectiveUnseen(session.map(store.countedUnseen(of:)) ?? 0))
             cell.statusIcon.apply(effectiveIndicator(forSession: node.id))
             cell.setProgress(rowProgress(for: session))
@@ -374,11 +386,7 @@ extension WorkspaceSidebar.Coordinator {
         return btn
     }
 
-    /// The row's label: the session `displayName` in tree mode, its `listLabel` in the flagged layouts, and
-    /// `label : workspace` in the `flat` one, so a flagged row from a different workspace stays distinguishable. The cell path (`cellForRow`) only has the node id, so it resolves
-    /// the session by id (and the workspace only in flagged mode, where the name is shown — tree mode
-    /// skips that O(n) scan); the reconcile path passes the already-loaded session + name (see
-    /// `rowLabel(for:workspaceName:)`) to stay off the O(n) lookups.
+    // the cell path has only the node id; the reconcile path passes the loaded session and name to skip these O(n) lookups
     private func rowLabel(forSession id: UUID) -> String {
         guard let session = store.session(withID: id) else { return "" }
         let workspaceName = flaggedLayout == .flat ? store.workspace(forSession: id)?.name ?? "" : ""

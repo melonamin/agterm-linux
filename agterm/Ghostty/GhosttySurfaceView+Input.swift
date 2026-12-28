@@ -17,12 +17,16 @@ extension GhosttySurfaceView {
     /// Accept the drag with a copy cursor when it carries something we can insert (a file/web URL, text or an
     /// image), reject it otherwise — so a session-row drag from the sidebar (a private pasteboard type) is ignored.
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        GhosttyCallbacks.hasPasteOffer(sender.draggingPasteboard) ? .copy : []
+        !sender.isCovered && GhosttyCallbacks.hasPasteOffer(sender.draggingPasteboard) ? .copy : []
     }
+
+    // a drag can cross the edge of an ask over the other split pane
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
 
     /// Paste the drop through the paste seam, so a multi-line drop is literal text, not executed lines. The drag
     /// pasteboard is read now, as it is gone once the drop returns; the paste waits a tick so the drag session unwinds.
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if sender.isCovered { return false }
         if let refusal = pasteRefusal {
             PasteTransfer.shared.refuse(self, refusal)
             return false
@@ -34,6 +38,8 @@ extension GhosttySurfaceView {
     }
 
     // MARK: - Keyboard
+
+    static weak var keyboardPresses: KeyboardMonitor.Presses?
 
     /// Reduce an `NSEvent` to the host-free `InterruptKeystroke` classifier — Escape or a bare Ctrl-C.
     private func classifyKeystroke(_ event: NSEvent) -> StatusKeystroke {
@@ -58,8 +64,7 @@ extension GhosttySurfaceView {
             return
         }
         // a covered pane takes no input: its first press asks for the lead instead
-        guard !PaneLead.consumes(event, in: self), !HeldQuestionKey.consumes(event, in: self),
-              !DisabledMenuChord.consumes(event) else { return }
+        guard Self.keyboardPresses?.consumesTerminalEvent(event, in: self) != true else { return }
         // every keystroke is user activity: reset the auto-follow idle timer UNCONDITIONALLY, not gated on
         // the status-clear below, else typing in an idle session yanks the user to a blocked one mid-type.
         let keystroke = classifyKeystroke(event)
@@ -141,8 +146,7 @@ extension GhosttySurfaceView {
     override func doCommand(by _: Selector) {}
 
     override func keyUp(with event: NSEvent) {
-        guard let surface, !PaneLead.consumes(event, in: self), !HeldQuestionKey.consumes(event, in: self),
-              !DisabledMenuChord.consumes(event) else { return }
+        guard let surface, Self.keyboardPresses?.consumesTerminalEvent(event, in: self) != true else { return }
         var ke = buildKeyEvent(from: event, action: GHOSTTY_ACTION_RELEASE)
         ke.text = nil
         _ = ghostty_surface_key(surface, ke)
@@ -229,32 +233,6 @@ extension GhosttySurfaceView {
         releaseIntent.withLock { $0 = intent }
         defer { releaseIntent.withLock { $0 = nil } }
         _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, forwarded)
-    }
-
-    /// Forwards the ⌘-click or ⌘⌥-click `HudLinkClick` claims for a HUD panel, so libghostty opens the link
-    /// under it, or reveals its file. It moves no focus.
-    func passiveClick(_ state: ghostty_input_mouse_state_e, with event: NSEvent) {
-        guard let surface else { return }
-        reportMousePos(from: event)
-        let intent = state == GHOSTTY_MOUSE_RELEASE ? clickIntent(event) : nil
-        releaseIntent.withLock { $0 = intent }
-        defer { releaseIntent.withLock { $0 = nil } }
-        _ = ghostty_surface_mouse_button(surface, state, GHOSTTY_MOUSE_LEFT, linkMods(event))
-    }
-
-    /// Tells a HUD panel where the pointer is while `HudLinkClick` sees ⌘ held over it, or with nil that it
-    /// is gone, so libghostty resolves the link under it and asks for the pointing hand.
-    func passivePointer(at windowPoint: NSPoint?, with event: NSEvent) {
-        guard let surface else { return }
-        guard let windowPoint else {
-            ghostty_surface_mouse_pos(surface, -1, -1, GHOSTTY_MODS_NONE)
-            lastReportedMousePoint = NSPoint(x: -1, y: -1)
-            return
-        }
-        let local = convert(windowPoint, from: nil)
-        let point = NSPoint(x: local.x, y: bounds.height - local.y)
-        ghostty_surface_mouse_pos(surface, point.x, point.y, linkMods(event))
-        lastReportedMousePoint = point
     }
 
     // forward right-/middle-button press/release so libghostty's mouse bindings fire (right-click-action),
@@ -599,8 +577,6 @@ extension GhosttySurfaceView: @preconcurrency NSTextInputClient {
     func applyMouseShape(_ shape: ghostty_action_mouse_shape_e) {
         guard shape != mouseShape else { return }
         mouseShape = shape
-        // a HUD panel is never `deckVisible`; it paints the shape only while `HudLinkClick` hovers it
-        if HudLinkClick.hovered === self { Self.nsCursor(for: shape).set() }
         if deckVisible, pointerInside, ownsPointer() { Self.nsCursor(for: shape).set() }
     }
 
@@ -670,7 +646,7 @@ extension GhosttySurfaceView: @preconcurrency NSTextInputClient {
 
     /// underHoveredHud is true while a HUD panel over this pane has the pointer: the panel takes the link chord's click,
     /// so this pane's links are unreachable and show no target.
-    private var underHoveredHud: Bool { HudLinkClick.hovered.map { $0 !== self } ?? false }
+    private var underHoveredHud: Bool { HudLinkClick.hovered != nil }
 
     /// linkClickPane is the identity of the pane this surface shows, nil for a surface no session pane owns. A scratch
     /// running on its row's origin is named by the origin's identity, which the click carries there.
@@ -684,7 +660,7 @@ extension GhosttySurfaceView: @preconcurrency NSTextInputClient {
     var linkClickRemoteSession: UUID? {
         if let session { return session.remoteHost == nil ? nil : session.id }
         if let owner = scratchOwner { return owner.originScratch == nil ? nil : owner.id }
-        guard hudBodyFile == nil, let owner = focusSession, owner.overlayRunsOnOrigin(self) else { return nil }
+        guard let owner = focusSession, owner.overlayRunsOnOrigin(self) else { return nil }
         return owner.id
     }
 
@@ -698,9 +674,7 @@ extension GhosttySurfaceView: @preconcurrency NSTextInputClient {
     }
 
     /// Which kind of surface a clicked link came from, read off the ownership each factory already sets.
-    /// HUD first: its surface sits in the session's overlay slot like a program's.
     var linkClickOrigin: LinkPolicy.ClickOrigin {
-        if hudBodyFile != nil { return .hud }
         if let session { return session.remoteHost == nil ? .pane(session.id) : .remotePane(session.id) }
         if let owner = watermarkSession { return owner.originScratch == nil ? .scratch(owner.id) : .remotePane(owner.id) }
         return focusSession == nil ? .quick : .programOverlay

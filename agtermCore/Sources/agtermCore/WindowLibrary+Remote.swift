@@ -143,8 +143,7 @@ extension WindowLibrary {
     }
 
     func remoteStoreClosing(_ id: UUID) {
-        guard windows.first(where: { $0.id == id })?.isRemote == true else { return }
-        onRemoteStoreClosed?(id)
+        if windows.first(where: { $0.id == id })?.isRemote == true { onRemoteStoreClosed?(id) }
         // a reopen reuses the pane ids, and a wait left here would retry over the reopen's attach
         for session in stores[id]?.workspaces.flatMap(\.sessions) ?? [] {
             for pane in [session.paneIdentity, session.splitPaneIdentity, session.scratchClientIdentity].compactMap({ $0 }) {
@@ -160,7 +159,7 @@ extension WindowLibrary {
     }
 
     /// saveRemoteViewState writes how `id` shows its rows; a failure is logged and leaves the last state on disk.
-    /// A store that has not received its catalog yet writes only its panel, keeping the rest of the state it will apply.
+    /// A store that has not taken its saved view back yet, after its first catalog, writes only its panel and keeps the rest.
     @discardableResult
     public func saveRemoteViewState(for id: UUID) -> Bool {
         guard let store = stores[id], windows.first(where: { $0.id == id })?.isRemote == true else { return false }
@@ -179,8 +178,7 @@ extension WindowLibrary {
         }
     }
 
-    // before its catalog the store's rows are not the window's yet, so only its panel replaces the saved state; an
-    // unreadable saved state stays for the catalog's first save, and an unchanged panel writes nothing
+    // an unreadable saved state stays for the first full save, and an unchanged panel writes nothing
     private func panelOnlyViewState(for id: UUID, store: AppStore) -> RemoteWindowViewState? {
         var state = RemoteWindowViewState()
         let url = viewStateURL(for: id)

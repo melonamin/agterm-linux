@@ -332,6 +332,7 @@ extension ControlServer {
         if let parent = remote.parent { library.markOriginCompanionsHandled([remote.id], parent: parent, host: host, endpoint: tree.endpoint) }
         // the row's created event fired inside `addSession`, before the binding existed; seeded first, so no list beats it
         startRemotePresentation(for: created)
+        library.returnAttachedReviews(toRow: created.id)
         // a FIXED target, never `focusActiveSession`: it follows `splitFocused`, which the new split's deck
         // re-render can clear from under it through `onFocusChange`.
         if placement.select { actions.focusSplitPane(created, wantSplit: created.splitFocused) }
@@ -472,9 +473,9 @@ extension ControlServer {
     ///
     /// Marks the surface's exit handled FIRST — after the kill, never before, so a failed kill leaves the
     /// natural path working — then drives `handlePaneExit`, which owns the model transition plus the
-    /// promoted survivor's font callback, its dashboard membership and the refocus. A store-only
-    /// transition would skip those three. The already-killed identity is excluded from the finalizer, or
-    /// the teardown would ask zmx to kill a name that is gone and, on a session close, reach the sibling.
+    /// refocus and publishing a parent's respawn to its viewers. A store-only transition would skip
+    /// those two. The already-killed identity is excluded from the finalizer, or the teardown would ask
+    /// zmx to kill a name that is gone and, on a session close, reach the sibling.
     private func applyKilledPaneExit(_ claim: ZmxPaneClaim) {
         guard let store = library.store(for: claim.windowID),
               let session = store.session(withID: claim.sessionID) else { return }
@@ -485,8 +486,7 @@ extension ControlServer {
         // without this the kill would close a live pane that never attached to the thing it destroyed.
         guard let view = surface as? GhosttySurfaceView, view.backedByZmx,
               view.claimProcessExit() else { return }
-        agtermApp.handlePaneExit(view, store: store, sessionID: claim.sessionID, library: library,
-                                 alreadyFinalized: claim.paneIdentity)
+        agtermApp.handlePaneExit(view, store: store, sessionID: claim.sessionID, alreadyFinalized: claim.paneIdentity)
     }
 }
 

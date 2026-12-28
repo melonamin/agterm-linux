@@ -384,6 +384,7 @@ extension AppController {
         case .commandPalette: showPalette()
         case .customCommandPalette: showPalette()   // the palette already lists custom commands
         case .showAttention: showAttentionPalette()
+        default: break // upstream-only actions have no GTK implementation yet
         }
     }
 

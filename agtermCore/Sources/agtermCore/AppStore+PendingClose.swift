@@ -142,9 +142,9 @@ extension AppStore {
         workspaces[location.workspaceIndex].sessions.remove(at: location.sessionIndex)
         emitSessionClosed(session, workspace: workspace.id)
         dropLaunchPanes([session])
-        // undo reinserts THIS object, so an override armed at bootstrap and never consumed would survive the
-        // round trip and fire when the restored surface is built. drop it; the persisted pin is untouched
-        // and still fires on the next launch.
+        // undo reinserts THIS object, so an override armed by a launch or a reopen and never consumed
+        // would survive the round trip and fire when the restored surface is built. drop it; the persisted pin is
+        // untouched and still fires on the next launch or reopen.
         session.clearPendingRestoreOverrides()
         let closeID = UUID()
         let close = PendingSessionClose(
@@ -337,6 +337,7 @@ extension AppStore {
         }
         appendFlaggedArrivals() // a parked id still in the saved order returns in place; a cleared one appends
         if pendingCloseSummary?.id == closeID { promotePendingCloseSummary() }
+        for session in workspaces.flatMap(\.sessions) { showWaitingReviews(of: session) }
         save()
         return true
     }
@@ -646,7 +647,7 @@ extension AppStore {
             session.teardownOverlaySlot()
             session.teardownPaneOverlays()
             session.scratchSurface?.teardown()
-            session.discardHudBody() // a HUD whose surface never realized has no teardown to delete its body file
+            session.discardHudBody()
             session.discardInfo()
             WatermarkStorage.removeAllRenderedText(sessionID: session.id)
             removeFromRecency(session.id)

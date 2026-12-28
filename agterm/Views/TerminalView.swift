@@ -24,16 +24,13 @@ struct TerminalView: View {
     var reportsFocusChange = true
     var viewOnly = false
     var onScreen: Bool?
-    /// labelAbove hands the label to a layer above that draws it from `LinkHoverModelKey`.
-    var labelAbove = false
     @State private var linkHover = LinkHoverModel()
 
     var body: some View {
         TerminalSurfaceHost(session: session, surfaceKeyPath: surfaceKeyPath, makeSurface: makeSurface, isActive: isActive,
                             deckVisible: deckVisible, reportsFocusChange: reportsFocusChange, viewOnly: viewOnly,
                             onScreen: onScreen, linkHover: linkHover)
-            .overlay(alignment: .bottomLeading) { if !labelAbove { LinkHoverLabel(model: linkHover) } }
-            .preference(key: LinkHoverModelKey.self, value: labelAbove ? linkHover : nil)
+            .overlay(alignment: .bottomLeading) { LinkHoverLabel(model: linkHover) }
     }
 }
 
@@ -60,7 +57,7 @@ private struct TerminalSurfaceHost: NSViewRepresentable {
     /// doesn't stop AppKit routing a click to the NSView, so the surface itself refuses hits + first responder.
     var viewOnly = false
     /// Whether this host paints on screen when that differs from `deckVisible` — wider for dashboard cells
-    /// and HUDs (visible while non-interactive) and for panes under the quick terminal, whose `holdsKey`
+    /// and for panes under the quick terminal, whose `holdsKey`
     /// term is focus ownership, not visibility. nil follows `deckVisible` (the zoom host, where they agree).
     var onScreen: Bool?
     let linkHover: LinkHoverModel
@@ -125,7 +122,7 @@ private struct TerminalSurfaceHost: NSViewRepresentable {
         guard !nsView.askBlocksFocus else { return }
         if window.firstResponder === nsView { return }
         // don't steal focus from an active text field editor (a sidebar rename); its editor is an NSText.
-        if window.firstResponder is NSText { return }
+        if KeyboardMonitor.editsText(window.firstResponder) || GhosttySurfaceView.paletteOwnsFocus(in: window) { return }
         guard !coordinator.didFocus else { return }
         coordinator.didFocus = true
         window.makeFirstResponder(nsView)

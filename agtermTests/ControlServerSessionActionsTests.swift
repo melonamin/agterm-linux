@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import agterm
 import agtermCore
@@ -89,7 +90,7 @@ final class ControlServerSessionActionsTests: XCTestCase {
                                                        backgroundColor: nil, follow: false, pane: nil,
                                                        page: .file(path: file.path, grantRoot: nil))
         XCTAssertTrue(server.openSessionOverlay(session.id.uuidString, window: nil, options: options).ok)
-        return HtmlOverlayRegistry.shared.page(for: try XCTUnwrap(session.htmlOverlay), store: store)
+        return try HtmlOverlayRegistry.shared.webPage(for: try XCTUnwrap(session.htmlOverlay), store: store)
     }
 
     private func send(_ body: [String: Any], from page: HtmlOverlayPage) -> Replies {
@@ -147,6 +148,95 @@ final class ControlServerSessionActionsTests: XCTestCase {
         return (store, try XCTUnwrap(store.addSession(toWorkspace: owner, cwd: NSHomeDirectory())))
     }
 
+    func testASplitAnotherMacAttachesLeavesTheFocusedPaneAndTheKeyboardAlone() async throws {
+        let (store, session) = try addSession()
+        store.selectSession(session.id)
+        let id = try XCTUnwrap(library.activeWindowID)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        WindowRegistry.shared.register(id, window: window)
+        defer { WindowRegistry.shared.unregister(id) }
+        let (pane, other) = (FocusableView(), FocusableView())
+        window.contentView?.addSubview(pane)
+        window.contentView?.addSubview(other)
+        XCTAssertTrue(window.makeFirstResponder(pane))
+        var args = ControlArgs(mode: "on")
+        args.attachPending = true
+
+        let response = await server.dispatch(ControlRequest(cmd: .sessionSplit, target: session.id.uuidString, args: args))
+
+        XCTAssertTrue(response.ok, response.error ?? "")
+        XCTAssertTrue(session.isSplit)
+        XCTAssertFalse(session.splitFocused)
+
+        pane.removeFromSuperview()
+        XCTAssertTrue(window.firstResponder === window)
+        window.contentView?.addSubview(pane)
+        for _ in 0..<30 where window.firstResponder !== pane { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(window.firstResponder === pane)
+
+        XCTAssertTrue(window.makeFirstResponder(other))
+        actions.keepKeyboard(on: pane, of: session)
+        XCTAssertTrue(window.firstResponder === other)
+    }
+
+    func testAHideFromTheOriginGivesTheKeyboardBackToItsPane() async throws {
+        let (store, session) = try addSession()
+        store.selectSession(session.id)
+        store.toggleSplit(session.id)
+        session.surface = SessionRestoreTestSurface(paneToken: "left")
+        session.splitSurface = SessionRestoreTestSurface(paneToken: "right")
+        let (left, right) = (UUID(), UUID())
+        store.bindRemote(RemoteBinding(remoteSessionID: "origin", daemonsByLocalPane: [
+            session.paneIdentity: ZmxSupport.daemonName(for: left),
+            try XCTUnwrap(session.splitPaneIdentity): ZmxSupport.daemonName(for: right),
+        ], presentationVersion: 1), forSession: session.id)
+        let id = try XCTUnwrap(library.activeWindowID)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        WindowRegistry.shared.register(id, window: window)
+        defer { WindowRegistry.shared.unregister(id) }
+        let pane = FocusableView()
+        window.contentView?.addSubview(pane)
+        XCTAssertTrue(window.makeFirstResponder(pane))
+        server.attachPresentationHub()
+
+        store.applyRemoteLayout(PresentationLayout(panes: [left, right], primary: left, axis: "vertical", shown: false),
+                                forSession: session.id, attach: NoAttachLines())
+        XCTAssertFalse(session.isSplit)
+        pane.removeFromSuperview()
+        window.contentView?.addSubview(pane)
+
+        for _ in 0..<30 where window.firstResponder !== pane { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(window.firstResponder === pane)
+    }
+
+    func testClosingTheSplitLeavesTheKeyboardInTheSurvivorsFindField() throws {
+        let (store, session) = try addSession()
+        store.selectSession(session.id)
+        store.toggleSplit(session.id)
+        let left = GhosttySurfaceView(workingDirectory: NSTemporaryDirectory())
+        defer { left.teardown(); left.removeFromSuperview() }
+        let id = try XCTUnwrap(library.activeWindowID)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        WindowRegistry.shared.register(id, window: window)
+        defer { WindowRegistry.shared.unregister(id) }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+        window.contentView?.addSubview(left)
+        window.contentView?.addSubview(field)
+        session.surface = left
+        session.searchActive = true
+        session.searchSurface = left
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(window.firstResponder as? NSText)
+
+        XCTAssertTrue(server.closeSessionSplit(session.id.uuidString, window: nil).ok)
+
+        XCTAssertFalse(session.hasSplit)
+        XCTAssertTrue(window.firstResponder === editor)
+    }
+
     func testSwapImmediatelyAfterSplitOnWaitsForBothSlots() async throws {
         let (_, session) = try addSession()
         XCTAssertTrue(server.splitSession(session.id.uuidString, window: nil, mode: "on").ok)
@@ -183,7 +273,7 @@ final class ControlServerSessionActionsTests: XCTestCase {
 
         XCTAssertEqual(refused, ControlResponse(ok: false, error: "browser.clear: \(BrowserClearError.pagesOpen(1))"))
         XCTAssertEqual(registry.existing(overlay.id)?.usesSavedStore, true)
-        XCTAssertTrue(registry.page(for: overlay, store: store).usesSavedStore)
+        XCTAssertTrue(try registry.webPage(for: overlay, store: store).usesSavedStore)
         store.closeOverlay(session.id)
         let cleared = await server.clearBrowser()
         XCTAssertEqual(cleared, ControlResponse(ok: true))
@@ -343,12 +433,7 @@ final class ControlServerSessionActionsTests: XCTestCase {
         let store = try XCTUnwrap(library.activeStore)
         let owner = try XCTUnwrap(store.currentWorkspaceID)
         let session = try XCTUnwrap(store.addSession(toWorkspace: owner, cwd: NSHomeDirectory()))
-        addTeardownBlock { try? FileManager.default.removeItem(atPath: ControlServer.bodyFile(for: session.id)) }
         return (store, session)
-    }
-
-    private func bodyText(_ session: Session) -> String? {
-        try? String(contentsOfFile: ControlServer.bodyFile(for: session.id), encoding: .utf8)
     }
 
     private final class PresenterSink: PresentationSink {
@@ -413,7 +498,7 @@ final class ControlServerSessionActionsTests: XCTestCase {
                        "overlay ended: canceled")
     }
 
-    func testAHeldWaitSurfaceKeepsItsSlotUntilClosedWithItsResultReadable() throws {
+    func testAHeldWaitSurfaceKeepsItsSlotUntilClosedWithItsResultReadable() async throws {
         let (store, session) = try addSession()
         try present(session)
         let options = ControlSessionOverlayOpenOptions(command: "true", cwd: nil, wait: true, sizePercent: nil,
@@ -423,13 +508,14 @@ final class ControlServerSessionActionsTests: XCTestCase {
 
         XCTAssertEqual(server.sessionOverlayResult(session.id.uuidString, window: nil, pane: nil).result?.exitCode, 3)
         XCTAssertNotNil(store.controlTree().workspaces.flatMap(\.sessions).first { $0.id == session.id.uuidString }?.remoteOverlays)
-        XCTAssertTrue(server.closeSessionOverlay(session.id.uuidString, window: nil, pane: nil).ok)
+        let closed = await server.closeSessionOverlay(session.id.uuidString, window: nil, pane: nil)
+        XCTAssertTrue(closed.ok)
 
         XCTAssertTrue(session.remoteOverlays.slots.isEmpty)
         XCTAssertEqual(server.sessionOverlayResult(session.id.uuidString, window: nil, pane: nil).result?.exitCode, 3)
     }
 
-    func testHudOverALiveProgramOverlayIsRefusedAndWritesNothing() throws {
+    func testHudOverALiveProgramOverlayIsRefused() throws {
         let (store, session) = try makeHudSession()
         XCTAssertTrue(store.openOverlay(session.id, command: "true"))
 
@@ -437,7 +523,108 @@ final class ControlServerSessionActionsTests: XCTestCase {
 
         XCTAssertFalse(response.ok)
         XCTAssertEqual(response.error, "overlay already open")
-        XCTAssertNil(bodyText(session), "a refused open must leave no temp file behind")
+        XCTAssertEqual(session.overlayCommand, "true")
+    }
+
+    func testNativeHudLinkUsesCommandClickAndLeavesFocusAlone() async throws {
+        func panel(_ suffix: String, path: String = "pr", prefix: String = "") -> DesktopHudPanel {
+            let spec = HudSpec(message: prefix + "[Review](https://example.com/\(path))" + suffix, spinner: .bar,
+                               markdown: true, alignLeading: true)
+            return DesktopHudPanel(spec: spec, appearance: HudAppearance(), foreground: .white,
+                                   background: .black, visible: true)
+        }
+        let host = NSHostingView(rootView: panel(" changes in progress"))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 100),
+                              styleMask: [], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        func marker(in view: NSView) -> HudLinkMarker.Marker? {
+            if let link = view as? HudLinkMarker.Marker, link.target != nil { return link }
+            for child in view.subviews {
+                if let result = marker(in: child) { return result }
+            }
+            return nil
+        }
+        let initialX = try XCTUnwrap(marker(in: host)).convert(.zero as NSPoint, to: host).x
+        host.rootView = panel("")
+        host.layoutSubtreeIfNeeded()
+        let link = try XCTUnwrap(marker(in: host))
+        XCTAssertEqual(link.convert(.zero as NSPoint, to: host).x, initialX, accuracy: 1)
+        let point = link.convert(NSPoint(x: link.bounds.midX, y: link.bounds.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags, at location: NSPoint? = nil) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: location ?? point, modifierFlags: flags, timestamp: 0,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let old = LinkOpener.shared
+        defer { LinkOpener.shared = old }
+        LinkOpener.shared = LinkOpener()
+        var opened: URL?
+        LinkOpener.shared.open = { opened = $0 }
+        let responder = window.firstResponder
+        let padding = NSPoint(x: 2, y: 2)
+        XCTAssertTrue(HudLinkClick.consumes(mouse(.leftMouseDown, .command, at: padding)))
+        XCTAssertTrue(HudLinkClick.consumes(mouse(.leftMouseUp, .command)))
+        XCTAssertNil(opened)
+        HudLinkClick.hover(mouse(.mouseMoved, .command))
+        XCTAssertEqual(link.model?.label, "https://example.com/pr")
+        host.rootView = panel("", path: "updated")
+        host.layoutSubtreeIfNeeded()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertEqual(link.model?.label, "https://example.com/updated")
+        XCTAssertFalse(HudLinkClick.consumes(mouse(.leftMouseDown, [])))
+        XCTAssertTrue(HudLinkClick.consumes(mouse(.leftMouseDown, .command)))
+        XCTAssertTrue(HudLinkClick.consumes(mouse(.leftMouseUp, .command)))
+        XCTAssertEqual(opened?.absoluteString, "https://example.com/updated")
+        XCTAssertTrue(window.firstResponder === responder)
+
+        // Move the link away from the stationary pointer. The HUD still covers the pane underneath.
+        host.rootView = panel("", prefix: "Some plain text ")
+        host.layoutSubtreeIfNeeded()
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertNotNil(HudLinkClick.hovered)
+        XCTAssertNil(HudLinkClick.hovered?.target)
+        XCTAssertNil(HudLinkClick.hovered?.model?.label)
+        opened = nil
+        XCTAssertTrue(HudLinkClick.consumes(mouse(.leftMouseDown, .command)))
+        XCTAssertTrue(HudLinkClick.consumes(mouse(.leftMouseUp, .command)))
+        XCTAssertNil(opened)
+    }
+
+    func testHudLinksRespectSourceAndPreviewSettings() throws {
+        let spec = HudSpec(message: "[Link](https://one.example)", detail: "https://two.example", markdown: true)
+        let pane = PaneMetrics(cellWidth: 8, cellHeight: 16, paneWidth: 900, paneHeight: 600)
+        let runs = HudLayout.nativeLayout(for: spec, pane: pane).rows.joined()
+        let explicit = try XCTUnwrap(runs.first { $0.link == "https://one.example" })
+        let detected = try XCTUnwrap(runs.first { $0.link == "https://two.example" })
+        XCTAssertNil(HudLinkClick.Settings(explicit: false).target(for: explicit))
+        XCTAssertNil(HudLinkClick.Settings(detected: false).target(for: detected))
+        let settings = HudLinkClick.Settings(previews: "osc8")
+        XCTAssertTrue(try XCTUnwrap(settings.target(for: explicit)).preview)
+        XCTAssertFalse(try XCTUnwrap(settings.target(for: detected)).preview)
+        XCTAssertFalse(try XCTUnwrap(HudLinkClick.Settings(previews: "false").target(for: explicit)).preview)
+    }
+
+    func testReloadRemeasuresOpenHudWithoutReplacingIt() async throws {
+        let (_, session) = try makeHudSession()
+        session.hudPaneFrames.detail = HudPaneFrame(x: 0, y: 0, width: 900, height: 600)
+        let id = session.id.uuidString
+        let spec = HudSpec(message: "Attaching", fontSize: 17)
+        XCTAssertTrue(server.openHud(id, window: nil, spec: spec).ok)
+        let generation = session.overlaySlotGeneration
+        let height = try XCTUnwrap(session.hudHeightPoints)
+        // Simulate cached measurements from a different face without changing the app's config files.
+        session.hudHeightPoints = height * 2
+        server.settingsModel.reloadGhosttyConfig()
+        for _ in 0..<100 where server.hudGeometryPending.contains(session.id) { await Task.yield() }
+        XCTAssertEqual(session.hudHeightPoints, height)
+        XCTAssertEqual(session.hudFontSize, 17)
+        XCTAssertEqual(session.overlaySlotGeneration, generation)
+        XCTAssertTrue(server.closeHud(id, window: nil).ok)
     }
 
     // MARK: - session.overlay.* against a hud
@@ -473,6 +660,16 @@ final class ControlServerSessionActionsTests: XCTestCase {
         XCTAssertEqual(toMain.result?.pane, "left")
         XCTAssertEqual(session.restoreCommand, "echo main")
     }
+}
+
+@MainActor
+private final class FocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
+private final class NoAttachLines: RemoteAttachLines {
+    func paneAttach(_ origin: RemoteBinding.Origin, daemon: String, local: UUID) -> String { "" }
+    func scratchAttach(_ origin: RemoteBinding.Origin, daemon: String, local: UUID) -> String { "" }
 }
 
 @MainActor

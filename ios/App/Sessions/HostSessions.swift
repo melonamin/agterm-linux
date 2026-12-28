@@ -13,7 +13,7 @@ final class HostSessions {
         case noOpenWindows
         case cannotServe(String)
         /// unanswered is a host that did not say what it serves; a refresh or the next connection asks again.
-        case unanswered
+        case unanswered(String)
     }
 
     /// Catalog is one catalog the list shows: a Mac window's, or agterm-server's with no window.
@@ -46,7 +46,7 @@ final class HostSessions {
     /// pane is the session shown on the phone, one at a time: a connection has one attach and one presentation slot.
     private(set) var pane: PaneSession?
     private(set) var page: PageSession?
-    /// notice says why the last session opened from the list did not open.
+    /// notice says why the last session opened from the list did not open, until the list has shown it.
     var notice: String?
     /// foldedWindows are the collapsed window blocks of a Mac with more than one window.
     private(set) var foldedWindows: Set<UUID> = []
@@ -56,6 +56,9 @@ final class HostSessions {
     private(set) var waking = false
 
     private var blocked: Availability?
+    /// probing is true while a connection's `version` call runs; a stream's reason from before it does not apply yet.
+    private var probing = false
+    var drafts = ComposeDrafts()
     private var server: CatalogFeed?
     private var mac: MacFeed?
     private var folds: [UUID?: Set<UUID>] = [:]
@@ -74,6 +77,10 @@ final class HostSessions {
     @ObservationIgnored private var alerted: [UUID?: Set<UUID>] = [:]
     @ObservationIgnored private var arrivals: [UUID?: [(session: UUID, live: Once<Bool>)]] = [:]
     @ObservationIgnored private var wake: Task<Void, Never>?
+    /// panels are the Mac windows' sidebar panels, docked under the list.
+    @ObservationIgnored private(set) lazy var panels = SidebarPanels(host: hostID, defaults: defaults) { [weak self] panel, window in
+        self?.makePanel(panel, window: window)
+    }
 
     init(hostID: Host.ID, link: HostLink, store: HostStore, defaults: UserDefaults = .standard,
          sleep: @escaping RemoteCatalogClient.Sleep = { try? await Task.sleep(for: .seconds($0)) },
@@ -90,6 +97,8 @@ final class HostSessions {
     }
 
     var availability: Availability {
+        // the reason is from the last connection; while the link is down its own failure is the one shown
+        if case .unanswered = blocked, link.state != .connected { return .waiting }
         if let blocked { return blocked }
         if let server { return server.refusal.map(Availability.cannotServe) ?? .serving }
         guard let mac else { return .waiting }
@@ -97,6 +106,9 @@ final class HostSessions {
         if !mac.windows.isEmpty { return .serving }
         return mac.listed ? .noOpenWindows : .waiting
     }
+
+    /// dropped is why the session list's stream last ended while connected, nil while that connection is checked.
+    var dropped: String? { probing ? nil : server?.dropped ?? mac?.dropped }
 
     /// windows is a Mac's open windows in its window order, the last list kept while the stream is reached again.
     var windows: [CatalogWindowEntry] { mac?.windows ?? [] }
@@ -183,6 +195,7 @@ final class HostSessions {
         load()
         pane?.connected()
         page?.connected()
+        panels.connected()
     }
 
     enum Opened {
@@ -190,18 +203,24 @@ final class HostSessions {
         case page(PageSession)
     }
 
-    func open(_ id: UUID, window: UUID?, pane showing: UUID? = nil) -> Opened? {
+    /// open shows a page or a pane. `keeping` nil follows Keep current size on each attach; a choice lasts across split
+    /// switches until the pane closes.
+    func open(_ id: UUID, window: UUID?, pane showing: UUID? = nil, keeping: Bool? = nil) -> Opened? {
         if let snapshot = catalogs.first(where: { $0.window == window })?.snapshot,
            let session = Self.session(id, in: snapshot), session.fields.page != nil {
             return openPage(session, window: window).map(Opened.page)
         }
-        return openPane(id, window: window, pane: showing).map(Opened.pane)
+        return openPane(id, window: window, pane: showing, keeping: keeping).map(Opened.pane)
     }
 
     private func openPage(_ session: CatalogSession, window: UUID?) -> PageSession? {
         notice = nil
         if let page, page.sessionID == session.id, page.phase != .closed, page.phase != .gone { return page }
-        guard let host = store.hosts.first(where: { $0.id == hostID }), session.fields.lifecycle == .live else { return nil }
+        guard let host = store.hosts.first(where: { $0.id == hostID }) else { return nil }
+        guard session.fields.lifecycle == .live else {
+            notice = "\(session.fields.name) ended on \(host.name)."
+            return nil
+        }
         page?.close()
         let next = PageSession(session: session, window: window, host: .init(name: host.name, address: host.address),
                                environment: .init(run: { [link] in await link.run($0) }, pageHost: pageHost, sleep: sleep))
@@ -215,19 +234,35 @@ final class HostSessions {
         if page === shown { page = nil }
     }
 
+    private func makePanel(_ panel: CatalogPanel, window: UUID) -> PageSession? {
+        guard let host = store.hosts.first(where: { $0.id == hostID }) else { return nil }
+        return PageSession(panel: panel, window: window, host: .init(name: host.name, address: host.address),
+                           environment: .init(run: { [link] in await link.run($0) }, pageHost: pageHost, sleep: sleep))
+    }
+
     private var pageHost: PageHost {
         PageHost(channel: { [link] in link.pageLink($0) }, forward: { [link] in link.pageForward($0, onRefused: $1) },
-                 upgradeKey: { [link] in await link.upgradeKey() })
+                 upgradeKey: { [link] in await link.upgradeKey() }, connected: { [link] in link.state == .connected })
     }
 
     /// openPane shows `id` from the catalog of `window`, on `pane` when given, after the pane shown before it has left.
-    func openPane(_ id: UUID, window: UUID?, pane showing: UUID? = nil) -> PaneSession? {
+    func openPane(_ id: UUID, window: UUID?, pane showing: UUID? = nil, keeping: Bool? = nil) -> PaneSession? {
         notice = nil
         if let pane, pane.sessionID == id, pane.phase != .closed, !pane.isLeaving { return pane }
-        guard let host = store.hosts.first(where: { $0.id == hostID }), kind != nil,
-              let snapshot = catalogs.first(where: { $0.window == window })?.snapshot,
-              let session = Self.session(id, in: snapshot), session.fields.lifecycle == .live, !session.panes.isEmpty,
-              session.panes.contains(where: { $0.held != true }) else { return nil }
+        guard let host = store.hosts.first(where: { $0.id == hostID }) else { return nil }
+        guard kind != nil, let snapshot = catalogs.first(where: { $0.window == window })?.snapshot,
+              let session = Self.session(id, in: snapshot) else {
+            notice = "This session is no longer listed here. Pull to refresh."
+            return nil
+        }
+        guard session.fields.lifecycle == .live else {
+            notice = "\(session.fields.name) ended on \(host.name)."
+            return nil
+        }
+        guard session.panes.contains(where: { $0.held != true }) else {
+            notice = "\(session.fields.name) has no terminal pane to open. Pull to refresh."
+            return nil
+        }
         let presence = QuestionPresence(host: host.address, run: { [link] argv, deadline in await link.run(argv, deadline: deadline) },
                                         sleep: sleep)
         var environment = PaneEnvironment(
@@ -242,7 +277,7 @@ final class HostSessions {
         }
         environment.presenceCleared = { await presence.cleared() }
         environment.pageHost = pageHost
-        environment.keepsHostSize = { [defaults] in defaults.bool(forKey: KeepHostSize.key) }
+        environment.keepsHostSize = { [defaults] in keeping ?? defaults.bool(forKey: KeepHostSize.key) }
         environment.hostGrid = { [link, address = host.address] pane in
             guard let argv = try? RemoteSession.screenCommand(host: address, endpoint: pane.endpoint, daemon: pane.daemon) else { return nil }
             let result = await link.run(argv, deadline: 5)
@@ -396,6 +431,10 @@ final class HostSessions {
         }
     }
 
+    func flag(_ id: UUID, on: Bool, window: UUID?) async -> Outcome {
+        Self.outcome(await run(SessionAction.flagArguments(id, on: on, window: window)))
+    }
+
     /// holds says a snooze holds `id` in `window`'s catalog, so opening it first ends that snooze, as a Mac click does.
     func holds(_ id: UUID, window: UUID?) -> Bool {
         guard let snapshot = catalogs.first(where: { $0.window == window })?.snapshot else { return false }
@@ -438,6 +477,11 @@ final class HostSessions {
             guard current == owner else { return .refused("The snooze changed. Check the list and try again.") }
         }
         return Self.outcome(await run(SessionAction.snoozeArguments(owner ?? id, window: window, preset: preset, wake: wake)))
+    }
+
+    /// panelCommand runs the Mac's sidebar panel `verb` (reload or close) on `window`, as its header menu does there.
+    func panelCommand(_ verb: String, window: UUID, page: UUID) async -> Outcome {
+        Self.outcome(await run(SessionAction.panelArguments(verb, window: window, page: page)))
     }
 
     /// unsnooze brings `id` back now, with the parent whose snooze hides it.
@@ -498,7 +542,7 @@ final class HostSessions {
         await switching?.value
         if current(), let pane {
             await pane.leaveForBackground()
-            await pane.presenceCleared()
+            await pane.left()
         }
         for clear in Array(left.values) { await clear.value }
     }
@@ -507,7 +551,7 @@ final class HostSessions {
         let id = ObjectIdentifier(shown)
         left[id] = Task { [weak self] in
             await step?.value
-            await shown.presenceCleared()
+            await shown.left()
             self?.left[id] = nil
         }
     }
@@ -579,8 +623,10 @@ final class HostSessions {
     func pause() {
         loading?.cancel()
         loading = nil
+        probing = false
         server?.close()
         mac?.close()
+        panels.pause()
     }
 
     func toggleFold(_ workspace: UUID, window: UUID?) {
@@ -598,21 +644,31 @@ final class HostSessions {
     /// forget drops what the phone keeps for a removed host.
     func forget() {
         pause()
+        panels.forget()
         let prefix = Self.foldPrefix(hostID)
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) { defaults.removeObject(forKey: key) }
     }
 
     private func load() {
         loading?.cancel()
+        probing = true
         loading = Task { [weak self] in await self?.loadServed() }
     }
 
     /// loadServed reads `version` on every connection: a Mac updated or downgraded since the last one serves its windows
     /// only when it says so now.
     private func loadServed() async {
+        defer { if !Task.isCancelled { probing = false } }
         guard let host = store.hosts.first(where: { $0.id == hostID }),
               let argv = try? RemoteSession.controlCommand(host: host.address, arguments: ["version"]) else { return }
-        let result = await link.run(argv)
+        if case .unanswered = blocked { blocked = nil }
+        var result: (status: Int32, stdout: String) = (-1, "")
+        var thrown: String?
+        do {
+            result = try await link.attempt(argv)
+        } catch {
+            thrown = LinkFailure.words(error)
+        }
         guard !Task.isCancelled else { return }
         var everyWindow = Host.Kind.servesEveryWindow(stdout: result.stdout)
         switch Host.Kind.probe(status: result.status, stdout: result.stdout) {
@@ -622,12 +678,12 @@ final class HostSessions {
                 try? store.update(hostID) { $0.kind = probed }
             }
         case .cannotServe:
-            blocked = .cannotServe("\(host.name) cannot serve its sessions; update agterm there or run agterm-server")
+            blocked = .cannotServe("This host cannot serve its sessions; update agterm there or run agterm-server")
             return
-        case .noAnswer:
+        case .noAnswer(let why):
             // a host that served on an earlier connection keeps its stream, whose feed reports what fails now
             guard server != nil || mac != nil else {
-                blocked = .unanswered
+                blocked = .unanswered(thrown ?? why)
                 return
             }
             everyWindow = true
@@ -640,7 +696,7 @@ final class HostSessions {
             return
         }
         guard everyWindow else {
-            blocked = .cannotServe("Update agterm on \(host.name) to see its sessions here")
+            blocked = .cannotServe("Update agterm on this host to see its sessions here")
             mac?.close()
             return
         }
@@ -667,6 +723,7 @@ final class HostSessions {
     private func updated(_ window: UUID?, _ snapshot: CatalogSnapshot, whole: Bool) {
         if let pane, pane.window == window, let session = Self.session(pane.sessionID, in: snapshot) { pane.catalog(session) }
         if let page, page.window == window { page.catalog(Self.session(page.sessionID, in: snapshot)) }
+        if let window { panels.follow(window, snapshot.panel) }
         settle(window, snapshot, whole: whole)
         arrivals[window]?.removeAll { arrival in
             guard Self.isLive(arrival.session, in: snapshot) else { return false }
@@ -695,6 +752,7 @@ final class HostSessions {
             for arrival in arrivals.removeValue(forKey: window) ?? [] { arrival.live.fire(false) }
             alerted[window] = nil
             if page?.window == window { page?.catalog(nil) }
+            panels.removed(window)
         }
     }
 
@@ -702,6 +760,7 @@ final class HostSessions {
     /// running included: their sessions are gone with them.
     private func listed(_ windows: Set<UUID>) {
         alerts.unlisted(hostID, windows)
+        panels.keepTabs(windows)
     }
 
     /// prune drops fold entries for workspaces a whole snapshot of that same catalog no longer has.

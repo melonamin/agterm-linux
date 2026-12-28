@@ -99,15 +99,15 @@ extension ServerActions {
         case .pdf(let path):
             if case .failure(let failure) = PdfPage.check(path: path) { return .failure(PageCheckFailure(message: "\(failure)")) }
             return .success(options)
-        case .file, .url, .replica, .unreadable:
+        case .file, .url, .replica, .unreadable, .review:
             return .success(options)
         }
     }
 
     static func pageOverlay(_ page: HtmlSource, options: ControlSessionOverlayOpenOptions) -> HtmlOverlay {
         HtmlOverlay(source: page, navigation: options.navigation, javascript: options.javascript, acceptFiles: options.acceptFiles,
-                    chromeless: options.chromeless, persistent: options.persistent, browse: options.browse, clicked: options.clicked, textLog: options.textLog,
-                    markdownLinks: options.markdownLinks, imagePixels: options.imagePixels)
+                    fileDrops: options.fileDrops, chromeless: options.chromeless, persistent: options.persistent, browse: options.browse, esc: options.esc,
+                    clicked: options.clicked, textLog: options.textLog, markdownLinks: options.markdownLinks, imagePixels: options.imagePixels)
     }
 
     /// setSessionOverlayVisibility hides or shows the pages shown on the presenting Mac, as a Mac origin does; a program
@@ -156,7 +156,7 @@ extension ServerActions {
         await textPageAction(target, window: window, pane: pane, .wrap(mode))
     }
 
-    /// setSessionOverlayExpand sets the layout of the JSON Lines page the presenting Mac shows in the addressed slot.
+    /// setSessionOverlayExpand sets the layout of the JSON Lines, CSV or TSV page the presenting Mac shows in the addressed slot.
     public func setSessionOverlayExpand(_ target: String?, window: String?, pane: OverlayPane?,
                                         mode: ControlToggleMode) async -> ControlResponse {
         await textPageAction(target, window: window, pane: pane, .expand(mode))
@@ -195,7 +195,8 @@ extension ServerActions {
         case .wrap(let mode): if case .failure(let refused) = store.setTextWrap(session.id, pane: pane, mode: mode) { failure = refused.message }
         case .expand(let mode): if case .failure(let refused) = store.setTextExpand(session.id, pane: pane, mode: mode) { failure = refused.message }
         case .search: if case .failure(let refused) = store.textSearchPage(session.id, pane: pane) { failure = refused.message }
-        case .changes, .files: if case .failure(let refused) = store.textChangesPage(session.id, pane: pane) { failure = refused.message }
+        case .changes: if case .failure(let refused) = store.textChangesPage(session.id, pane: pane) { failure = refused.message }
+        case .files: if case .failure(let refused) = store.textFilesPage(session.id, pane: pane) { failure = refused.message }
         }
         return ControlResponse(ok: false, error: failure)
     }
@@ -210,8 +211,10 @@ extension ServerActions {
     }
 
     /// closeSessionOverlay closes the remote overlay on the slot, or a HUD in the session-wide one.
-    public func closeSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {
-        withSession(target, window: window) { session in
+    public func closeSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?) async -> ControlResponse {
+        if pane == nil, windowRefusal(window) == nil, case .success(let session) = resolveSession(target),
+           let closed = await store.closeVisit(over: session.id) { return closed }
+        return withSession(target, window: window) { session in
             guard store.closeRemoteOverlay(session.id, pane: pane) || (pane == nil && store.closeOverlay(session.id)) else {
                 return ControlResponse(ok: false, error: "no overlay")
             }

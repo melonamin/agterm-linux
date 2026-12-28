@@ -179,6 +179,7 @@ extension ControlServer {
             : session.splitPaneIdentity == identity ? session.splitSurface : nil
         // no surface yet: the slot's own command is the attach
         guard let view = surface as? GhosttySurfaceView else { return }
+        RemoteReconnectBook.shared.cancel(pane: identity)
         PaneLead.reattach?(view, false)
     }
 
@@ -230,6 +231,8 @@ final class RemoteCatalogWindow: RemoteCatalogEffects {
             ?? CommandRestore.shellQuotedLine(["/usr/bin/env", "/bin/sh", "-c",
                                                "printf '%s\\n' 'agterm: \(host) listed a scratch agterm cannot address'; exit 1"])
     }
+
+    func catalogFocusSplit(_ session: Session) { server?.actions.focusRequestedSplit(session) }
 
     /// catalogRowAdded starts a row's presentation stream, and a page row's page beside it.
     func catalogRowAdded(_ session: Session) {

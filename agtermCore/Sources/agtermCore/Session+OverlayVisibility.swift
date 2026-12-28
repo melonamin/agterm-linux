@@ -59,6 +59,19 @@ extension Session {
         return focusedOverlayPane == nil ? nil : .focusedPane
     }
 
+    /// searchPane is the split pane the terminal search is pinned to, nil for no search or one in the scratch.
+    public var searchPane: OverlayPane? {
+        guard let target = searchSurface, target !== scratchSurface else { return nil }
+        return target === splitSurface ? .right : .left
+    }
+
+    /// searchSurfaceCovered says a shown page or program covers the surface the terminal search is pinned to, so the
+    /// search bar would sit over it. A search in the scratch or in an uncovered split pane stays in view.
+    public var searchSurfaceCovered: Bool {
+        if coverOverlayVisible { return true }
+        return searchPane.map(paneOverlayVisible) ?? false
+    }
+
     /// paneOverlayVisible says whether `pane` holds an overlay that covers it now.
     public func paneOverlayVisible(_ pane: OverlayPane) -> Bool { paneOverlay(pane).map { !$0.hidden } ?? false }
 
@@ -112,6 +125,9 @@ extension Session {
     }
 
     func setOverlayHidden(_ hidden: Bool, slot pane: OverlayPane?) {
+        if let review = (pane.map { paneOverlay($0)?.html } ?? htmlOverlay)?.source.reviewID {
+            ReviewRegistry.shared.setPanel(of: review) { $0.hidden = hidden }
+        }
         guard let pane else {
             overlayHidden = hidden
             return

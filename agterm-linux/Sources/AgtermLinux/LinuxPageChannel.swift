@@ -244,7 +244,7 @@ private final class LinuxPageSpooler: @unchecked Sendable {
             if resource || bridge { deliver(.failure(id, error)) }
         case .reply(let id, let response):
             if expectedBridges.withLock({ $0.remove(id) != nil }) { deliver(.bridge(id, response)) }
-        case .resource, .bridge, .cancel, .logTail: return false
+        case .resource, .bridge, .cancel, .logTail, .review, .reviewPush: return false
         }
         return true
     }

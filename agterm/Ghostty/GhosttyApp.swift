@@ -164,6 +164,11 @@ final class GhosttyApp {
     /// never reads it — it is the size a session with a nil `session.fontSize` reverts to, which the dashboard
     /// font-override clear needs to recognize its own async CELL_SIZE report (`pendingFontRestore`).
     private(set) var baseFontSize: Double = DashboardLayout.ghosttyDefaultFontSize
+    /// copiesSelection is whether `copy-on-select` puts a mouse selection on the system clipboard, which a native
+    /// text page follows like the terminal; `true` is the private selection pasteboard and leaves it alone.
+    private(set) var copiesSelection = false
+    /// The Settings terminal font family; nil leaves it to the Ghostty config, which cannot be read back.
+    private(set) var baseFontFamily: String?
     /// The agent-status glyph colors — active defaults to a muted lavender-grey (`#DBD9E6`), blocked/completed
     /// to system orange/green. `StatusIconView` reads them when building the glyph, `SettingsModel` writes
     /// them (from the user's hex or the default); settings-mirrored like `toolbarMode`.
@@ -341,6 +346,10 @@ final class GhosttyApp {
 
     func setBaseFontSize(_ size: Double?) {
         baseFontSize = size ?? DashboardLayout.ghosttyDefaultFontSize
+    }
+
+    func setBaseFontFamily(_ family: String?) {
+        baseFontFamily = family
     }
 
     func setSidebarFontSize(_ size: Double) {
@@ -522,6 +531,7 @@ final class GhosttyApp {
         configuredSplitDividerColor = Self.configuredSplitDividerColor(from: config)
         terminalCursor = (Self.resolveCursorColor(inputs, isDark: isDark), Self.string(from: config, key: "cursor-style"),
                           Self.bool(from: config, key: "cursor-style-blink"))
+        copiesSelection = ["clipboard", "both"].contains(Self.string(from: config, key: "copy-on-select"))
         refreshSelectionColors(isDark: isDark)
     }
 
@@ -831,6 +841,13 @@ final class GhosttyApp {
         return key.withCString { ghostty_config_get(config, &value, $0, UInt(key.utf8.count)) } ? value : nil
     }
 
+    var hudLinkSettings: HudLinkClick.Settings {
+        guard let config else { return .init() }
+        return .init(detected: Self.bool(from: config, key: "link-url") ?? true,
+                     explicit: Self.bool(from: config, key: "link-osc8") ?? true,
+                     previews: Self.string(from: config, key: "link-previews") ?? "true")
+    }
+
     // MARK: - Resources
 
     /// Candidate ghostty resource dirs, highest priority first. agterm ships its own (from setup.sh) at
@@ -907,9 +924,8 @@ extension Notification.Name {
     /// notification reflects.
     static let agtermWindowCatalogChanged = Notification.Name("agterm.windowCatalogChanged")
 
-    /// Posted after `keymap.conf` is (re)loaded and reparsed, so the custom-command runner rebuilds its matcher
-    /// and the action palette re-reads the custom commands. The data-driven menu shortcuts re-render on their
-    /// own from the `@Observable` keymap.
+    /// KeyboardMonitor rebuilds its matcher and the palette refreshes its commands after a keymap reload.
+    /// Menu shortcuts observe the keymap directly.
     static let agtermKeymapChanged = Notification.Name("agterm.keymapChanged")
     /// Posted after `hooks.conf` is (re)loaded and reparsed, so the hook scheduler applies the new definitions.
     static let agtermHooksChanged = Notification.Name("agterm.hooksChanged")

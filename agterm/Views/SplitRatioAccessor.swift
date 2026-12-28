@@ -250,13 +250,10 @@ struct SplitRatioAccessor: NSViewRepresentable {
         }
 
         /// contentInset is the band above a top/bottom split's primary pane: how far the split rises above the
-        /// deck top, which `DeckPaneInset` lays the pane below, or the native inset the pane host consumes when
-        /// the deck top is zero. A left/right ratio needs none, since a top inset does not touch width.
+        /// deck top, which `DeckPaneInset` lays the pane below. A left/right ratio needs none, since a top inset
+        /// does not touch width.
         private func contentInset(of split: NSSplitView) -> CGFloat {
-            guard !split.isVertical else { return 0 }
-            guard deckTop > 0, let contentH = split.window?.contentView?.bounds.height else {
-                return split.safeAreaInsets.top
-            }
+            guard !split.isVertical, let contentH = split.window?.contentView?.bounds.height else { return 0 }
             let splitTop = contentH - split.convert(split.bounds, to: nil).maxY
             return max(0, deckTop - splitTop)
         }
@@ -331,7 +328,7 @@ struct SplitRatioAccessor: NSViewRepresentable {
 
         /// Join the probes the click monitor asks, installing that monitor with the first split and dropping
         /// it once the last probe leaves its window, so an app that never splits installs none. ONE monitor
-        /// for the whole app, like `PaneShortcuts` — never one per probe, which would run N predicates per
+        /// for the whole app, like `KeyboardMonitor` — never one per probe, which would run N predicates per
         /// click and leak a monitor on every re-attach. Adding is idempotent; `layout()` re-claims after a
         /// re-host. A probe freed without `viewWillMove(toWindow:)` leaves the monitor installed, which costs
         /// nothing: `claimants` is weak, so the handler finds it empty and passes every event through

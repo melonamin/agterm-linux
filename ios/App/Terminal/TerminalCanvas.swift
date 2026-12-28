@@ -9,13 +9,15 @@ final class TerminalCanvas: UIView {
         didSet {
             guard terminal !== oldValue else { return }
             drawn = [:]
-            selection = nil
-            setNeedsDisplay()
+            oldValue?.selection = nil
+            select(nil)
         }
     }
-    var selection: TerminalSelection? {
-        didSet { setNeedsDisplay() }
-    }
+    var held: () -> VTFrame? = { nil }
+    /// selection is as of the last draw or `current()`. It follows its text as rows move, and ends once any of that text
+    /// has changed or an end is no longer visible.
+    private(set) var selection: TerminalSelection?
+    private(set) var selectedText = ""
     /// visibleHeight is how much of the canvas the keyboard or an editor over its bottom leaves; the drawing moves up so the cursor row shows in it.
     var visibleHeight: CGFloat? {
         didSet { if visibleHeight != oldValue { setNeedsDisplay() } }
@@ -56,6 +58,8 @@ final class TerminalCanvas: UIView {
     }
     private var drawn: [VTRowID: (cells: [VTCell], row: Row)] = [:]
     private var drawnColors: Colors?
+    // images at the size they are drawn, since scaling one again for every frame of a scroll drops frames
+    private let scaled = NSCache<NSString, CGImage>()
     private var face: Face
     // the cursor has a layer of its own so a blink toggles it without redrawing the rows
     private let cursorLayer = CALayer()
@@ -89,6 +93,7 @@ final class TerminalCanvas: UIView {
         isOpaque = true
         contentMode = .redraw
         layer.addSublayer(cursorLayer)
+        scaled.totalCostLimit = 32 << 20
     }
 
     /// Face is the three fonts of one size and the cell they share.
@@ -123,10 +128,10 @@ final class TerminalCanvas: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext(), let terminal else { return }
-        let frame = terminal.frame()
+        let frame = held() ?? terminal.frame()
         context.setFillColor(Self.color(frame.background))
         context.fill(bounds)
-        let visible = visibleHeight ?? bounds.height - 2 * cell.height
+        let visible = shownHeight
         if pans {
             shift = 0
             let content = CGSize(width: CGFloat(frame.cols) * cell.width, height: CGFloat(frame.cells.count) * cell.height)
@@ -136,11 +141,15 @@ final class TerminalCanvas: UIView {
             shift = TerminalGrid.shift(cursorRow: frame.cursor?.y, cell: cell, visible: visible)
             origin = .zero
         }
+        track(frame, in: terminal)
         context.translateBy(x: -origin.x, y: cell.height - shift - origin.y)
         context.textMatrix = .identity
-        for (y, row) in prepare(frame) {
-            draw(row, at: CGFloat(y) * cell.height, in: context)
-        }
+        let rows = prepare(frame)
+        drawImages(of: frame, .belowBackground, in: context)
+        for (y, row) in rows { drawBackgrounds(row, at: CGFloat(y) * cell.height, in: context) }
+        drawImages(of: frame, .belowText, in: context)
+        for (y, row) in rows { drawText(row, at: CGFloat(y) * cell.height, in: context) }
+        drawImages(of: frame, .aboveText, in: context)
         drawSelection(frame, in: context)
         drawCursor(frame)
         framed(Self.color(frame.background), CGFloat(frame.cells.count) * cell.height - shift - origin.y)
@@ -209,7 +218,7 @@ final class TerminalCanvas: UIView {
         format.opaque = false
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             context.cgContext.textMatrix = .identity
-            draw(row, at: 0, in: context.cgContext)
+            drawText(row, at: 0, in: context.cgContext)
         }.cgImage
     }
 
@@ -311,7 +320,45 @@ final class TerminalCanvas: UIView {
         return end
     }
 
-    private func draw(_ row: Row, at top: CGFloat, in context: CGContext) {
+    private func drawImages(of frame: VTFrame, _ layer: VTImage.Layer, in context: CGContext) {
+        for piece in frame.images where piece.layer == layer {
+            let box = CGRect(x: piece.rect.minX * cell.width, y: piece.rect.minY * cell.height,
+                             width: piece.rect.width * cell.width, height: piece.rect.height * cell.height)
+            let (x, y) = (box.width / piece.source.width, box.height / piece.source.height)
+            let scale = window?.screen.scale ?? 3
+            func pixels(_ length: CGFloat) -> CGFloat { (length * scale).rounded() / scale }
+            let size = CGSize(width: pixels(CGFloat(piece.image.width) * x), height: pixels(CGFloat(piece.image.height) * y))
+            context.saveGState()
+            // the whole image clipped, since a cell that covers part of it leaves pieces, and crops would show their edges
+            context.clip(to: box)
+            // a placement can run past the last column, where a kept-size pane leaves empty space
+            context.clip(to: CGRect(x: 0, y: box.minY, width: CGFloat(frame.cols) * cell.width, height: box.height))
+            context.translateBy(x: pixels(box.minX - piece.source.minX * x), y: pixels(box.minY - piece.source.minY * y) + size.height)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(sized(piece, to: size, scale: scale), in: CGRect(origin: .zero, size: size))
+            context.restoreGState()
+        }
+    }
+
+    /// sized is the piece's image in the canvas's own pixels, or as it came when that would take more than two screens.
+    private func sized(_ piece: VTImage, to size: CGSize, scale: CGFloat) -> CGImage {
+        let (width, height) = (Int((size.width * scale).rounded()), Int((size.height * scale).rounded()))
+        guard width > 0, height > 0, size.width * size.height <= 2 * bounds.width * bounds.height else { return piece.image }
+        let key = "\(piece.generation) \(width) \(height)" as NSString
+        if let image = scaled.object(forKey: key) { return image }
+        guard let space = PngDecoder.space,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
+            return piece.image
+        }
+        context.interpolationQuality = .high
+        context.draw(piece.image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = context.makeImage() else { return piece.image }
+        scaled.setObject(image, forKey: key, cost: width * height * 4)
+        return image
+    }
+
+    private func drawBackgrounds(_ row: Row, at top: CGFloat, in context: CGContext) {
         let scale = window?.screen.scale ?? 3
         for background in row.backgrounds {
             // both edges on device pixels, so neighboring cells share an edge and no seam shows between them
@@ -320,6 +367,10 @@ final class TerminalCanvas: UIView {
             context.setFillColor(background.color)
             context.fill(CGRect(x: left, y: top, width: right - left, height: cell.height))
         }
+    }
+
+    private func drawText(_ row: Row, at top: CGFloat, in context: CGContext) {
+        let scale = window?.screen.scale ?? 3
         let ascent = CTFontGetAscent(face.regular)
         for run in row.runs {
             context.saveGState()
@@ -337,6 +388,41 @@ final class TerminalCanvas: UIView {
         }
     }
 
+    func select(_ range: TerminalSelection?) {
+        let frame = terminal?.frame()
+        selection = frame.flatMap { range.flatMap(clipped)?.widened(in: $0) }
+        selectedText = frame.flatMap { selection?.text(in: $0) } ?? ""
+        terminal?.selection = selection
+        setNeedsDisplay()
+    }
+
+    /// current brings the selection up to output that no draw has shown yet; a drag extends this one.
+    func current() -> TerminalSelection? {
+        if let terminal { track(terminal.frame(), in: terminal) }
+        return selection
+    }
+
+    private func track(_ frame: VTFrame, in terminal: VTerminal) {
+        guard selection != nil else { return }
+        // the terminal keeps the range on its cells, but a program can print other text into those
+        selection = terminal.selection.flatMap { $0.text(in: frame) == selectedText && clipped($0)?.widened(in: frame) == $0 ? $0 : nil }
+        if selection == nil { terminal.selection = nil }
+    }
+
+    /// clipped ends a range at its first and last cells in view, nil when it has none: the keyboard, a zoom or a pan hides
+    /// cells where no handle can be reached.
+    func clipped(_ range: TerminalSelection) -> TerminalSelection? {
+        let top = point(at: CGPoint(x: 0, y: cell.height)), bottom = point(at: CGPoint(x: bounds.width, y: cell.height + shownHeight))
+        var first = max(range.first, top), last = min(range.last, bottom)
+        // a row whose part of the range is all to one side of the view has no cell to end on
+        first = first.x > bottom.x ? .init(x: top.x, y: first.y + 1) : .init(x: max(first.x, top.x), y: first.y)
+        last = last.x < top.x ? .init(x: bottom.x, y: last.y - 1) : .init(x: min(last.x, bottom.x), y: last.y)
+        guard first <= last else { return nil }
+        return range.end < range.anchor ? TerminalSelection(anchor: last, end: first) : TerminalSelection(anchor: first, end: last)
+    }
+
+    private var shownHeight: CGFloat { visibleHeight ?? bounds.height - 2 * cell.height }
+
     private func drawSelection(_ frame: VTFrame, in context: CGContext) {
         guard let selection else { return }
         context.setFillColor(UIColor.systemBlue.withAlphaComponent(0.35).cgColor)
@@ -346,12 +432,20 @@ final class TerminalCanvas: UIView {
         }
     }
 
-    /// point is the viewport cell under a location in the view.
+    /// point is the viewport cell under a location in the view, the nearest visible one for a location outside.
     func point(at location: CGPoint) -> TerminalSelection.Point {
         let cols = terminal?.cols ?? 1
         let rows = terminal?.rows ?? 1
-        return TerminalSelection.Point(x: min(cols - 1, max(0, Int((location.x + origin.x) / cell.width))),
-                                       y: min(rows - 1, max(0, Int((location.y - cell.height + shift + origin.y) / cell.height))))
+        let x = min(max(0, location.x) + origin.x, (origin.x + bounds.width).nextDown)
+        let top = shift + origin.y
+        let y = min(max(0, location.y - cell.height) + top, (top + shownHeight).nextDown)
+        return TerminalSelection.Point(x: min(cols - 1, max(0, Int(x / cell.width))),
+                                       y: min(rows - 1, max(0, Int(y / cell.height))))
+    }
+
+    /// place is where a viewport cell shows in the view.
+    func place(of point: TerminalSelection.Point) -> CGRect {
+        cellRect(x: point.x, y: point.y).offsetBy(dx: -origin.x, dy: cell.height - shift - origin.y)
     }
 
     private func cellRect(x: Int, y: Int) -> CGRect {

@@ -22,17 +22,19 @@ struct Recent: ParsableCommand {
     struct Open: RequestCommand {
         static let configuration = CommandConfiguration(
             abstract: "Reopen a recently closed session or workspace (the newest when no id is given).",
-            discussion: "The entry comes back with its id, split, flag, context and restore pins. It goes to "
-                + "--window or the frontmost window, unless another window already holds its session or "
+            discussion: "The entry comes back with its id, split, flag, context and restore pins, and in rerun and "
+                + "live modes a new shell runs its pane's pin; inside the undo grace the running "
+                + "shell comes back. It goes to --window or the frontmost window, unless another window already holds its session or "
                 + "workspace; --json names the window it went to. The window is not raised. An entry "
                 + "whose restore was incomplete stays in the list."
         )
         @Argument(help: "Entry id or unique prefix, from 'recent list'.") var id: String?
         @OptionGroup var options: ClientOptions
         @OptionGroup var operation: OperationOptions
+        @OptionGroup var attach: AttachOptions
 
         func makeRequest() throws -> ControlRequest {
-            operation.stamp(ControlRequest(cmd: .recentOpen, target: id, args: options.withWindow()))
+            attach.stamp(operation.stamp(ControlRequest(cmd: .recentOpen, target: id, args: options.withWindow())))
         }
     }
 

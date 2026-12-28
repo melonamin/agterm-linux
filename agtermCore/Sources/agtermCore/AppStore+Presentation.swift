@@ -24,7 +24,8 @@ extension AppStore {
                                     layout: presentationLayout(of: session), info: session.info.map(Self.presentationInfo),
                                     mail: presentationMail(forSession: id),
                                     companions: self.session(withID: id).flatMap(presentationCompanions(of:)),
-                                    progress: presentationProgress(of: session, now: now), name: PresentationRename.wireName(session.customName))
+                                    progress: presentationProgress(of: session, now: now), name: PresentationRename.wireName(session.customName),
+                                    statusSince: session.statusSince?.timeIntervalSince1970)
     }
 
     /// presentationInfo is the wire form of a local info line; the origin mirrors only its own line, never a mirror.
@@ -55,10 +56,15 @@ extension AppStore {
     }
 
     /// openHeadlessHud reserves the HUD slot with its spec alone, for a store whose presenter draws and measures the
-    /// panel (agterm-server): no helper command, body file or measured size, so the tree reports no geometry for it.
+    /// panel (agterm-server). The tree reports no geometry until the host measures it.
     /// A live HUD is replaced, and a running program refuses, as `openHud`, including one handed to the presenter.
     @discardableResult public func openHeadlessHud(_ sessionID: UUID, spec: HudSpec, paneIdentity: UUID? = nil) -> Bool {
-        guard let session = session(withID: sessionID), session.remoteOverlays.slot(nil) == nil else { return false }
+        guard session(withID: sessionID)?.remoteOverlays.slot(nil) == nil else { return false }
+        return reserveHud(sessionID, spec: spec, paneIdentity: paneIdentity)
+    }
+
+    func reserveHud(_ sessionID: UUID, spec: HudSpec, paneIdentity: UUID?) -> Bool {
+        guard let session = session(withID: sessionID) else { return false }
         if session.hudActive { closeOverlay(sessionID) }
         guard !session.overlayActive else { return false }
         session.overlayExitCode = nil
@@ -79,7 +85,7 @@ extension AppStore {
         return true
     }
 
-    /// Publishes the session's live HUD to attached viewers. Called once its body is on disk, never before:
+    /// Publishes the session's live HUD to attached viewers. Called after the store accepts the change:
     /// a rejected open or update must not reach a viewer as a panel the origin is not showing.
     public func publishHud(forSession id: UUID, expiresAt: Date?, now: Date = Date()) {
         guard let session = session(withID: id), session.hudActive else { return }
@@ -104,7 +110,12 @@ extension AppStore {
     /// The published HUD as it travels to a viewer, its remaining lifetime sampled at `now`.
     func presentationHud(of session: Session, now: Date) -> PresentationHud? {
         guard session.onHudWithdrawn != nil, let live = session.hudSpec else { return nil }
-        let spec = session.effectiveHudSpec ?? live
+        var spec = session.effectiveHudSpec ?? live
+        // Explicit resizes travel to viewers. A progress reservation belongs to this pane alone.
+        if spec.alignLeading {
+            spec = spec.withSizePercent(session.hudResizedWidthPercent)
+            spec.reservedRows = 0
+        }
         return PresentationHud(spec: spec, pane: session.hudPaneIdentity.map(PresentationPane.identity),
                                generation: session.hudPublishGeneration,
                                remaining: session.hudExpiresAt.map { max(0, $0.timeIntervalSince(now)) })
@@ -121,7 +132,8 @@ extension AppStore {
                                   autoReset: indicator.autoReset ? true : nil,
                                   activePanes: StatusPane.allCases.filter { session.paneActivity[$0] != nil }
                                       .map { session.presentationPane(ofStatus: $0) },
-                                  restored: session.statusRestored ? true : nil)
+                                  restored: session.statusRestored ? true : nil,
+                                  attentionSince: indicator.status.needsAttention ? session.attentionSince?.timeIntervalSince1970 : nil)
     }
 
     /// presentStatusSoundRemotely hands a status sound to the viewer leading the status pane when that pane follows

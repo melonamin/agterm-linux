@@ -2,15 +2,21 @@
 """Regression checks for webrev.py."""
 
 import argparse
+import contextlib
+import fcntl
 import importlib.util
 import io
 import json
 import os
 import re
 import signal
+import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -24,11 +30,21 @@ Anchor = webrev.Anchor
 CSP_META = webrev.CSP_META
 HtmlAnchors = webrev.HtmlAnchors
 PageData = webrev.PageData
+PageRecord = webrev.PageRecord
 ReviewOptions = webrev.ReviewOptions
+# reviews under test must not touch the user's own page records
+_STATE = tempfile.TemporaryDirectory()
+webrev.STATE_DIR = Path(_STATE.name) / "agterm-webrev"
+# run from Codex, every review under test would detach its wait
+os.environ.pop("CODEX_THREAD_ID", None)
 
 
 def done(rc: int = 0, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess([], rc, out, err)
+
+
+def page_reply(outcome: str, **value: str) -> dict:
+    return {"ok": True, "result": {"pageOutcome": {"outcome": outcome, **value}}}
 
 
 def doc_data(page: str) -> dict:
@@ -122,90 +138,123 @@ class TestOutcome(unittest.TestCase):
 
     def test_read_outcome(self) -> None:
         cases = [
-            (0, '{"outcome":"submitted","value":"## a.md:1 ( )\\nx\\n"}', "", ("submitted", "## a.md:1 ( )\nx\n")),
-            (0, '{"outcome":"submitted","value":""}', "", ("submitted", "")),
-            (2, '{"outcome":"dismissed"}', "", ("dismissed", "")),
-            (1, '{"outcome":"pending"}', "", ("pending", "")),
-            (1, "", "error: no such page", ("error", "error: no such page")),
-            (0, '{"outcome":"weird"}', "", ("error", 'unexpected outcome: {"outcome":"weird"}')),
+            (page_reply("submitted", value="## a.md:1 ( )\nx\n"), ("submitted", "## a.md:1 ( )\nx\n")),
+            (page_reply("submitted", value=""), ("submitted", "")),
+            (page_reply("dismissed"), ("dismissed", "")),
+            (page_reply("pending"), ("pending", "")),
+            ({"ok": False, "error": "no such page"}, ("error", "no such page")),
+            (page_reply("weird"), ("error", "unexpected outcome: {'outcome': 'weird'}")),
         ]
-        for rc, out, err, want in cases:
-            with mock.patch.object(webrev, "agtermctl", return_value=done(rc, out, err)):
+        for reply, want in cases:
+            with mock.patch.object(webrev, "control", return_value=reply):
                 self.assertEqual(webrev.read_outcome("id"), want)
 
+    def wait(self, outcomes: list, pane: str, env: dict) -> list:
+        left = iter(outcomes)
+        clock = {"now": 1000.0}
+
+        def ctl(cmd: str, **_: object) -> dict:
+            if cmd == "session.overlay.result":
+                return page_reply(next(left))
+            return {"ok": True, "result": {"events": {"run": "R", "next": 1, "items": []}}}
+
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(webrev, "control", side_effect=ctl), \
+                mock.patch.object(webrev, "agtermctl", return_value=done()) as m, \
+                mock.patch.object(webrev.time, "time", side_effect=lambda: clock["now"]), \
+                mock.patch.object(webrev.time, "sleep", side_effect=lambda n: clock.update(now=clock["now"] + n)):
+            self.assertEqual(webrev.wait_outcome("id", "S", pane), (outcomes[-1], ""))
+        return [c.args for c in m.call_args_list]
+
     def test_wait_outcome_blinks_then_restores(self) -> None:
-        pending = done(1, '{"outcome":"pending"}')
-        submitted = done(0, '{"outcome":"submitted","value":""}')
         cases = (("right", {}, ["--pane", "right"]), ("", {}, []), ("bogus", {}, []),
                  ("right", {"AGTERM_PANE_ID": "P1"}, ["--pane", "right", "--pane-id", "P1"]),
                  ("", {"AGTERM_PANE_ID": "P1"}, ["--pane-id", "P1"]), ("", {"AGTERM_PANE_ID": ""}, []))
         for pane, env, want in cases:
-            with mock.patch.dict(os.environ, env, clear=True), \
-                    mock.patch.object(webrev, "agtermctl", side_effect=[done(), pending, submitted, done()]) as m, \
-                    mock.patch("time.sleep"):
-                self.assertEqual(webrev.wait_outcome("id", "S", pane), ("submitted", ""))
-            calls = [c.args for c in m.call_args_list]
-            self.assertEqual(calls[0], ("session", "status", "blocked", "--blink", "--target", "S", *want))
-            self.assertEqual(calls[-1], ("session", "status", "idle", "--target", "S", *want))
+            self.assertEqual(self.wait(["pending", "submitted"], pane, env),
+                             [("session", "status", "blocked", "--blink", "--target", "S", *want),
+                              ("session", "status", "idle", "--target", "S", *want)])
 
-    def marks(self, rows: list, pane: str, token: str) -> list:
-        """Wait 60 polls while tree returns rows in turn, the last one repeating; return every agtermctl call."""
-        clock = {"now": 100.0}
+    def test_wait_outcome_starts_no_process_while_pending(self) -> None:
+        calls = self.wait(["pending"] * 600 + ["dismissed"], "left", {})
+        self.assertEqual([c[:3] for c in calls], [("session", "status", "blocked"), ("session", "status", "idle")])
+
+    def marks(self, rows: list, pane: str, token: str, event: str) -> tuple:
+        clock = {"now": 1000.0}
         trees = iter(rows)
         last = {"node": rows[0]}
-        results = iter(range(61))
+        marks = []
 
         def ctl(*args: str) -> subprocess.CompletedProcess[str]:
             if args[0] == "tree":
                 last["node"] = next(trees, last["node"])
                 return done(0, "nope" if last["node"] is None else json.dumps({"windows": [{"sessions": [last["node"]]}]}))
-            if args[1] == "overlay":
-                if next(results) == 60:
-                    return done(0, '{"outcome":"submitted","value":""}')
-                return done(1, '{"outcome":"pending"}')
+            if args[2] == "blocked":
+                marks.append(clock["now"] - 1000)
             return done()
 
         env = {"AGTERM_WINDOW_ID": "W1", **({"AGTERM_PANE_ID": token} if token else {})}
+        feed = mock.Mock()
+        feed.latest.side_effect = [event] + [""] * 99 + [""]
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(webrev, "agtermctl", side_effect=ctl) as m, \
-                mock.patch.object(webrev.time, "monotonic", side_effect=lambda: clock["now"]), \
+                mock.patch.object(webrev, "StatusFeed", return_value=feed), \
+                mock.patch.object(webrev, "read_outcome", side_effect=[("pending", "")] * 100 + [("submitted", "")]), \
+                mock.patch.object(webrev.time, "time", side_effect=lambda: clock["now"]), \
                 mock.patch.object(webrev.time, "sleep", side_effect=lambda n: clock.update(now=clock["now"] + n)):
             self.assertEqual(webrev.wait_outcome("id", "S", pane), ("submitted", ""))
-        return [c.args for c in m.call_args_list]
+        return marks, [c.args for c in m.call_args_list]
 
     def test_wait_outcome_keeps_its_mark(self) -> None:
-        row = {"id": "S", "status": "active", "statusChangedAt": 1.0, "statusPane": "left"}
+        row = {"id": "S", "status": "active", "statusChangedAt": 1000.0, "statusPane": "left"}
         right = {**row, "statusPane": "right"}
         unnamed = {k: v for k, v in row.items() if k != "statusPane"}
         # P1 was spawned on the left and now sits on the right
         surfaces = [{"paneID": "P2", "kind": "left"}, {"paneID": "P1", "kind": "right"}]
         cases = (
-            ("active and still", "left", "", [row], True),
-            ("another pane's active", "left", "", [right], False),
-            ("the requested pane's active", "right", "", [right], True),
-            ("no pane in the row means left", "", "", [unnamed], True),
-            ("already blocked", "left", "", [{**row, "status": "blocked"}], False),
-            ("cleared by a visit", "left", "", [{**row, "status": "idle"}], False),
-            ("refreshed by a working turn", "left", "", [{**row, "statusChangedAt": float(i)} for i in range(50)], False),
-            ("no change time", "left", "", [{**row, "statusChangedAt": None}], False),
-            ("unreadable tree", "left", "", [None], False),
-            ("no such row", "left", "", [{**row, "id": "other"}], False),
-            ("a row that is not an object", "left", "", ["row"], False),
-            ("swapped: its own mark is on the right now", "left", "P1", [{**right, "surfaces": surfaces}], True),
-            ("swapped: the other pane's active is on the left now", "left", "P1", [{**row, "surfaces": surfaces}], False),
-            ("a token of a pane that is gone", "left", "P9", [{**row, "surfaces": surfaces}], False),
+            ("active and still", "left", "", "active", [row], [0, 31], 1),
+            ("worked for 12 s, then stopped", "left", "", "active", [{**row, "statusChangedAt": 1012.0}], [0, 42], 2),
+            ("refreshed by a working turn", "left", "", "active", [{**row, "statusChangedAt": 1000.0 + 25 * i} for i in range(1, 9)], [0], 3),
+            ("another pane's active", "left", "", "active", [right], [0], 1),
+            ("the requested pane's active", "right", "", "active", [right], [0, 31], 1),
+            ("no pane in the row means left", "", "", "active", [unnamed], [0, 31], 1),
+            ("already blocked", "left", "", "active", [{**row, "status": "blocked"}], [0], 1),
+            ("cleared by a visit", "left", "", "active", [{**row, "status": "idle"}], [0], 1),
+            ("completed by the ended turn", "left", "", "completed", [{**row, "status": "completed"}], [0, 1], 1),
+            ("another pane's completed", "left", "", "completed", [{**right, "status": "completed"}], [0], 1),
+            ("completed while the active one was timed", "left", "", "active", [{**row, "status": "completed"}], [0, 31], 1),
+            ("no change time", "left", "", "active", [{**row, "statusChangedAt": None}], [0], 1),
+            ("unreadable tree", "left", "", "active", [None], [0], 1),
+            ("no such row", "left", "", "active", [{**row, "id": "other"}], [0], 1),
+            ("a row that is not an object", "left", "", "active", ["row"], [0], 1),
+            ("swapped: its own mark is on the right now", "left", "P1", "active", [{**right, "surfaces": surfaces}], [0, 31], 1),
+            ("swapped: the other pane's active is on the left now", "left", "P1", "active", [{**row, "surfaces": surfaces}], [0], 1),
+            ("a token of a pane that is gone", "left", "P9", "active", [{**row, "surfaces": surfaces}], [0], 1),
         )
-        for name, pane, token, rows, remarked in cases:
+        for name, pane, token, event, rows, want, tree_reads in cases:
             with self.subTest(name):
-                calls = self.marks(rows, pane, token)
-                blocked = [c for c in calls if c[:3] == ("session", "status", "blocked")]
-                self.assertEqual(len(blocked) > 1, remarked)
-                self.assertEqual(set(blocked), {blocked[0]})
-                self.assertIn(("tree", "--json", "--window", "W1"), calls)
+                marks, calls = self.marks(rows, pane, token, event)
+                self.assertEqual(marks, want)
+                self.assertEqual(calls.count(("tree", "--json", "--window", "W1")), tree_reads)
+                self.assertEqual(len({c for c in calls if c[:3] == ("session", "status", "blocked")}), 1)
+
+    def test_wait_outcome_reads_no_tree_for_short_turns(self) -> None:
+        clock = {"now": 1000.0}
+        feed = mock.Mock()
+        feed.latest.side_effect = lambda: {0: "active", 20: "blocked"}.get(int(clock["now"]) % 30, "")
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(webrev, "agtermctl", return_value=done()) as m, \
+                mock.patch.object(webrev, "StatusFeed", return_value=feed), \
+                mock.patch.object(webrev, "read_outcome", side_effect=[("pending", "")] * 300 + [("submitted", "")]), \
+                mock.patch.object(webrev.time, "time", side_effect=lambda: clock["now"]), \
+                mock.patch.object(webrev.time, "sleep", side_effect=lambda n: clock.update(now=clock["now"] + n)):
+            webrev.wait_outcome("id", "S", "left")
+        self.assertEqual([c.args[1] for c in m.call_args_list], ["status", "status"])
 
     def test_wait_outcome_restores_on_interrupt(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True), \
-                mock.patch.object(webrev, "agtermctl", side_effect=[done(), KeyboardInterrupt, done()]) as m, \
+                mock.patch.object(webrev, "control", return_value={"ok": False}), \
+                mock.patch.object(webrev, "read_outcome", side_effect=KeyboardInterrupt), \
+                mock.patch.object(webrev, "agtermctl", return_value=done()) as m, \
                 self.assertRaises(KeyboardInterrupt):
             webrev.wait_outcome("id", "S", "")
         self.assertEqual(m.call_args_list[-1].args, ("session", "status", "idle", "--target", "S"))
@@ -213,13 +262,13 @@ class TestOutcome(unittest.TestCase):
     def test_wait_outcome_restores_on_sigterm(self) -> None:
         before = signal.getsignal(signal.SIGTERM)
 
-        def ctl(*args: str) -> subprocess.CompletedProcess[str]:
-            if args[1] == "overlay":
-                os.kill(os.getpid(), signal.SIGTERM)
-                return done(1, '{"outcome":"pending"}')
-            return done()
+        def read(_: str) -> tuple:
+            os.kill(os.getpid(), signal.SIGTERM)
+            return "pending", ""
 
-        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(webrev, "agtermctl", side_effect=ctl) as m, \
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(webrev, "agtermctl", return_value=done()) as m, \
+                mock.patch.object(webrev, "control", return_value={"ok": False}), \
+                mock.patch.object(webrev, "read_outcome", side_effect=read), \
                 mock.patch("time.sleep"), self.assertRaises(SystemExit) as e:
             webrev.wait_outcome("id", "S", "left")
         self.assertEqual(e.exception.code, 143)
@@ -228,6 +277,61 @@ class TestOutcome(unittest.TestCase):
 
 
 class TestControl(unittest.TestCase):
+    def test_control_exchanges_one_line(self) -> None:
+        for reply, ok in ((b'{"ok":true,"result":{}}\n', True), (b"", False), (b"nope\n", False)):
+            with self.subTest(reply), tempfile.TemporaryDirectory(dir="/tmp") as d, socket.socket(socket.AF_UNIX) as srv:
+                srv.bind(f"{d}/a.sock")
+                srv.listen()
+                srv.settimeout(5)
+                got = []
+
+                def serve(srv: socket.socket = srv, reply: bytes = reply, got: list = got) -> None:
+                    conn, _ = srv.accept()
+                    conn.settimeout(5)
+                    with conn, conn.makefile("rb") as f:
+                        got.append(f.readline())
+                        conn.sendall(reply)
+
+                server = threading.Thread(target=serve, daemon=True)
+                server.start()
+                with mock.patch.dict(os.environ, {"AGTERM_SOCKET": f"{d}/a.sock"}, clear=True):
+                    self.assertEqual(webrev.control("events.read", kinds=["status"])["ok"], ok)
+                server.join(5)
+                self.assertEqual(json.loads(got[0]), {"cmd": "events.read", "args": {"kinds": ["status"]}})
+
+    def test_control_without_agterm(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as d, mock.patch.dict(os.environ, {"AGTERM_STATE_DIR": d}, clear=True):
+            self.assertFalse(webrev.control("tree")["ok"])
+
+    def test_control_socket(self) -> None:
+        mac, linux = "/h/Library/Application Support/agterm/agterm.sock", "/h/.local/state/agterm/agterm.sock"
+        cases = [
+            ("darwin", {}, mac), ("linux", {}, linux),
+            ("darwin", {"XDG_STATE_HOME": "/x"}, mac), ("linux", {"XDG_STATE_HOME": "/x"}, "/x/agterm/agterm.sock"),
+            ("linux", {"XDG_STATE_HOME": "x"}, linux), ("darwin", {"AGTERM_STATE_DIR": ""}, mac),
+            ("linux", {"AGTERM_STATE_DIR": "/s", "XDG_STATE_HOME": "/x"}, "/s/agterm.sock"),
+            ("darwin", {"AGTERM_SOCKET": "", "AGTERM_STATE_DIR": "/s"}, "/s/agterm.sock"),
+            ("darwin", {"AGTERM_SOCKET": "/tmp/a.sock", "AGTERM_STATE_DIR": "/s"}, "/tmp/a.sock"),
+        ]
+        for platform, env, want in cases:
+            with self.subTest(platform=platform, env=env), mock.patch.object(sys, "platform", platform), \
+                    mock.patch.dict(os.environ, {"HOME": "/h", **env}, clear=True):
+                self.assertEqual(webrev.control_socket(), want)
+
+    def test_status_feed(self) -> None:
+        def batch(after: int, *items: tuple, **extra: object) -> dict:
+            events = [{"session": sid, "payload": {"status": status}} for sid, status in items]
+            return {"ok": True, "result": {"events": {"run": "R", "next": after, "items": events}}, **extra}
+
+        replies = [batch(5), batch(6, ("S", "blocked")), batch(8, ("S", "active"), ("other", "idle")), batch(8),
+                   batch(9, ("S", "active"), ("S", "idle")), batch(20, ok=False, error="event cursor expired"),
+                   {"ok": False, "error": "[Errno 61] Connection refused"}, batch(21, ("S", "blocked"))]
+        with mock.patch.object(webrev, "control", side_effect=replies) as m:
+            feed = webrev.StatusFeed("S")
+            self.assertEqual([feed.latest() for _ in replies[1:]], ["blocked", "active", "", "idle", "active", "active", "blocked"])
+        self.assertEqual([c.kwargs.get("after") for c in m.call_args_list], [None, "5", "6", "8", "8", "9", "20", "20"])
+        self.assertEqual(m.call_args_list[1], mock.call("events.read", kinds=["status"], run="R", after="5"))
+
     def test_agtermctl_command(self) -> None:
         cases = [
             ({}, ["agtermctl", "tree", "--json"]),
@@ -422,9 +526,12 @@ class TestReview(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             doc = Path(d) / "a.md"
             doc.write_text("x\n", encoding="utf-8")
+            linked = Path(d) / "linked"
+            linked.write_text("kept", encoding="utf-8")
             for outcome, want in cases:
                 out = Path(d) / "result"
                 out.unlink(missing_ok=True)
+                out.symlink_to(linked)
                 seen = []
 
                 def wait(*_: str, out: Path = out, seen: list = seen, outcome: tuple = outcome) -> tuple[str, str]:
@@ -436,11 +543,11 @@ class TestReview(unittest.TestCase):
                         mock.patch.object(webrev, "wait_outcome", side_effect=wait), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
                     webrev.review(doc, ReviewOptions(output=out))
                 self.assertEqual(seen, ["pending P\n"], outcome)
-                self.assertEqual(out.read_text(), want, outcome)
+                self.assertEqual((out.read_text(), linked.read_text()), (want, "kept"), outcome)
 
     def test_main_usage_errors_exit_1(self) -> None:
         for argv in (["review", "a.md", "--size", "0"], ["review", "a.md", "--size", "abc"], ["review", "a.md", "--bogus"],
-                     ["review", "a.md", "--pane", "top"], ["review"], []):
+                     ["review", "a.md", "--pane", "top"], ["review", "a.md", "--output", ""], ["review"], []):
             with mock.patch.object(sys, "argv", ["webrev.py", *argv]), mock.patch("sys.stderr"), \
                     mock.patch.object(webrev, "review") as m, self.assertRaises(SystemExit) as e:
                 webrev.main()
@@ -459,6 +566,270 @@ class TestReview(unittest.TestCase):
                     mock.patch.object(webrev, "review", return_value=0) as m:
                 self.assertEqual(webrev.main(), 0)
             self.assertEqual(m.call_args.args[1], want)
+
+
+class TestRecovery(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"AGTERM_SESSION_ID": "S", "CLAUDE_CODE_SESSION_ID": "C", "CLAUDE_CODE_ENTRYPOINT": "cli"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def remember(self, page_id: str, claude: str = "C") -> PageRecord:
+        page = self.dir / f"{page_id}.html"
+        page.touch()
+        record = PageRecord("/docs/plan.md", str(page), str(self.dir / f"{page_id}.result"), claude)
+        webrev.remember_page(page_id, record)
+        self.addCleanup(webrev.record_path(page_id).unlink, missing_ok=True)
+        return record
+
+    def test_killed_review_is_picked_up_by_wait(self) -> None:
+        doc = self.dir / "a.md"
+        doc.write_text("x\n", encoding="utf-8")
+        out = self.dir / "result"
+        opened = done(0, json.dumps({"result": {"pageID": "P"}}))
+        with mock.patch.object(webrev, "agtermctl", return_value=opened), mock.patch("sys.stderr"), \
+                mock.patch.object(webrev, "zoom_fit", side_effect=SystemExit(143)), self.assertRaises(SystemExit):
+            webrev.review(doc, ReviewOptions(output=out, fit=True))
+        page_file = Path(webrev.load_record(webrev.record_path("P")).page_file)
+        self.assertEqual((out.read_text(), page_file.exists()), ("pending P\n", True))
+        text = "## a.md:1 ( )\nx\n"
+        for state, answer, code, backup, kept in (("error", "boom", 1, "pending P\n", True), ("submitted", text, 0, text, False)):
+            with mock.patch.object(webrev, "read_outcome", return_value=("pending", "")), \
+                    mock.patch.object(webrev, "wait_outcome", return_value=(state, answer)), \
+                    mock.patch("sys.stdout", io.StringIO()) as stdout, mock.patch("sys.stderr"):
+                self.assertEqual(webrev.wait_again("P"), code)
+            self.assertEqual(stdout.getvalue(), text if code == 0 else "")
+            self.assertEqual((out.read_text(), page_file.exists(), webrev.record_path("P").exists()), (backup, kept, kept))
+
+    def test_wait_reads_an_answered_page_without_marking_the_session(self) -> None:
+        for known in (True, False):
+            if known:
+                self.remember("P")
+            with mock.patch.object(webrev, "control", return_value=page_reply("submitted", value="## x")), \
+                    mock.patch.object(webrev, "agtermctl") as ctl, mock.patch("sys.stdout", io.StringIO()) as stdout:
+                self.assertEqual(webrev.wait_again("P"), 0)
+            self.assertEqual(stdout.getvalue(), "## x")
+            ctl.assert_not_called()
+        self.assertEqual((self.dir / "P.result").read_text(), "## x")
+
+    def test_wait_goes_on_without_a_record(self) -> None:
+        with mock.patch.object(webrev, "read_outcome", return_value=("pending", "")), mock.patch("sys.stderr"), \
+                mock.patch.object(webrev, "wait_outcome", return_value=("submitted", "## x")), \
+                mock.patch("sys.stdout", io.StringIO()) as stdout:
+            self.assertEqual(webrev.wait_again("P"), 0)
+        self.assertEqual(stdout.getvalue(), "## x")
+
+    def test_answer_is_printed_when_the_backup_cannot_be_written(self) -> None:
+        doc = self.dir / "a.md"
+        doc.write_text("x\n", encoding="utf-8")
+        opened = done(0, json.dumps({"result": {"pageID": "P"}}))
+        with mock.patch.object(webrev, "agtermctl", return_value=opened), \
+                mock.patch.object(webrev, "wait_outcome", return_value=("submitted", "## x")), \
+                mock.patch("sys.stdout", io.StringIO()) as stdout, mock.patch("sys.stderr", io.StringIO()) as err:
+            self.assertEqual(webrev.review(doc, ReviewOptions(output=self.dir / "gone" / "result")), 0)
+        self.assertEqual(stdout.getvalue(), "## x")
+        self.assertEqual(err.getvalue().count("could not write"), 2)
+
+    def test_result_closes_only_a_finished_page(self) -> None:
+        for reply, kept, backup in ((page_reply("pending"), True, None), ({"ok": False, "error": "boom"}, True, None),
+                                    ({"ok": False, "error": "no such page"}, False, None),
+                                    (page_reply("dismissed"), False, "dismissed\n")):
+            self.remember("P")
+            with mock.patch.object(webrev, "control", return_value=reply), mock.patch("sys.stderr"):
+                webrev.result("P")
+            out = self.dir / "P.result"
+            self.assertEqual((webrev.record_path("P").exists(), (self.dir / "P.html").exists(),
+                              out.read_text() if out.exists() else None), (kept, kept, backup), reply)
+
+    def test_unwritable_record_does_not_stop_the_review(self) -> None:
+        sealed = self.dir / "sealed"
+        sealed.mkdir(mode=0o500)
+        with mock.patch.object(webrev, "STATE_DIR", sealed), mock.patch("sys.stderr", io.StringIO()) as err, \
+                mock.patch.object(webrev, "wait_outcome", return_value=("submitted", "")), mock.patch("sys.stdout"):
+            self.assertEqual(webrev.finish("P", "S", "", self.remember("P")), 0)
+        self.assertIn("could not record the page", err.getvalue())
+
+    def test_old_records_go(self) -> None:
+        self.remember("old")
+        past = time.time() - webrev.RECORD_MAX_AGE_SECONDS - 60
+        os.utime(webrev.record_path("old"), (past, past))
+        self.remember("other", claude="D")
+        self.remember("shell", claude="")
+        self.assertFalse(webrev.record_path("old").exists())
+        self.remember("again", claude="D")
+        self.remember("shell2", claude="")
+        self.assertEqual([webrev.record_path(p).exists() for p in ("other", "again", "shell", "shell2")], [False, True, True, True])
+
+    def hook(self, event: str, reply: dict) -> tuple[int, str]:
+        with mock.patch.object(sys, "argv", ["webrev.py", "claude-hook"]), mock.patch("sys.stdin", io.StringIO(event)), \
+                mock.patch.object(webrev, "control", return_value=reply), mock.patch("sys.stderr", io.StringIO()) as err:
+            return webrev.main(), err.getvalue()
+
+    def test_hook_reports_each_outcome(self) -> None:
+        resumed = json.dumps({"source": "resume", "session_id": "C"})
+        cases = (("answered", page_reply("submitted", value="## secret: no such page"), True, True),
+                 ("still open", page_reply("pending"), True, True),
+                 ("dismissed", page_reply("dismissed"), False, False),
+                 ("gone", {"ok": False, "error": "no such page"}, False, False),
+                 ("unreadable", {"ok": False, "error": "no socket"}, True, True))
+        for name, reply, waits, kept in cases:
+            with self.subTest(name):
+                self.remember("P")
+                code, err = self.hook(resumed, reply)
+                self.assertEqual(code, 2)
+                self.assertIn("/docs/plan.md (page P)", err)
+                self.assertNotIn("secret", err)
+                self.assertEqual("wait P`" in err, waits)
+                self.assertEqual(webrev.record_path("P").exists(), kept)
+
+    def test_hook_stays_quiet(self) -> None:
+        self.remember("P")
+        self.remember("other", claude="D")
+        self.remember("shell", claude="")
+        pending = page_reply("pending")
+        for event in ({"source": "compact", "session_id": "C"}, {"source": "startup", "session_id": "C"},
+                      {"source": "resume", "session_id": "E"}, {"source": "resume"}):
+            self.assertEqual(self.hook(json.dumps(event), pending), (0, ""), event)
+        resumed = json.dumps({"source": "resume", "session_id": "C"})
+        for name, value in (("AGTERM_SESSION_ID", ""), ("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")):
+            with mock.patch.dict(os.environ, {name: value}):
+                self.assertEqual(self.hook(resumed, pending), (0, ""), name)
+        self.assertEqual(self.hook("not json", pending)[0], 1)
+        self.assertNotIn("page other", self.hook(resumed, pending)[1])
+
+
+class TestCodexWake(unittest.TestCase):
+    RECORD = PageRecord("/docs/plan.md", "/tmp/p.html", "/tmp/dir/result", "")
+
+    def test_codex_thread(self) -> None:
+        for env, want in (({}, ""), ({"CODEX_THREAD_ID": "T"}, "T"),
+                          ({"CODEX_THREAD_ID": "T", "CLAUDE_CODE_SESSION_ID": "C"}, "")):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(webrev.codex_thread(), want, env)
+
+    def test_shared_server_is_refused(self) -> None:
+        """Commands of Codex's shared server carry another pane's AGTERM_SESSION_ID, so the page opened over that session."""
+        for command, shared in (("codex -c features.code_mode_host=true app-server --listen unix://", True),
+                                ("/opt/codex/bin/codex app-server --listen unix:// --managed-daemon", True),
+                                ("codex --no-daemon", False), ("codex --no-daemon explain app-server", False)):
+            table = f"{os.getppid()} 50 /bin/zsh -lc webrev.py\n   50     1 {command}\n    1     0 /sbin/launchd\n"
+            with self.subTest(command), mock.patch.object(webrev.subprocess, "run", return_value=done(0, table)):
+                self.assertEqual(webrev.on_shared_codex(), shared)
+        env = {"AGTERM_SESSION_ID": "S", "CODEX_THREAD_ID": "T"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(webrev, "on_shared_codex", return_value=True), \
+                mock.patch.object(webrev, "read_outcome", return_value=("pending", "")), mock.patch("sys.stderr"), \
+                mock.patch.object(webrev, "agtermctl") as ctl, mock.patch.object(webrev, "detach_codex_wait") as detach:
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+            self.assertEqual(webrev.review(Path("a.md"), ReviewOptions()), 1)
+            self.assertEqual(webrev.wait_again("P"), 1)
+        ctl.assert_not_called()
+        detach.assert_not_called()
+
+    def test_a_failed_wait_reaches_the_thread(self) -> None:
+        for outcome in ({"return_value": 1}, {"side_effect": OSError("agtermctl is gone")}):
+            with mock.patch.object(webrev, "finish", **outcome), mock.patch.object(webrev, "wake_codex") as wake, \
+                    contextlib.suppress(OSError):
+                webrev.codex_wait("P", "T", self.RECORD)
+            for command in ("result P`", "wait P`"):
+                self.assertIn(command, wake.call_args.args[2], outcome)
+
+    def test_a_second_waiter_leaves_the_message_to_the_first(self) -> None:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(webrev, "STATE_DIR", Path(d)), \
+                mock.patch.object(webrev, "finish", return_value=0), mock.patch.object(webrev, "wake_codex") as wake:
+            with (Path(d) / "P.T.lock").open("a") as first:
+                fcntl.flock(first, fcntl.LOCK_EX)
+                webrev.codex_wait("P", "T", self.RECORD)
+                wake.assert_not_called()
+                webrev.codex_wait("P", "another thread", self.RECORD)
+                self.assertEqual(wake.call_count, 1)
+            webrev.codex_wait("P", "T", self.RECORD)
+            self.assertEqual(wake.call_count, 2)
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+    def test_answer_is_saved_without_a_state_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(webrev.subprocess, "Popen") as popen, mock.patch("sys.stderr"), \
+                mock.patch("sys.stdout"), mock.patch.object(webrev, "wait_outcome", return_value=("submitted", "## note")), \
+                mock.patch.object(webrev, "wake_codex") as wake:
+            page, backup = Path(d) / "p.html", Path(d) / "result"
+            page.touch()
+            with mock.patch.object(webrev, "STATE_DIR", page / "state"):
+                self.assertEqual(webrev.detach_codex_wait("P", "T", PageRecord("/docs/plan.md", str(page), str(backup), "")), 3)
+                with mock.patch.object(sys, "argv", popen.call_args.args[0][1:]):
+                    self.assertEqual(webrev.main(), 0)
+            self.assertEqual(backup.read_text(), "## note")
+            self.assertFalse(page.exists())
+        wake.assert_called_once()
+
+    def test_message_names_the_backup_and_the_command(self) -> None:
+        self.assertIn(self.RECORD.output, webrev.codex_message("P", self.RECORD, 0))
+        for record in (self.RECORD, PageRecord("", "", "", "")):
+            self.assertIn("result P`", webrev.codex_message("P", record, 0))
+
+    def test_failed_queue_is_retried_then_notified(self) -> None:
+        for codes, notified in (([0], 0), ([1, 0], 0), ([1, 1, 1], 2)):
+            with mock.patch.object(webrev.subprocess, "run", side_effect=[done(c, "", "boom") for c in codes]) as run, \
+                    mock.patch.object(webrev, "agtermctl", side_effect=[done(1, "", "no such session"), done()]) as ctl, \
+                    mock.patch.object(webrev.time, "sleep"), mock.patch("sys.stderr") as err:
+                err.write.side_effect = OSError("disk full")
+                webrev.wake_codex("P", "T", "msg")
+            self.assertEqual((run.call_count, ctl.call_count), (len(codes), notified))
+        self.assertEqual(["--target" in c.args for c in ctl.call_args_list], [True, False])
+
+    def test_review_returns_and_the_answer_is_queued(self) -> None:
+        """The script against stub CLIs and socket: it exits 3 while the page is open and queues once it is answered."""
+        for answer, backup in (("submitted", "## note"), ("dismissed", "dismissed\n")):
+            answered = threading.Event()
+
+            class Agterm(socketserver.StreamRequestHandler):
+                def handle(self, answer: str = answer, answered: threading.Event = answered) -> None:
+                    reply = {"ok": True, "result": {"events": {"run": "R", "next": 1, "items": []}}}
+                    if json.loads(self.rfile.readline())["cmd"] == "session.overlay.result":
+                        reply = page_reply(answer, value="## note") if answered.is_set() else page_reply("pending")
+                    self.wfile.write(json.dumps(reply).encode() + b"\n")
+
+            # macOS keeps the default temporary directory too deep for a socket path
+            with self.subTest(answer), tempfile.TemporaryDirectory(dir="/tmp") as d, \
+                    socketserver.ThreadingUnixStreamServer(f"{d}/a.sock", Agterm) as server, contextlib.ExitStack() as stack:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                stack.callback(server.shutdown)
+                tmp = Path(d)
+                (tmp / "agtermctl").write_text("""#!/bin/sh
+case "$*" in
+  *"overlay open"*) echo '{"result": {"pageID": "P"}}' ;;
+esac
+""", encoding="utf-8")
+                (tmp / "codex").write_text(f"""#!/bin/sh
+printf '%s\\n' "$@" > "{tmp}/queued.tmp" && mv "{tmp}/queued.tmp" "{tmp}/queued"
+""", encoding="utf-8")
+                # the real one shows a shared server when the tests themselves run under it
+                (tmp / "ps").write_text("#!/bin/sh\n", encoding="utf-8")
+                for stub in ("agtermctl", "codex", "ps"):
+                    (tmp / stub).chmod(0o755)
+                (tmp / "a.md").write_text("x\n", encoding="utf-8")
+                env = {k: v for k, v in os.environ.items() if not k.startswith(("AGTERM", "CLAUDE"))}
+                env.update(PATH=f"{tmp}:{env['PATH']}", HOME=f"{d}/home", TMPDIR=d, AGTERM_SESSION_ID="S", CODEX_THREAD_ID="T",
+                           AGTERMCTL="./agtermctl", AGTERM_SOCKET=f"{d}/a.sock")
+                res = subprocess.run([sys.executable, webrev.__file__, "review", str(tmp / "a.md"), "--output", str(tmp / "result")],
+                                     env=env, cwd=d, capture_output=True, text=True, timeout=20, check=False)
+                try:
+                    self.assertEqual((res.returncode, res.stdout), (3, ""), res.stderr)
+                    self.assertIn("webrev: page P", res.stderr)
+                    self.assertEqual((tmp / "result").read_text(), "pending P\n")
+                    self.assertFalse((tmp / "queued").exists())
+                finally:
+                    answered.set()
+                deadline = time.monotonic() + 15
+                while not (tmp / "queued").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                queued = (tmp / "queued").read_text()
+                self.assertTrue(queued.startswith("queue\n--thread\nT\n--message\n[webrev] "), queued)
+                self.assertIn(f"page P ({(tmp / 'a.md').resolve()})", queued)
+                self.assertEqual("result P`" in queued, answer == "submitted")
+                self.assertNotIn("## note", queued)
+                self.assertEqual((tmp / "result").read_text(), backup)
 
 
 class TestNotes(unittest.TestCase):
@@ -556,26 +927,31 @@ class TestNotes(unittest.TestCase):
 
     def test_render_with_notes(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "a.md").write_text("x\ny\n", encoding="utf-8")
-            (Path(d) / "n.json").write_text(json.dumps([{"kind": "remark", "text": "hm", "lines": "2"}]), encoding="utf-8")
-            out = Path(d) / "page.html"
-            webrev.render(Path(d) / "a.md", out, notes=Path(d) / "n.json")
-            got = doc_data(out.read_text(encoding="utf-8"))["agent_notes"]
-            self.assertEqual([(n["id"], n["lines"]) for n in got], [("A1", [2, 2])])
+            a = Path(d) / "a.png"
+            a.write_bytes(b"png-bytes")
+            (Path(d) / "b.jpg").write_bytes(b"jpg-bytes")
+            (Path(d) / "secret.txt").write_text("s", encoding="utf-8")
+            notes = [{"kind": "remark", "lines": "2", "text": f"[one]({a}), ![two](b.jpg \"t\"), [again]({a})"},
+                     {"kind": "question", "lines": None, "text": "[web](https://x.test/c.png) [gone](gone.png) [txt](secret.txt)",
+                      "options": [{"label": "x", "description": "[pic](./b.jpg)"}]}]
+            (Path(d) / "n.json").write_text(json.dumps(notes), encoding="utf-8")
+            jpg = "data:image/jpeg;base64,anBnLWJ5dGVz"
+            for name, write in (("doc.md", webrev.render), ("doc.html", webrev.render_html)):
+                (Path(d) / name).write_text("<p>x</p>\n<p>y</p>\n", encoding="utf-8")
+                write(Path(d) / name, Path(d) / "page.html", notes=Path(d) / "n.json")
+                data = doc_data((Path(d) / "page.html").read_text(encoding="utf-8"))
+                self.assertEqual([(n["id"], n["lines"]) for n in data["agent_notes"]], [("A1", [2, 2]), ("A2", [])])
+                self.assertEqual(data["pictures"], {str(a): "data:image/png;base64,cG5nLWJ5dGVz", "b.jpg": jpg, "./b.jpg": jpg}, name)
 
-    def test_main_notes_args(self) -> None:
-        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.md", "--notes", "n.json"]), \
-                mock.patch.object(webrev, "review", return_value=0) as m:
-            self.assertEqual(webrev.main(), 0)
-        self.assertEqual(m.call_args.args[1], ReviewOptions(notes=Path("n.json")))
-        with mock.patch.object(sys, "argv", ["webrev.py", "render", "a.md", "out.html", "--notes", "n.json"]), \
-                mock.patch.object(webrev, "render") as m:
-            self.assertEqual(webrev.main(), 0)
-        self.assertEqual(m.call_args.args, (Path("a.md"), Path("out.html"), "", Path("n.json")))
-        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.md", "--notes", "n.json", "--fit"]), \
-                mock.patch.object(webrev, "review", return_value=0) as m:
-            self.assertEqual(webrev.main(), 0)
-        self.assertEqual(m.call_args.args[1], ReviewOptions(fit=True, notes=Path("n.json")))
+    def test_note_pictures_takes_every_link_form(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("my shot.png", "shot(1).png", "a.png"):
+                (Path(d) / name).write_bytes(b"png-bytes")
+            for text, ref in (("[x](<my shot.png>)", "my shot.png"), ("![x](my%20shot.png)", "my%20shot.png"),
+                              ("[x](shot(1).png), more", "shot(1).png"), (r"[x](shot\(1\).png)", "shot(1).png"), ("(see [x](a.png))", "a.png"),
+                              ("[x][1]\n\n[1]: a.png", "a.png"), ("[x]( a.png )", "a.png")):
+                got = webrev.note_pictures([webrev.AgentNote("A1", "remark", text, [])], Path(d))
+                self.assertEqual(got, {ref: "data:image/png;base64,cG5nLWJ5dGVz"}, text)
 
     def test_review_with_notes_passes_json_result(self) -> None:
         result = '{"path": "a.md", "notes": [], "replies": [{"id": "A1", "lines": "1", "picks": [], "text": "ok"}]}'
@@ -598,8 +974,7 @@ class TestNotes(unittest.TestCase):
     def test_result_passes_json_result(self) -> None:
         value = '{"path": "a.md", "notes": [], "replies": []}'
         out = io.StringIO()
-        reply = done(0, json.dumps({"outcome": "submitted", "value": value}))
-        with mock.patch.object(webrev, "agtermctl", return_value=reply), mock.patch("sys.stdout", out):
+        with mock.patch.object(webrev, "control", return_value=page_reply("submitted", value=value)), mock.patch("sys.stdout", out):
             self.assertEqual(webrev.result("P"), 0)
         self.assertEqual(out.getvalue(), value)
 
@@ -848,16 +1223,7 @@ class TestRender(unittest.TestCase):
                 m.assert_not_called()
             self.assertFalse((Path(d) / "out.html").exists())
 
-    def test_main_render_args(self) -> None:
-        with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.html", "--render"]), \
-                mock.patch.object(webrev, "review", return_value=0) as m:
-            self.assertEqual(webrev.main(), 0)
-        self.assertEqual(m.call_args.args, (Path("a.html"), ReviewOptions(render=True)))
-        with mock.patch.object(sys, "argv", ["webrev.py", "render", "a.html", "out.html", "--render"]), \
-                mock.patch.object(webrev, "render_html") as m, mock.patch.object(webrev, "render") as legacy:
-            self.assertEqual(webrev.main(), 0)
-        self.assertEqual(m.call_args.args, (Path("a.html"), Path("out.html"), "", None))
-        legacy.assert_not_called()
+    def test_main_refuses_render_with_fit(self) -> None:
         with mock.patch.object(sys, "argv", ["webrev.py", "review", "a.html", "--render", "--fit"]), \
                 mock.patch("sys.stderr"), mock.patch.object(webrev, "review") as m:
             self.assertEqual(webrev.main(), 1)

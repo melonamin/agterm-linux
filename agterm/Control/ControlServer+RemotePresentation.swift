@@ -33,7 +33,7 @@ extension ControlServer {
                                               firstFrameAfter: transport == nil ? Self.sshLoginWait : nil)
         remoteClients[id] = client
         renewOpenerConnection(id)
-        // a row back from Undo keeps the flag its old stream set; a new stream follows nothing before its snapshot
+        // a new stream follows nothing before its snapshot
         library.store(forSession: id)?.setFollowsCompanions(false, forSession: id)
         library.store(forSession: id)?.onOriginFrame = { [weak self] session, body in
             MainActor.assumeIsolated { self?.sendToOrigin(body, forSession: session) ?? false }
@@ -98,6 +98,14 @@ extension ControlServer {
         RemoteEndBook.shared.resolved(session: id)
     }
 
+    /// originSessionEnded closes the replicas of row `id`, whose origin removed the session for good.
+    func originSessionEnded(_ id: UUID) {
+        stopRemotePresentation(id)
+        RemoteEndBook.shared.clear(session: id)
+        guard let store = library.store(forSession: id) else { return }
+        agtermApp.closeEndedRemoteRow(store: store, sessionID: id)
+    }
+
     func stopRemotePresentation(_ id: UUID) {
         // nothing will answer a pending ping now, so its notice shows
         resolveRemoteEnd(id)
@@ -111,7 +119,7 @@ extension ControlServer {
     func stopRemotePresentations() {
         for client in remoteClients.values { client.stop() }
         remoteClients.removeAll()
-        for id in Array(remoteConnectionIDs.keys) { endOpenerConnection(id) }
+        for id in Array(remoteConnectionIDs.keys) { endOpenerConnection(id, quietly: true) }
         companionFollow.rows.removeAll()
         linkForwards.stopAll()
         remoteTick?.cancel()
@@ -122,7 +130,10 @@ extension ControlServer {
     /// it back without passing through the attach, so the client follows the row and not the attach.
     func remoteRowVisibilityChanged(_ session: Session, shown: Bool) {
         if shown {
-            startRemotePresentation(for: session)
+            // an unchecked page's stream starts with the page, whose binding replaces the state a stream reported
+            if session.content != .page || !session.awaitsOriginCheck { startRemotePresentation(for: session) }
+            // a check that ended while the row was closed never settled it
+            if session.awaitsOriginCheck, let host = session.remoteHost { startRestoredOriginCheck(host) }
         } else {
             stopRemotePresentation(session.id)
         }
@@ -171,6 +182,7 @@ extension ControlServer {
                 self?.companionStreamChanged(connection, forSession: id)
                 self?.library.store(forSession: id)?.setRemoteConnection(connection, forSession: id)
                 self?.library.store(forSession: id)?.setRemoteStreamPaused(connection.pausesStream, forSession: id)
+                if connection != .connecting { self?.settleWaitingPanes(of: id) }
             },
             context: { [weak self] context in
                 self?.library.store(forSession: id)?.applyRemoteContext(context, forSession: id)
@@ -192,7 +204,7 @@ extension ControlServer {
             sound: { [weak self] sound in self?.playRemoteSound(sound, forSession: id) },
             layout: { [weak self] layout in
                 guard let self, let store = library.store(forSession: id) else { return }
-                agtermApp.applyRemoteLayout(layout, store: store, sessionID: id, library: library, attach: self)
+                applyOriginLayout(layout, to: id, in: store)
             },
             pageRequest: { [weak self] page in
                 guard let self else { return "no such session" }
@@ -203,6 +215,7 @@ extension ControlServer {
             respawns: { [weak self] respawns, seed in self?.applyRemoteRespawns(respawns, seed: seed, forSession: id) },
             linkRefused: { [weak self] reason in self?.refuseRemoteLinkClick(reason, session: id) },
             linkClickRefused: { [weak self] click in self?.remoteOpeners.finish(click) },
+            linkSaveRefused: { [weak self] click, reason in self?.refuseSave(click, reason) ?? false },
             linkSnapshot: { [weak self] snapshot in self?.receiveLinkSnapshot(snapshot, forSession: id) },
             message: { [weak self] message in self?.library.store(forSession: id)?.emitRemoteMessage(message, forSession: id) },
             mail: { [weak self] mail in self?.library.store(forSession: id)?.applyRemoteMail(mail, forSession: id) },
@@ -222,15 +235,10 @@ extension ControlServer {
                 return store.originPanes(panes.filter { paneViewed(session, pane: $0) }, of: session)
             },
             inUse: { [weak self] in self?.macInUse() },
-            ended: { [weak self] in
-                guard let self else { return }
-                stopRemotePresentation(id)
-                RemoteEndBook.shared.clear(session: id)
-                guard let store = library.store(forSession: id) else { return }
-                agtermApp.closeEndedRemoteRow(store: store, sessionID: id, library: library)
-            },
+            ended: { [weak self] in self?.originSessionEnded(id) },
             acked: { [weak self] in self?.resolveRemoteEnd(id) },
             renamed: { [weak self] name in self?.library.store(forSession: id)?.applyAcceptedRename(name, forSession: id) },
+            statusSince: { [weak self] stamp in self?.library.store(forSession: id)?.applyRemoteStatusSince(stamp, forSession: id) },
             warn: { reason in
                 remoteLogger.warning("presentation stream for \(id, privacy: .public): \(reason, privacy: .public)")
             })
@@ -324,7 +332,7 @@ extension ControlServer {
                            backgroundColor: hud.spec.backgroundColor, textColor: hud.spec.textColor,
                            sizePercent: hud.spec.sizePercent, position: hud.spec.position,
                            hideAfter: hud.remaining, markdown: hud.spec.markdown, fontSize: hud.spec.fontSize,
-                           sticky: hud.spec.sticky, frame: hud.spec.frame)
+                           sticky: hud.spec.sticky, frame: hud.spec.frame, alignLeading: hud.spec.alignLeading)
         // resolved the same way for an open and an update: `hud.update` accepts a pane the deck does not
         // lay out, which would move a panel already shown session-wide onto a hidden pane and unmount it
         let pane = store.localPane(hud.pane, in: session).flatMap { session.rendersPane($0) ? $0 : nil }

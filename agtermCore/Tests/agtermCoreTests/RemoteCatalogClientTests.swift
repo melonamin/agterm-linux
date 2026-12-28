@@ -10,6 +10,7 @@ final class RemoteCatalogClientTests {
     private let transport = Transport()
     private let mirror: RemoteCatalogMirror
     private var answers: [(Int32, String)] = []
+    private var connectionUp = true
     private var ran: [[String]] = []
     private static let versions = CatalogVersions(server: "1.2.3", protocolVersion: 1, catalog: 1)
 
@@ -116,14 +117,13 @@ final class RemoteCatalogClientTests {
     @Test func aGapWithTheSharedConnectionGoneWaitsForThePoolAndARefusalWaitsForReconnect() async throws {
         let root = directory.appendingPathComponent("ssh").path
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
-        var up = true
         var checks = 0
-        let pool = SshConnectionPool(host: "box", root: root, key: "w") { argv in
+        let pool = SshConnectionPool(host: "box", root: root, key: "w") { [self] argv in
             if argv.contains("check") {
                 checks += 1
-                return up ? 0 : 255
+                return connectionUp ? 0 : 255
             }
-            if up { return 0 }
+            if connectionUp { return 0 }
             let path = argv.joined(separator: " ").components(separatedBy: "ControlPath=").last?
                 .components(separatedBy: CharacterSet(charactersIn: " '")).first ?? ""
             try? "agent refused operation\nuser@box: Permission denied (publickey).\n".write(toFile: path + ".log", atomically: true, encoding: .utf8)
@@ -139,7 +139,7 @@ final class RemoteCatalogClientTests {
         let first = try #require(transport.links.first)
         try first.deliver(.snapshot(snapshot()))
 
-        up = false
+        connectionUp = false
         try first.deliver(.delta(epoch: "e1", rev: 5, change: .workspaceOrder([])))
         for _ in 0..<200 { await Task.yield() }
         let pausedChecks = checks
@@ -149,13 +149,31 @@ final class RemoteCatalogClientTests {
         #expect(store.catalogPaused)
         #expect(checks == pausedChecks)
 
-        up = true
+        connectionUp = true
         answers = [(0, versionReply(Self.versions))]
         pool.resume()
         client.reconnect()
         for _ in 0..<200 { await Task.yield() }
         #expect(!store.catalogPaused)
         #expect(transport.links.count == 2)
+    }
+
+    // regression: a catalog master lost while the version probe ran left the subscription to log in on its own
+    @Test func aFirstConnectWhoseSharedConnectionDiesDuringTheProbeOpensNoStream() async throws {
+        let root = directory.appendingPathComponent("ssh").path
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        var up = true
+        let pool = SshConnectionPool(host: "box", root: root, key: "w") { argv in argv.contains("check") && up ? 0 : 255 }
+        let mirror = RemoteCatalogMirror(host: "box", store: store, effects: effects, viewState: RemoteWindowViewState(), pool: pool)
+        let client = RemoteCatalogClient(mirror: mirror, transport: transport, runner: { [unowned self] _ in
+            up = false
+            return (0, versionReply(Self.versions))
+        }, pool: pool, sleep: { _ in })
+
+        await client.connect()
+        client.stop()
+
+        #expect(transport.links.isEmpty)
     }
 
     @Test func aGapSubscribesAgainOnAFreshStream() async throws {

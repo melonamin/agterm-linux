@@ -59,7 +59,8 @@ struct SessionCloseCommandsTests {
         (.split(session: "s", mode: "on", axis: "horizontal"),
          ControlRequest(cmd: .sessionSplit, target: "s", args: ControlArgs(mode: "on", axis: "horizontal"))),
         (.split(session: "s", mode: "off", axis: nil), ControlRequest(cmd: .sessionSplit, target: "s", args: ControlArgs(mode: "off"))),
-        (.closeSplit(session: "s"), ControlRequest(cmd: .sessionSplitClose, target: "s")),
+        (.closeSplit(session: "s", paneID: "p"),
+         ControlRequest(cmd: .sessionSplitClosePane, target: "s", args: ControlArgs(paneID: "p"))),
         (.scratch(session: "s", mode: "on", command: "-x"),
          ControlRequest(cmd: .sessionScratch, target: "s", args: ControlArgs(mode: "on", command: "-x"))),
         (.scratch(session: "s", mode: "toggle", command: nil), ControlRequest(cmd: .sessionScratch, target: "s", args: ControlArgs(mode: "toggle"))),
@@ -73,6 +74,14 @@ struct SessionCloseCommandsTests {
 
         #expect(parsed == expected)
         #expect(parsed.cmd == forward.command)
+    }
+
+    @Test(arguments: ["on", "off", "toggle"])
+    func anAttachedSplitAsksItsOriginToKeepTheFocus(mode: String) throws {
+        let forward = AttachedForward.split(session: "s", mode: mode, axis: nil)
+
+        #expect(forward.attachesPane)
+        #expect(try request(forward.originArgv + ["--attach-pending"]).args?.attachPending == true)
     }
 }
 

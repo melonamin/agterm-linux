@@ -41,6 +41,9 @@ packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
     exactVersion: 2.9.6
+  SwiftHighlight:
+    url: https://github.com/CreatureSurvive/SwiftHighlight
+    exactVersion: 1.0.0
 
 targets:
   agterm:
@@ -57,8 +60,8 @@ targets:
           - "Resources/terminfo"
           - "Resources/zmx"
           - "Resources/agent-status"
-          - "Resources/hud"
           - "Resources/markdown"
+          - "Resources/review"
           # committed SOURCE for agterm's own bundled theme(s); setup.sh stages it
           # into Resources/ghostty/themes (above), so the source dir itself must not
           # be pulled into the project tree or the app bundle.
@@ -88,15 +91,13 @@ targets:
       - path: agterm/Resources/agent-status
         type: folder
         buildPhase: resources
-      # The session.hud panel painter. Folder reference (not the default "group") so hud.sh keeps its
-      # exec bit. Lands at Contents/Resources/hud — ControlServer.helperCommand() resolves it there and
-      # shell-escapes it into the overlay command.
-      - path: agterm/Resources/hud
-        type: folder
-        buildPhase: resources
       # The markdown page renderer and stylesheet, with the vendored libraries' LICENSE files, which a group
       # would drop for having no extension. Lands at Contents/Resources/markdown; MarkdownAssets reads it.
       - path: agterm/Resources/markdown
+        type: folder
+        buildPhase: resources
+      # The review page's scripts and stylesheet, read by the same MarkdownAssets.
+      - path: agterm/Resources/review
         type: folder
         buildPhase: resources
       # Agent skill package (SKILL.md + reference.md + examples.md + cookbook.md + troubleshooting.md
@@ -163,6 +164,7 @@ targets:
           # scripts/with-helper-prebuild.sh must build the same way.
           config=release
           [ "$CONFIGURATION" = Debug ] && config=debug
+          config="${AGTERM_HELPER_CONFIG:-$config}"
           helper=(--package-path "$core" --scratch-path "$core/.build/helpers" -c "$config")
           [ "${AGTERM_HELPER_HASHING:-}" = 1 ] && helper+=(-Xswiftc -enable-incremental-file-hashing)
           swift build "${helper[@]}" --product agtermctl
@@ -208,6 +210,7 @@ targets:
       - package: agtermCore
         product: AgtermResponsibility
       - package: Sparkle
+      - package: SwiftHighlight
       - sdk: AppKit.framework
       # libghostty calls Text Input Source Services (TISCopyCurrentKeyboard…)
       # which live in Carbon; required to link the prebuilt xcframework.

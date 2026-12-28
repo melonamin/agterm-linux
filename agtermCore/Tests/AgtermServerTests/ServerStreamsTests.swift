@@ -79,6 +79,8 @@ struct ServerStreamsTests {
             var bytes: [UInt8] = []
             var byte: UInt8 = 0
             var reason = "end of stream"
+            var decoded = 0
+            var sawHello = false
             while true {
                 let count = read(fd, &byte, 1)
                 if count < 0, errno == EINTR { continue }
@@ -90,10 +92,17 @@ struct ServerStreamsTests {
                     bytes.append(byte)
                     continue
                 }
-                guard let frame = try? PresentationCodec.decode(Data(bytes)) else {
-                    reason = "undecodable frame"
+                let frame: PresentationFrame
+                do {
+                    frame = try PresentationCodec.decode(Data(bytes))
+                } catch {
+                    let start = String(decoding: bytes.prefix(160), as: UTF8.self)
+                    reason = "undecodable frame after \(decoded) frames (hello \(sawHello ? "seen" : "not seen")), "
+                        + "\(bytes.count) bytes: \(error); starts \(start.debugDescription)"
                     break
                 }
+                decoded += 1
+                if case .hello = frame.body { sawHello = true }
                 bytes.removeAll()
                 if frame.body == .ping { try? send(.ack) }
                 state.withLock {
@@ -166,7 +175,7 @@ struct ServerStreamsTests {
         let viewer = Viewer(fd: fds[1])
         try viewer.send(.hello(PresentationHello(version: PresentationCodec.version, kinds: kinds, mode: mode)))
         let snapshot = await offPool { viewer.first { if case .snapshot = $0 { true } else { false } } }
-        #expect(snapshot != nil)
+        #expect(snapshot != nil, "\(viewer.missed ?? "")")
         return viewer
     }
 
@@ -477,7 +486,7 @@ struct ServerStreamsTests {
         defer { older.disconnect() }
 
         #expect(session.remoteOverlays.slot(nil)?.owner == nil)
-        #expect(harness.actions.closeSessionOverlay(session.id.uuidString, window: nil, pane: nil).ok)
+        #expect(await harness.actions.closeSessionOverlay(session.id.uuidString, window: nil, pane: nil).ok)
         #expect(harness.actions.openSessionOverlay(session.id.uuidString, window: nil, options: options)
             == ControlResponse(ok: false, error: OverlayHtmlError.logRemote))
     }
@@ -520,9 +529,76 @@ struct ServerStreamsTests {
         #expect(session.remoteOverlays.slot(nil)?.page?.overlay.clicked == true)
     }
 
+    @Test func aClickToSaveIsOfferedItsFileWhateverItsSizeOrTypeAndNeverAPage() async throws {
+        let session = try clickSession()
+        let viewer = try await presenter(for: session)
+        defer { viewer.disconnect() }
+        let size = MarkdownPage.maxBytes + 1
+        _ = try write("long.md", String(repeating: "a", count: size))
+        let huge = try write("huge.zip")
+        #expect(truncate(huge, off_t(LinkPolicy.saveBytes + 1)) == 0)
+        let save = { (raw: String) in
+            try viewer.send(.linkClick(PresentationLinkClick(raw: raw, pane: session.paneIdentity, mode: .overlay, click: UUID(), save: true)))
+        }
+
+        try save("./long.md")
+        let body = await offPool { viewer.first { if case .linkSnapshot = $0 { true } else { false } } }
+        guard case .linkSnapshot(let snapshot)? = body else { Issue.record("no file offered"); return }
+        #expect(snapshot.name == "long.md")
+        #expect(snapshot.size == size)
+        try save("./huge.zip")
+        #expect(await refusal(from: viewer) == .tooLarge)
+        #expect(session.remoteOverlays.slot(nil)?.page == nil)
+    }
+
+    // a file replaced by a larger one after its offer was saved cut off at the offered size
+    @Test func anOfferedFileIsCopiedAsMeasuredThoughItWasReplacedRecreatedOrGrew() async throws {
+        let session = try clickSession()
+        let viewer = try await presenter(for: session)
+        defer { viewer.disconnect() }
+        let replaced = URL(fileURLWithPath: try write("build.zip", "old build"))
+        let recreated = URL(fileURLWithPath: try write("dist.zip", "old dist"))
+        let grown = try write("app.log", "one\n")
+
+        let build = try await offeredFile("./build.zip", on: session, to: viewer)
+        try Data("a new and larger build".utf8).write(to: replaced, options: .atomic)
+        #expect(try await copied(build) == .file(Data("old build".utf8)))
+
+        let dist = try await offeredFile("./dist.zip", on: session, to: viewer)
+        try FileManager.default.removeItem(at: recreated)
+        try Data("a new and larger dist".utf8).write(to: recreated)
+        #expect(try await copied(dist) == .file(Data("old dist".utf8)))
+
+        let log = try await offeredFile("./app.log", on: session, to: viewer)
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: grown))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("two\n".utf8))
+        try handle.close()
+        #expect(try await copied(log) == .file(Data("one\n".utf8)))
+    }
+
+    private func offeredFile(_ raw: String, on session: Session, to viewer: Viewer) async throws -> PresentationLinkSnapshot {
+        let click = UUID()
+        try viewer.send(.linkClick(PresentationLinkClick(raw: raw, pane: session.paneIdentity, mode: .overlay, click: click, save: true)))
+        let body = await offPool { viewer.first { if case .linkSnapshot(let offer) = $0 { offer.click == click } else { false } } }
+        guard case .linkSnapshot(let offer)? = body else { throw POSIXError(.ENOENT) }
+        return offer
+    }
+
+    private func copied(_ offer: PresentationLinkSnapshot) async throws -> LogClient.Answer {
+        let claim = try #require(streams.claimPageStream(offer.token).result?.id.flatMap(UUID.init(uuidString:)))
+        var pair: [Int32] = [-1, -1]
+        #expect(socketpair(AF_UNIX, UnixSocket.streamType, 0, &pair) == 0)
+        let client = LogClient(fd: pair[1])
+        streams.adoptPageServeStream(descriptor: pair[0], page: claim, token: offer.token)
+        try client.send(.resource(id: 1, path: offer.name))
+        return await offPool { client.answer(1) }
+    }
+
     final class LogClient: @unchecked Sendable {
         enum Answer: Equatable, Sendable {
             case tail(BoundedFile.TailRead)
+            case file(Data)
             case unchanged
             case failure(String)
             case closed
@@ -566,7 +642,7 @@ struct ServerStreamsTests {
                 case .logUnchanged(id): return .unchanged
                 case .logHead(id, let stamp, let offset): head = (stamp, offset)
                 case .chunk(id, let bytes): data.append(bytes)
-                case .end(id): return head.map { .tail(BoundedFile.TailRead(data: data, offset: $0.offset, stamp: $0.stamp)) } ?? .closed
+                case .end(id): return head.map { .tail(BoundedFile.TailRead(data: data, offset: $0.offset, stamp: $0.stamp)) } ?? .file(data)
                 case .failure(id, let error): return .failure(error)
                 default: continue
                 }

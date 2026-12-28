@@ -5,6 +5,23 @@ import WebKit
 /// HtmlPhonePage holds what only the phone adds to a page: the guard that keeps files out and the viewport an authored
 /// page without one gets.
 enum HtmlPhonePage {
+    /// textGuardScript keeps a sidebar panel's fields from taking text, as the Mac's never takes the keyboard: a field
+    /// that gains focus loses it before the keyboard rises, and pastes and drops land nowhere.
+    static let textGuardScript = """
+    (() => {
+      const typed = 'input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox])' +
+        ':not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=image]), textarea';
+      const editable = (node) => node instanceof Element && (node.isContentEditable || node.matches(typed));
+      window.addEventListener('focusin', (event) => {
+        const target = event.composedPath()[0];
+        if (editable(target)) target.blur();
+      }, true);
+      for (const kind of ['paste', 'drop', 'beforeinput']) {
+        window.addEventListener(kind, (event) => { if (event.composedPath().some(editable)) event.preventDefault(); }, true);
+      }
+    })();
+    """
+
     /// fileGuardScript keeps a page and its frames from taking files: a clicked file input opens nothing, a dropped file
     /// lands nowhere and a pasted one is dropped. Element drags inside the page still work. Before iOS 18.4, which refuses
     /// the picker natively, the click guard is best effort: a page's own `showPicker()` and an input in a closed shadow
@@ -53,22 +70,7 @@ enum HtmlPhonePage {
 @MainActor
 struct PhoneBrowser: HtmlBrowser {
     func confirm(_ url: URL, over webView: WKWebView, _ done: @escaping (Bool) -> Void) -> (() -> Void)? {
-        guard let presenter = webView.nearestController else { return nil }
-        var answered = false
-        let answer: (Bool) -> Void = { value in
-            guard !answered else { return }
-            answered = true
-            done(value)
-        }
-        let alert = UIAlertController(title: "Open in browser?", message: url.absoluteString, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer(false) })
-        alert.addAction(UIAlertAction(title: "Open", style: .default) { _ in answer(true) })
-        alert.preferredAction = alert.actions.first
-        presenter.present(alert, animated: true)
-        return { [weak alert] in
-            alert?.dismiss(animated: false)
-            answer(false)
-        }
+        webView.confirm("Open in browser?", url, done)
     }
 
     func open(_ url: URL) -> Bool {
@@ -113,6 +115,27 @@ extension UIColor {
 }
 
 extension UIView {
+    /// confirm shows the whole of `url` and asks whether to open it. Return picks Cancel, which a SwiftUI alert has no way
+    /// to ask for. The closure it returns takes the question down as declined; nil when there is nothing to present on.
+    func confirm(_ title: String, _ url: URL, _ done: @escaping (Bool) -> Void) -> (() -> Void)? {
+        guard let presenter = nearestController else { return nil }
+        var answered = false
+        let answer: (Bool) -> Void = { value in
+            guard !answered else { return }
+            answered = true
+            done(value)
+        }
+        let alert = UIAlertController(title: title, message: url.absoluteString, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer(false) })
+        alert.addAction(UIAlertAction(title: "Open", style: .default) { _ in answer(true) })
+        alert.preferredAction = alert.actions.first
+        presenter.present(alert, animated: true)
+        return { [weak alert] in
+            alert?.dismiss(animated: false)
+            answer(false)
+        }
+    }
+
     /// nearestController is the view controller whose view holds this one, for presenting a sheet over it.
     var nearestController: UIViewController? {
         var responder: UIResponder? = self

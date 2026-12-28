@@ -53,6 +53,16 @@ struct RemoteOperationRequestTests {
             == .operation(.killDaemon(first.id, pane: .left), select: false))
     }
 
+    // regression: a toggle naming the other axis hid the split instead of turning it
+    @Test func aSplitToggleHidesOnlyTheAxisItShows() {
+        store.setSplitVisibility(first.id, shown: true, axis: .leftRight)
+        func toggle(_ axis: String?) -> RemoteOperationParse { parse(.sessionSplit) { $0.mode = "toggle"; $0.axis = axis } }
+
+        #expect(toggle("horizontal") == .operation(.setSplit(first.id, shown: true, axis: "horizontal"), select: false))
+        #expect(toggle("vertical") == .operation(.setSplit(first.id, shown: false, axis: "vertical"), select: false))
+        #expect(toggle(nil) == .operation(.setSplit(first.id, shown: false, axis: nil), select: false))
+    }
+
     @Test func anEmptyBatchIsRefusedRatherThanReadAsTheActiveSession() {
         store.selectSession(first.id)
 
@@ -69,6 +79,9 @@ struct RemoteOperationRequestTests {
             == ["session", "new", "--workspace-name=-ops", "--create-workspace", "--tint=#ff8800", "--tint-on=icon,name"])
         #expect(RemoteOperation.newWorkspace(name: "x", collapsed: true, tint: SidebarTint(color: .red)).words
             == ["workspace", "new", "--collapsed", "--tint=red", "--tint-on=icon"])
+        #expect(parse(.workspaceNew) { $0.name = "x"; $0.before = workspace.id.uuidString }
+            == .operation(.newWorkspace(name: "x", placement: .before(workspace.id)), select: false))
+        #expect(RemoteOperation.newWorkspace(name: "x", placement: .before(id)).words == ["workspace", "new", "--before", id.uuidString])
         #expect(RemoteOperation.closeSessions([id, other]).words == ["session", "close", "--target", id.uuidString, "--target", other.uuidString])
         #expect(RemoteOperation.moveSessions([id, other], to: .after(other)).words
             == ["session", "move", "--target", id.uuidString, "--target", other.uuidString, "--after", other.uuidString])

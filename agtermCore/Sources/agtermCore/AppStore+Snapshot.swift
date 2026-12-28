@@ -5,7 +5,7 @@ import Foundation
 /// The `Snapshot` <-> model boundary: building one from the live tree and rebuilding the tree from one.
 /// Split out of the main `AppStore` body for the file-size budget, like `AppStore+Restore.swift`.
 ///
-/// `launchRestore` lives here and is the only path that arms anything executable — see `session(from:)`.
+/// `launchRestore` lives here and is the only path that arms a captured command — see `session(from:)`.
 extension AppStore {
 
     /// Builds a `Snapshot` of the current tree; each session captures its live `currentCwd` (or `initialCwd`
@@ -101,10 +101,10 @@ extension AppStore {
                           root: workspace.isRoot ? true : nil)
     }
 
-    /// Rebuilds one session from its snapshot. `launchRestore` marks an APP-BOOTSTRAP restore, the only path
-    /// allowed to arm anything executable: the captured foreground commands (a file carries them mid-run too, and a
-    /// reopen must never replay a command whose program may still be running) and the persisted `restoreCommand`.
-    /// It defaults to false so any other rebuild (a mid-process window reload, Reopen Closed Item) comes back with nothing armed.
+    /// Rebuilds one session from its snapshot and arms its `session.restore` pins, since the rebuilt session gets
+    /// new surfaces. `launchRestore` marks an APP-BOOTSTRAP restore, the only path that arms the captured foreground
+    /// commands too: a file carries them mid-run, and a reopen must never replay a command whose program may still
+    /// be running.
     ///
     /// Everything armed goes to a TRANSIENT slot the surface factory consumes, never to the persisted
     /// field: `snapshot()` serializes those, so arming one would let any save before the surface spawns
@@ -145,17 +145,16 @@ extension AppStore {
                                                   right: hasSplit ? snapshot.paneBackgrounds?.right : nil)
         session.restoreCommand = snapshot.restoreCommand
         session.splitRestoreCommand = hasSplit ? snapshot.splitRestoreCommand : nil
+        session.armRestorePins()
         if launchRestore {
             // into the TRANSIENT slots, leaving the persisted fields nil: `snapshot()` serializes those, so
             // arming them would let any save before the surface spawns rewrite the argv the launch strip
             // just removed from disk.
             session.pendingForegroundCommand = snapshot.foregroundCommand
-            session.pendingRestoreCommand = snapshot.restoreCommand
             if hasSplit {
                 session.pendingSplitForegroundCommand = snapshot.splitForegroundCommand
                 // without a directory of its own a split starts wherever the main pane is once it is shown
                 if snapshot.splitForegroundCommand != nil { session.initialSplitCwd = snapshot.splitCwd ?? snapshot.cwd }
-                session.pendingSplitRestoreCommand = session.splitRestoreCommand
             }
         }
         return session
@@ -188,8 +187,8 @@ extension AppStore {
     }
 
     // ungrouped: `placeReopenedCompanions` regroups after resolving links, which a regroup here would clear first
-    func workspace(from snapshot: WorkspaceSnapshot) -> Workspace {
-        Workspace(id: snapshot.id, name: snapshot.name, sessions: snapshot.sessions.map { session(from: $0) },
+    func reopenedWorkspace(from snapshot: WorkspaceSnapshot) -> Workspace {
+        Workspace(id: snapshot.id, name: snapshot.name, sessions: snapshot.sessions.map { reopenedSession(from: $0) },
                   isExpanded: !(snapshot.collapsed ?? false), tint: snapshot.tint, isRoot: snapshot.root == true)
     }
 
@@ -198,10 +197,8 @@ extension AppStore {
     /// current state wholesale. A persisted selection pointing at a session that no longer exists is cleared.
     /// Deliberately does NOT call `save()` — it loads what was just read from disk; the closing snooze sweep and
     /// `reselectIfSelectionHidden` are the exceptions, since a passed return or a stranded selection is worth writing.
-    /// `launchRestore` marks an APP-BOOTSTRAP restore, the only thing that arms anything executable — a
-    /// persisted `session.restore` override and the captured `foregroundCommand`/`splitForegroundCommand`.
-    /// It defaults to false because reopening a closed window mid-process reloads its store through here,
-    /// and that RUNTIME caller must not execute anything.
+    /// `launchRestore` marks an APP-BOOTSTRAP restore, which arms each session's captured
+    /// `foregroundCommand`/`splitForegroundCommand` beside its pins (see `session(from:launchRestore:)`).
     public func restore(from snapshot: Snapshot, launchRestore: Bool = false) {
         // to the end: the closing repair of a hidden selection is part of the reload too
         restoringSelection = true

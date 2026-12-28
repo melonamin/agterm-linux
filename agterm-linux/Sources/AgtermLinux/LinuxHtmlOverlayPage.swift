@@ -180,7 +180,7 @@ final class LinuxHtmlOverlayPage {
         theme = newer
         webkit_user_content_manager_remove_all_style_sheets(manager)
         let themed: Bool = switch overlay.source.kind {
-        case .url, .image, .document, .pdf, .unreadable: false
+        case .url, .image, .document, .pdf, .review, .unreadable: false
         case .file, .markdown, .text: true
         }
         let look = themed ? "color-scheme: \(newer.dark ? "dark" : "light"); color: \(newer.foreground); " : ""
@@ -293,7 +293,7 @@ final class LinuxHtmlOverlayPage {
         case .unreadable(let reason): fail(reason)
         case .text:
             textPage?.load()
-        case .image, .markdown, .document, .pdf:
+        case .image, .markdown, .document, .pdf, .review:
             loadGeneratedPage(overlay.source, revision: sourceLoadRevision)
         case .replica(let path, let content):
             if case .text = content { return textPage?.load() ?? () }

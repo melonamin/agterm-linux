@@ -38,6 +38,39 @@ struct HostLinkTests {
         link.suspend()
     }
 
+    @Test func aFailedDialKeepsItsReasonOnlyUntilTheLinkConnects() async throws {
+        let server = try TestSSHServer(accept: [keys.publicKey]) { _ in .exit(stdout: "", status: 0) }
+        defer { server.stop() }
+        let link = link(server)
+        keys.refusal = LinkError.timedOut("connect")
+        link.start()
+        #expect(link.dialing)
+        #expect(await eventually { link.state == .unreachable && link.failure != nil })
+        #expect(!link.dialing)
+
+        keys.refusal = nil
+        link.retry()
+        #expect(link.dialing && link.failure != nil)
+        #expect(await eventually { link.state == .connected })
+        #expect(link.failure == nil && !link.dialing)
+        link.suspend()
+    }
+
+    @Test func anAttemptTheBackoffStartsShowsAsDialingAndASuspendedOneDoesNot() async throws {
+        let silent = try SilentListener()
+        defer { silent.stop() }
+        let link = link(port: silent.port, hostKey: NIOSSHPrivateKey(ed25519Key: .init()).publicKey)
+        keys.refusal = LinkError.timedOut("connect")
+        link.start()
+        #expect(await eventually { !link.dialing && sleep.pending.contains(1) })
+
+        keys.refusal = nil
+        sleep.fire(1)
+        #expect(await eventually { link.dialing })
+        link.suspend()
+        #expect(!link.dialing)
+    }
+
     @Test func anOpenThatNeverAnswersDropsTheConnectionAndDialsAgain() async throws {
         let server = try TestSSHServer(accept: [keys.publicKey]) { _ in .silent }
         defer { server.stop() }
@@ -50,7 +83,7 @@ struct HostLinkTests {
         #expect(await eventually { sleep.pending.contains(10) })
         sleep.fire(10)
 
-        #expect(await eventually { closes == [String(describing: LinkError.timedOut("open"))] })
+        #expect(await eventually { closes == [LinkFailure.words(LinkError.timedOut("open"))] })
         #expect(await eventually { link.state == .reconnecting && sleep.pending.contains(1) })
         sleep.fire(1)
         #expect(await eventually { link.state == .connected && server.seen.connections == 2 })
@@ -66,6 +99,7 @@ struct HostLinkTests {
         #expect(await eventually { link.state == .connected })
 
         #expect(await link.upgradeKey() == upgrade)
+        #expect(link.state == (upgrade == .changed ? .reconnecting : .connected))
 
         #expect(await eventually { link.state == .connected && server.seen.connections == connections })
         await settle()

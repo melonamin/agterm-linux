@@ -90,8 +90,9 @@ extension ControlServer: ControlActions {
         if let refusal = textLogRefusal(in: store, sessionID: id, options: options)
             ?? acceptFilesRefusal(in: store, sessionID: id, options: options) { return refusal }
         let overlay = HtmlOverlay(source: page, navigation: options.navigation, javascript: options.javascript,
-                                  acceptFiles: options.acceptFiles, chromeless: options.chromeless, persistent: options.persistent, browse: options.browse,
-                                  clicked: options.clicked, textLog: options.textLog, markdownLinks: options.markdownLinks,
+                                  acceptFiles: options.acceptFiles, fileDrops: options.fileDrops, chromeless: options.chromeless,
+                                  persistent: options.persistent, browse: options.browse,
+                                  esc: options.esc, clicked: options.clicked, textLog: options.textLog, markdownLinks: options.markdownLinks,
                                   imagePixels: options.imagePixels)
         switch store.openRemotePage(id, overlay: overlay, options: options) {
         case .opened:
@@ -185,9 +186,12 @@ extension ControlServer: ControlActions {
     }
 
     /// Closes a HUD too, as a courtesy: the slot is shared, so `closeOverlay` tears either occupant down and
-    /// discards the HUD state and its body file with it.
-    func closeSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?) -> ControlResponse {
-        resolver.resolveSession(target, window: window) { store, id in
+    /// discards the HUD state with it.
+    func closeSessionOverlay(_ target: String?, window: String?, pane: OverlayPane?) async -> ControlResponse {
+        if let closed = await closeReviewKeptElsewhere(target, window: window, pane: pane) { return closed }
+        if pane == nil, case .success(let (store, id)) = resolver.resolveSessionTarget(target, window: window),
+           let closed = await store.closeVisit(over: id) { return closed }
+        return resolver.resolveSession(target, window: window) { store, id in
             // a remote job first: an origin HUD opened during its run shares the slot and must not absorb the close
             guard store.closeRemoteOverlay(id, pane: pane)
                     || pane.map({ store.closePaneOverlay(id, pane: $0) }) ?? store.closeOverlay(id) else {
@@ -197,10 +201,7 @@ extension ControlServer: ControlActions {
         }
     }
 
-    /// A HUD resizes through the same slot and field as any floating panel, but never to FULL, which would
-    /// make the message cover the session it is about. The percent sets its WIDTH; `refreshHud` then
-    /// measures the height that width needs and rewrites the body, since the helper centers on the grid in
-    /// that file's header. A refused rewrite puts the size back rather than leave the two disagreeing.
+    /// Width changes can reflow a HUD, so measure its height again before publishing.
     func resizeSessionOverlay(_ target: String?, window: String?, sizePercent: Int?) -> ControlResponse {
         resolver.resolveSession(target, window: window) { store, id in
             if let resized = store.resizeRemoteOverlay(id, sizePercent: sizePercent) {
@@ -212,17 +213,10 @@ extension ControlServer: ControlActions {
             if sizePercent == nil, hud {
                 return ControlResponse(ok: false, error: OverlayHudError.fullResize)
             }
-            let previousSize = session?.hudPanelSize
-            let previousForcedWidth = session?.hudResizedWidthPercent
             guard store.resizeOverlay(id, sizePercent: sizePercent) else {
                 return ControlResponse(ok: false, error: "no overlay")
             }
-            if hud, let session, !self.refreshHud(session) {
-                if let previousSize {
-                    store.setHudSize(id, size: previousSize, forcedWidthPercent: previousForcedWidth)
-                }
-                return ControlResponse(ok: false, error: OverlayHudError.writeFailed)
-            }
+            if hud, let session { self.refreshHud(session) }
             if hud { store.publishHudResize(forSession: id, now: self.hudClock()) }
             return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
         }
@@ -369,8 +363,8 @@ extension ControlServer: ControlActions {
         splitSession(target, window: window, mode: mode, axis: axis, focus: true)
     }
 
-    /// splitSession with `focus` false leaves first responder and a new split's pane focus alone, for a split
-    /// another Mac asked for.
+    /// splitSession with `focus` false leaves the focused pane alone and gives the view that had the keyboard it back,
+    /// for a split another Mac asked for.
     func splitSession(_ target: String?, window: String?, mode: String?, axis: SplitAxis?, focus: Bool) -> ControlResponse {
         return resolver.resolveSession(target, window: window) { store, id in
             guard let session = store.session(withID: id) else {
@@ -379,6 +373,8 @@ extension ControlServer: ControlActions {
             guard let parsedMode = ControlToggleMode.parse(mode) else {
                 return ControlResponse(ok: false, error: "invalid split mode: \(mode ?? "toggle")")
             }
+            let holder = focus ? nil : actions.keyboardHolder(of: session)
+            let wasShown = session.isSplit
             switch parsedMode {
             case .on:
                 store.setSplitVisibility(id, shown: true, axis: axis, focusesNewSplit: focus)
@@ -387,7 +383,11 @@ extension ControlServer: ControlActions {
             case .toggle:
                 store.toggleSplit(id, axis: axis, focusesNewSplit: focus)
             }
-            if focus { actions.focusSplitPane(session, wantSplit: session.splitFocused) }
+            if focus {
+                if wasShown, !session.isSplit { session.choosePane(split: session.splitFocused) }
+                actions.focusSplitPane(session, wantSplit: session.splitFocused)
+            }
+            if let holder { actions.keepKeyboard(on: holder, of: session) }
             return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
         }
     }
@@ -404,7 +404,20 @@ extension ControlServer: ControlActions {
                 return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
             }
             store.closeSplit(id)
-            actions.focusSplitPane(session, wantSplit: false)
+            actions.focusAfterPaneClose(session)
+            return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
+        }
+    }
+
+    func closeSessionPane(_ target: String?, window: String?, paneID: String) -> ControlResponse {
+        return resolver.resolveSession(target, window: window) { store, id in
+            guard let session = store.session(withID: id) else {
+                return ControlResponse(ok: false, error: "no such session: \(target ?? "active")")
+            }
+            guard let identity = UUID(uuidString: paneID), store.closePane(id, identity: identity) else {
+                return ControlResponse(ok: false, error: AppStore.closePaneRefusal(paneID))
+            }
+            actions.focusAfterPaneClose(session)
             return ControlResponse(ok: true, result: ControlResult(id: id.uuidString))
         }
     }
@@ -572,9 +585,9 @@ extension ControlServer: ControlActions {
     }
 
     /// Pin (or unpin) the target pane's restore-command override — the per-pane shell line that wins over
-    /// the captured foreground on the NEXT launch. Only the PERSISTED field is touched, so nothing runs in
-    /// the current session. `update.pin` is tri-state (`pin(cmd)` → the line, `pinNone` → `""` = a plain
-    /// shell, `unpin` → nil = back to auto-capture), saved immediately so a hook's write survives a
+    /// the captured foreground on the NEXT launch or reopen. Nothing runs in the current session;
+    /// a pin still armed for a pane with no surface yet is cancelled. `update.pin` is tri-state (`pin(cmd)` →
+    /// the line, `pinNone` → `""` = a plain shell, `unpin` → nil = back to auto-capture), saved immediately so a hook's write survives a
     /// force-quit. That save is the ONE store write whose failure is reported rather than swallowed —
     /// acking a `clear` that never reached disk would leave the old command firing on every launch — so the
     /// arm answers `ok: false`, the rolled-back value still in effect.

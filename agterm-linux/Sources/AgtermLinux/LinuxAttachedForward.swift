@@ -233,7 +233,12 @@ extension AppController {
             }
             action = .promoteCompanion(session: session)
         case .sessionSplit: action = .split(session: session, mode: args?.mode ?? "toggle", axis: args?.axis)
-        case .sessionSplitClose: action = .closeSplit(session: session)
+        case .sessionSplitClose:
+            guard row.hasSplit, let identity = row.splitPaneIdentity,
+                  let paneID = AttachedOrigin.originPaneID(of: row, local: identity) else {
+                return .failure(.init(message: "no right pane of the session on \(origin.host) is attached here"))
+            }
+            action = .closeSplit(session: session, paneID: paneID)
         case .sessionScratch:
             guard row.remotePresentation?.connection == .connected, row.remotePresentation?.layout?.scratchShown != nil else {
                 return .failure(.init(message: "the origin is not connected or cannot show its scratch here"))

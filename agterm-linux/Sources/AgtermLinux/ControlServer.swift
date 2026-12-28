@@ -469,7 +469,7 @@ final class ControlServer: @unchecked Sendable {
              .sessionRestart, .sessionOverlaySubmit, .keymapRun, .sessionCloseChecked, .sessionProgress, .sessionClose, .sessionDuplicate, .sessionSelect, .sessionGo, .sessionRename, .sessionReveal,
              .sessionMove, .sessionType,
              .sessionStatus, .sessionRestore, .sessionFlag, .sessionContext, .sessionInfo, .sessionSeen,
-             .sessionSplit, .sessionSplitClose, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus,
+             .sessionSplit, .sessionSplitClose, .sessionSplitClosePane, .sessionSwap, .sessionLead, .sessionScratch, .sessionFocus,
              .sessionCopy, .sessionPaste, .sessionPasteText, .sessionSelectAll, .sessionSearch,
              .sessionOverlayOpen, .sessionOverlayClose, .sessionOverlayResize, .sessionOverlayResult,
              .sessionOverlayReload, .sessionOverlayNavigate,
@@ -494,7 +494,8 @@ final class ControlServer: @unchecked Sendable {
         case .surfaceZoom, .surfaceCursor:
             return routeOwningSurface(req.target) ?? .controller(gController)
         case .catalogSubscribe, .catalogOp, .windowRemoteOpen, .windowRemoteDismiss, .updateCheck, .tree, .eventsRead, .workspaceNew, .workspaceGo, .quick, .quickType, .quickText, .dashboard,
-             .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload, .sidebarPanelCollapse, .sidebarPanelExpand, .windowRemoteReconnect,
+             .sidebarPanelOpen, .sidebarPanelClose, .sidebarPanelReload, .sidebarPanelCollapse, .sidebarPanelExpand, .sidebarPanelHeight, .sidebarPanelAttach,
+             .sidebarProjectionSet, .sidebarProjectionShow, .sidebarProjectionDelete, .windowRemoteReconnect,
              .sidebar, .sidebarMode, .sidebarDensity, .sidebarWorkspaceWeight, .sidebarFlaggedLayout, .sidebarExpand, .sidebarCollapse, .workspaceFilter,
              .windowNew, .windowList, .windowSelect, .windowGo, .windowClose, .windowRename, .windowDelete,
              .windowResize, .windowMove, .windowZoom, .windowFullscreen, .windowMinimize,
@@ -503,7 +504,9 @@ final class ControlServer: @unchecked Sendable {
              .restoreClear, .restoreCapture, .restoreMode, .recentClear, .version,
              .remoteList, .questionAnswer, .questionPresence, .browserLinks, .recentList, .recentOpen, .sessionOverlayPageServe,
              .browserClear, .zmxScreen, .zmxList, .zmxPrune, .zmxKill, .zmxReset, .zmxTree, .zmxAttach, .zmxPresent,
-             .sessionOverlayJobRun, .msgSend, .msgRead, .msgAck, .zmxAttachGroup, .debugAppearance:
+             .sessionOverlayJobRun, .msgSend, .msgRead, .msgAck, .zmxAttachGroup, .debugAppearance,
+             .actionRun, .insert, .insertSubmit,
+             .reviewOpen, .reviewShow, .reviewNote, .reviewAnswer, .reviewSubmit, .reviewCancel, .reviewResult, .reviewMove, .reviewLater:
             return .controller(gController)
         }
     }

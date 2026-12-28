@@ -9,6 +9,13 @@ struct CatalogRowContext {
     let headless: Bool
 }
 
+/// WorkspaceChoice is the user's target and filter at one moment; `marked` is nil while the filter is off.
+struct WorkspaceChoice: Equatable, Sendable {
+    let selection: UUID?
+    let fresh: UUID?
+    let marked: Set<UUID>?
+}
+
 extension AppStore {
     /// isRemoteWindow is whether this store mirrors a server's catalog.
     public var isRemoteWindow: Bool { catalogState != nil }
@@ -47,11 +54,12 @@ extension AppStore {
 
     /// prepareCatalogWorkspaces removes the rows of sessions the catalog no longer has and adds or renames its
     /// workspaces. Workspaces it no longer has leave in `finishCatalogWorkspaces`, once their surviving rows
-    /// have moved out.
+    /// have moved out. Their reviews stay open, since a row may return.
     func prepareCatalogWorkspaces(_ catalog: [CatalogWorkspace], collapsed: Set<UUID>, removed: (UUID) -> Void) {
         let wanted = Set(catalog.flatMap(\.sessions).map(\.id))
         for session in workspaces.flatMap(\.sessions) where !wanted.contains(session.id) {
             removed(session.id)
+            keepReviews(of: session)
             closeSessionRow(session.id)
         }
         var changed = false
@@ -82,10 +90,30 @@ extension AppStore {
     func finishCatalogWorkspaces(_ catalog: [CatalogWorkspace]) {
         let order = catalog.map(\.id)
         let before = workspaces.map(\.id)
-        for id in before where !order.contains(id) { dropFocusMember(id) }
+        for id in before where !order.contains(id) {
+            dropFocusMember(id)
+            forgetFreshWorkspace(id)
+        }
         workspaces.removeAll { !order.contains($0.id) }
         workspaces.sort { (order.firstIndex(of: $0.id) ?? .max) < (order.firstIndex(of: $1.id) ?? .max) }
         if workspaces.map(\.id) != before { scheduleTreeChanged() }
+    }
+
+    var workspaceChoice: WorkspaceChoice {
+        WorkspaceChoice(selection: selectedSessionID, fresh: freshWorkspaceID, marked: focusEnabled ? focusedWorkspaceIDs : nil)
+    }
+
+    /// adoptCreatedWorkspace does for a workspace this window asked its server for what `addWorkspace` does for a local
+    /// one. A choice made since `asked` wins: a mark the user removed keeps it filtered out, another target keeps the
+    /// target. A mark that left with its workspace is no choice.
+    func adoptCreatedWorkspace(_ id: UUID, since asked: WorkspaceChoice) {
+        if let marked = asked.marked?.intersection(workspaces.map(\.id)), marked.isSubset(of: focusedWorkspaceIDs) {
+            revealNewFocusMember(id)
+        }
+        guard selectedSessionID == asked.selection, freshWorkspaceID == asked.fresh,
+              visibleWorkspaces.contains(where: { $0.id == id }) else { return }
+        freshWorkspaceID = id
+        scheduleTreeChanged()
     }
 
     /// moveCatalogSession puts an existing row at `index` of `workspaceID`, keeping its surfaces.
@@ -131,6 +159,7 @@ extension AppStore {
         applyCatalogScratch(session, fields.scratch, context: context)
         applyCatalogPanes(session, entry: entry)
         applyCatalogMarks(session, fields)
+        restoreReviews(of: session)
         return session
     }
 
@@ -180,7 +209,9 @@ extension AppStore {
             scheduleTreeChanged()
             if !presented { context.effects.catalogRowAdded(session) }
         }
-        let needsAttach = reconcileCatalogPanes(session, to: entry, wasEnded: wasEnded, wasHeld: wasHeld, context: context)
+        let needsAttach = movingRemotePanes(of: session) {
+            reconcileCatalogPanes(session, to: entry, wasEnded: wasEnded, wasHeld: wasHeld, context: context)
+        }
         refreshCatalogBinding(session, entry: entry, host: host)
         return needsAttach
     }
@@ -203,6 +234,7 @@ extension AppStore {
                 }
             } else {
                 if let token = session.progressToken(of: .primary) { clearProgress(token: token, reason: .replaced) }
+                if session.searchSurface === session.surface { session.clearSearch() }
                 session.surface?.teardown()
                 session.surface = nil
                 session.paneIdentity = primary.identity

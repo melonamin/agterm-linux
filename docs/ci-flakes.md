@@ -250,6 +250,20 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   reproduces the message locally.
 - **Fix.** `LogClient` waits 60 s, as `Viewer` and `eventually` do; the same 11 s hold then passes.
 
+### `ServerStreamsTests.aSessionClosedForGoodEndsItsViewersWithEndedThenEndOfStream`
+
+- **Symptom.** `snapshot != nil` fails inside `connect`, then `ended == .ended`, and `missed` is
+  `undecodable frame` where `end of stream` was expected: the viewer read a whole line that
+  `PresentationCodec.decode` rejected while waiting for the snapshot. No wait timed out; the test took 14 s.
+- **Runs.** Job 156981666905 (run 50860709862, Linux, PR #1319); the rerun of the same head passed, and so did
+  the same patch on two earlier bases.
+- **Cause unresolved.** `ControlStreamOwner` writes each line whole from one thread and shuts the stream on a
+  failed or timed-out write, so the server cannot interleave its own lines. The three `control stream:` log
+  lines in that job come from `ControlStreamFramingTests`, not this stream. The viewer discarded the bad line.
+- **Change.** `Viewer.readFrames` records the decode error, the line's length and first 160 bytes, how many
+  frames decoded before it and whether `hello` was among them, and `connect` prints `missed` when the
+  snapshot never arrives, so a recurrence names the line.
+
 ### `ServerControlSocketTests`: every case reads its reply one step late
 
 - **Symptom.** All four cases fail together: `reply.contains(...)` sees `""` and the next read gets that reply
@@ -491,6 +505,17 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   request, and the request can reach the held dispatcher before WebKit publishes the page title.
 - **Fix.** The test waits for `W` before releasing the reply; it then passed 80 of 80 alone.
 
+### `HtmlOverlayFileDropTests.testAPageShownForAnotherMacCopiesThroughItsOrigin`
+
+- **Symptom.** `XCTAssertTrue failed` on `performDragOperation`, then `delivered not reached within 10.0s` and
+  `XCTAssertEqual failed: ("[]") is not equal to ("[true]")`.
+- **Runs.** CI run 51331512061 (PR #1343) on 2026-12-23; its author also reproduced it locally on master.
+- **Cause, demonstrated.** A page from another host refuses drops until its first load finishes (9da17127), but the
+  test waited only for the page's file listener, which arms at `DOMContentLoaded`, before the load finishes.
+  A page whose image arrived 1 s late failed the old wait and passed the new one.
+- **Fix.** The test waits for the listener and for `awaitsFirstContent` to clear (#1357); it then passed 100 of 100
+  alone.
+
 ### `PickFocusGuardTests.testSearchClosePreservesLiveSidebarRenameAfterPendingTimeout`
 
 - **Symptom.** `XCTAssertFalse failed` on `renamePending` right after the rename starts.
@@ -511,6 +536,48 @@ pane attached; zmx patch 0013 now holds it until that attach, and the test keeps
   inference, and what paused the hosted app is unknown.
 - **Fix.** The three probe timeout tests (both in this class and `ClaudeVersionProbeTests.testTimeoutKillsAHungCommand`)
   measure inside a detached task with `ContinuousClock`, keeping the 2 s bound.
+
+### `NativeTextPageTests.testPagingATableHidesNoRowUnderItsHeader`
+
+- **Symptom.** `XCTAssertEqual failed: ("98") is not equal to ("102")` on the last line, the top line after the
+  table switches to raw text.
+- **Runs.** Job 158922960426 (2026-12-23, PR #1375); probe run 51458822668, 1 of 60 repeats of the test alone and
+  1 of 3 full hosted runs, both with the same numbers.
+- **Cause, demonstrated.** The test scrolled to `rowTop(40)` before AppKit had laid row 40 out, and AppKit only
+  estimates the position of such a row. In both probe failures 17 characters were laid out and the row read 206;
+  in every passing run 1,173 were, and it read 812. The page then sat on estimated positions, so `topLine`
+  changed as they were corrected. The app settles a row before it reads its position, so it does not do this.
+- **Evidence.** Discarding the layout just before the read reproduces it on a developer Mac: the row reads 206
+  and the test fails with 103 against 106. With the fix it passes in the same state.
+- **Fix.** The test calls `settle(40)` before reading the row, as the app does.
+
+### `WindowAccessorTests`: the two quit drain tests fail together
+
+- **Symptom.** `XCTAssertEqual failed: ("1") is not equal to ("0")` in
+  `testAQuitDrainsRetiredSurfacesWhenItsLastWindowCloses`, then `("0") is not equal to ("1")` in
+  `testAWindowClosedBeforeQuitLeavesTheDrainToTermination`, after `quit left 1 retired surfaces whose threads had
+  not exited`.
+- **Runs.** 51211159998, attempt 1 (2026-12-23, PR #1327, issue #1344), the only one in 46 hosted runs checked.
+- **Cause, demonstrated in part.** One surface outlived the 1 s quit drain, and the second test counted it in its
+  baseline. Holding the first test's child stopped for 1.5 s reproduces both failures. Why the surface was late is
+  not known: the run's log archive shows its `login` gone 1 s before the drain gave up, so a slow child is ruled
+  out. The renderer waiting for a frame the runner's virtual GPU had not finished is an inference.
+- **Fix.** Each test checks its own surface instead of the shared count. One still retired after the drain must
+  have used the whole budget, and a second drain bounded at 30 s has to free it.
+
+### `testKeyboardPaletteLaunchersOpenAndCloseTheRequestedPalette`
+
+- **Symptom.** `XCTAssertEqual failed: ("nil") is not equal to ("Optional(agterm.PaletteMode.actions)")`, then the same
+  for `sessions` and `customCommands`.
+- **Runs.** 51717285106 (PR #1416) and 51717742240 (PR #1417), both on 2026-12-25 and the first hosted CI runs found
+  since #1414.
+- **Cause, demonstrated in part.** #1414 keeps the palettes closed while a window that is not a terminal window has the
+  keyboard (`WindowRegistry.shared.otherWindowHasKey`), and the test never set which window has it. Reporting an
+  unregistered window as key reproduced all three failures locally; the moved test passed under the same condition.
+  On CI the host's placeholder window may have taken the keyboard after `AppActionsFocusTests` asked for activation.
+  Neither log names the key window.
+- **Fix.** The test moved from `AppActionsPaletteTests` to `CustomCommandRunnerTests`, whose setup reports its own
+  registered window as key.
 
 ### Earlier hosted failures, already fixed on master
 
@@ -608,6 +675,19 @@ above. That it follows the drag and paste tests releasing their named pasteboard
   load after the host drops once took 8.3 s. On a 20-core Mac the whole test takes about 7 s.
 - **Fix.** The four waits that cover a web view load take 30 s. `scripts/test-ios.sh` runs the tests without `-quiet`
   and keeps Swift Testing's issue lines, so a failure names its expectation.
+- **Seen again** with the 30 s wait, on the first load: runs 49895500914 and 50386345758 on master, 51495750319 on PR #1372.
+- **Cause, consistent with the evidence.** `xcodebuild` boots the simulator itself, and the tests seem to start while it
+  is still busy. Probe run 51505373787 erased the simulator before each of 12 rounds per job:
+
+  | Job | First load, median / max | Boot and test run, median / max |
+  |---|---|---|
+  | full suite, `xcodebuild` boots | 8.9 s / 13.0 s | 226 s / 307 s |
+  | full suite after `simctl bootstatus -b` | 4.9 s / 7.6 s | 148 s / 157 s |
+  | this test alone, `xcodebuild` boots | 9.0 s / 27.5 s | 204 s / 245 s |
+
+  The slow loads happen without the other tests, and the page's file was served in about 0.1 s or less.
+  No first load exceeded 30 s, so the timeout itself was not reproduced.
+- **Fix.** `scripts/test-ios.sh` waits for the simulator to finish booting before it runs the tests.
 
 ## Cloudflare Pages preview
 

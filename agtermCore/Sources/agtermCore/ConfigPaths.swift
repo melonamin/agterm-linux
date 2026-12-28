@@ -94,17 +94,15 @@ public enum ConfigPaths {
         """
     }
 
-    /// The commented starter `keymap.conf`: the two-verb syntax, every `BuiltinAction` raw name with
+    /// The commented starter `keymap.conf`: the two-verb syntax, every bindable action name with
     /// its shipped default chord (or "no default"), and the `{AGT_X}` token list. Every line is a
     /// comment so a fresh file rebinds nothing.
     public static func starterKeymapConf() -> String {
         // pad the action name column to the longest raw name (+ a 2-space gutter) so a future action
         // longer than any current one can never silently truncate.
-        let nameColumnWidth = (BuiltinAction.allCases.map { $0.rawValue.count }.max() ?? 0) + 2
-        let actionLines = BuiltinAction.allCases.map { action -> String in
-            // a default whose key can't round-trip through the keymap grammar (increase_font_size's `+`
-            // clashes with the `+` separator) documents as not-expressible, not an unparseable `cmd++`.
-            let chord = action.defaultChord.map(starterChordSyntax) ?? "(no default)"
+        let nameColumnWidth = (Action.bindable.map { $0.rawValue.count }.max() ?? 0) + 2
+        let actionLines = Action.bindable.map { action -> String in
+            let chord = action.defaultChord?.displayString ?? "(no default)"
             return "#   \(action.rawValue.padding(toLength: nameColumnWidth, withPad: " ", startingAt: 0))\(chord)"
         }.joined(separator: "\n")
         let tokenLines = CommandContext.tokenNames.map { "#   {\($0)}" }.joined(separator: "\n")
@@ -120,7 +118,8 @@ public enum ConfigPaths {
         #   map <chord> [--repeat] <action>
         #       Rebind a built-in action. Chords use kitty syntax: mods joined by `+`, e.g.
         #       `cmd+shift+l`, `ctrl+\\``. Mods: ctrl, cmd, opt, shift. A Shift-typed symbol is
-        #       shift+<base key> (shift+/ for ?, shift+= for +, shift+5 for %). Several
+        #       shift+<base key> (shift+/ for ?, shift+= for +, shift+5 for %).
+        #       If the key types + without Shift, use ctrl++ for Control and that key. Several
         #       alternatives may be joined by `|` with no spaces around it; the first single-chord
         #       alternative becomes the menu shortcut and the rest fire through a key monitor, so
         #       their first chord needs a modifier or a function key (f1 through f20). A line offering
@@ -172,21 +171,22 @@ public enum ConfigPaths {
         #           global-hotkey ctrl+`            # same chord as the in-app quick_terminal binding
         #
         #   open <selectors> [--error-hud ...] <shell...>
-        #       Run your own command when you ⌘-click a file agterm would show in its own viewer (an
-        #       image, markdown, HTML or text file), in place of that viewer. Selectors are a
-        #       comma-separated list of `*.ext` (any case) and exact file names (`Makefile`); a file
-        #       name beats an extension, and a selector repeated on a later line moves to that line.
+        #       Run your own command when you ⌘-click a file, in place of agterm's own viewer or, for a
+        #       type it has no viewer for, the reveal in Finder. Selectors are a comma-separated
+        #       list of `*.ext` (any case) and exact file names (`Makefile`); a file name beats an
+        #       extension, and a selector repeated on a later line moves to that line.
         #       The command gets the file as "$AGT_PATH", the line a clicked `path:line` names as
         #       "$AGT_LINE" (empty when it names none) and the clicked pane's $AGT_* variables, and
         #       runs from your home folder; in a session attached from another Mac it gets a private
-        #       copy of the file. Its text runs exactly as written, with no {AGT_X} expansion, so quote
-        #       "$AGT_PATH". Only a path or file:// link the terminal detected runs it: a hyperlink a
-        #       program printed (OSC 8), ⌘⇧ and ⌘⌥ keep their usual behavior. The failure options are
-        #       the command line's. Examples:
+        #       copy of the file, removed after an hour. Its text runs exactly as written, with no
+        #       {AGT_X} expansion, so quote "$AGT_PATH". Only a path or file:// link the terminal detected
+        #       runs it: a hyperlink a program printed (OSC 8), ⌘⇧ and ⌘⌥ keep their usual behavior. The
+        #       failure options are the command line's. Examples:
         #
         #           open *.md,*.markdown  /usr/local/bin/mdview "$AGT_PATH"
         #           open *.png,*.jpg  --error-hud  qlmanage -p "$AGT_PATH"
         #           open *.go,*.tex  code -g "$AGT_PATH:${AGT_LINE:-1}"
+        #           open *.xlsx,*.docx  /usr/bin/open "$AGT_PATH"
         #
         # Built-in actions (raw name → shipped default chord):
         #
@@ -207,12 +207,6 @@ public enum ConfigPaths {
         # global-hotkey ctrl+opt+space
 
         """
-    }
-
-    private static func starterChordSyntax(_ chord: Chord) -> String {
-        let rendered = chord.displayString
-        guard parseKeybind(rendered) == [chord] else { return "(not expressible)" }
-        return rendered
     }
 
     /// The agterm-scoped ghostty config file path within a resolved config directory: `<dir>/ghostty.conf`.

@@ -84,7 +84,7 @@ struct AppStoreCompanionsTests {
         #expect(recent.load().first?.session?.companions?.map(\.id) == [first.id, second.id])
 
         #expect(store.undoPendingClose())
-        #expect(store.workspaces[0].sessions.map(\.id) == [parent.id, first.id, second.id, after.id])
+        #expect(store.workspaces[0].sessions.map(\.id) == ([parent.id, first.id, second.id, after.id] as [UUID]))
         #expect(first.parentID == parent.id)
         #expect(second.parentID == parent.id)
         #expect(recent.load().isEmpty)
@@ -113,7 +113,7 @@ struct AppStoreCompanionsTests {
 
         let result = try g.store.closeSessionChecked(g.parent.id, expectCompanions: [page.id, g.second.id, g.first.id]).get()
 
-        #expect(result.closed == [g.parent.id, g.first.id, g.second.id, page.id])
+        #expect(result.closed == ([g.parent.id, g.first.id, g.second.id, page.id] as [UUID]))
         #expect(g.order == [g.after.id])
         #expect(try g.store.closeSessionChecked(g.after.id, expectCompanions: []).get().closed == [g.after.id])
     }
@@ -239,6 +239,43 @@ struct AppStoreCompanionsTests {
         #expect(parent.primaryRespawns == 1)
     }
 
+    // a new split ran the command, in the folder, of the never-shown split the respawn had discarded
+    @Test func aRespawnForgetsAHiddenSplit() throws {
+        let store = makeStore()
+        let workspace = store.addWorkspace(name: "work")
+        let parent = try #require(store.addSession(toWorkspace: workspace.id, cwd: "/start"))
+        _ = try store.addCompanion(to: parent.id).get()
+        parent.surface = SpySurface()
+        parent.hasSplit = true
+        parent.splitPaneIdentity = UUID()
+        parent.splitInitialCommand = "lazygit"
+        parent.splitCommandWait = true
+        parent.splitForegroundCommand = ["htop"]
+        parent.initialSplitCwd = "/old"
+        parent.splitAxis = .topBottom
+        parent.splitRatio = 0.8
+        parent.paneBackgrounds[.right] = BackgroundWatermark(kind: .color, colorHex: "#112233")
+        store.setRestoreCommand("claude --resume abc", pane: .right, forSession: parent.id)
+        store.openHud(parent.id, spec: HudSpec(message: "split"),
+                      size: HudPanelSize(widthPercent: 30, heightPercent: 8), paneIdentity: parent.splitPaneIdentity)
+        #expect(parent.openAsk(PendingAsk(id: UUID().uuidString, title: "Continue?", buttons: [ControlAskButton(id: "yes", label: "Yes")]),
+                               paneIdentity: parent.splitPaneIdentity))
+
+        #expect(store.closePrimaryPane(parent.id) == .respawned)
+        #expect(!parent.hudActive)
+        #expect(parent.askPending == nil)
+        store.toggleSplit(parent.id)
+
+        #expect(parent.splitRestoreCommand == nil)
+        #expect(parent.splitInitialCommand == nil)
+        #expect(!parent.splitCommandWait)
+        #expect(parent.splitForegroundCommand == nil)
+        #expect(parent.cwd(for: .right) == "/start")
+        #expect(parent.splitAxis == .leftRight)
+        #expect(parent.splitRatio == nil)
+        #expect(parent.paneBackgrounds[.right] == nil)
+    }
+
     // a shell exiting as soon as it started respawned forever, saving the store on every turn
     @Test func aParentWhoseRespawnedShellExitsAtOnceClosesWithItsGroup() throws {
         let store = makeStore()
@@ -288,7 +325,7 @@ struct AppStoreCompanionsTests {
 
         let fresh = try store.convertToCompanion(task.id).get()
 
-        #expect(store.workspaces[0].sessions.map(\.id) == [before.id, fresh.id, task.id, after.id])
+        #expect(store.workspaces[0].sessions.map(\.id) == ([before.id, fresh.id, task.id, after.id] as [UUID]))
         #expect(fresh.parentID == nil)
         #expect(fresh.initialCwd == "/work/task")
         #expect(fresh.customName == nil)
@@ -355,7 +392,7 @@ extension AppStoreCompanionsTests {
 
         try g.store.moveCompanions([g.parent.id, other.id], under: g.after.id).get()
 
-        #expect(g.order == [g.after.id, g.parent.id, g.first.id, g.second.id, other.id, otherChild.id, existing.id])
+        #expect(g.order == ([g.after.id, g.parent.id, g.first.id, g.second.id, other.id, otherChild.id, existing.id] as [UUID]))
         #expect([g.parent, g.first, g.second, other, otherChild].allSatisfy { $0.parentID == g.after.id })
     }
 
@@ -366,7 +403,7 @@ extension AppStoreCompanionsTests {
 
         try g.store.promoteCompanions([g.first.id, otherChild.id], inWorkspace: g.work.id, slot: 1).get()
 
-        #expect(g.order == [g.parent.id, g.second.id, g.first.id, otherChild.id, g.after.id, other.id])
+        #expect(g.order == ([g.parent.id, g.second.id, g.first.id, otherChild.id, g.after.id, other.id] as [UUID]))
         #expect(g.first.parentID == nil && otherChild.parentID == nil)
     }
 }

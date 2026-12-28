@@ -25,6 +25,8 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
     public let reconnect: ControlReconnect?
     /// attachEnded is true while this remote pane's attach ended and it shows the ended notice, omitted otherwise.
     public let attachEnded: Bool?
+    /// attachWaiting is true while this remote pane waits for its origin to start it, omitted otherwise.
+    public let attachWaiting: Bool?
     /// paneID is the token `--pane-id` resolves, omitted for a slot whose surface carries none.
     public let paneID: String?
     /// pendingMessages counts the pane's unacked bus messages, omitted at zero.
@@ -40,7 +42,7 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
     }
 
     public init(id: String, kind: String, active: Bool, visible: Bool, backedByZmx: Bool?,
-                lead: ZmxLeadRole? = nil, device: String? = nil, reconnect: ControlReconnect? = nil, attachEnded: Bool? = nil,
+                lead: ZmxLeadRole? = nil, device: String? = nil, reconnect: ControlReconnect? = nil, attachEnded: Bool? = nil, attachWaiting: Bool? = nil,
                 paneID: String? = nil, pendingMessages: Int? = nil, remote: Bool? = nil, originPaneID: String? = nil) {
         self.id = id
         self.kind = kind
@@ -51,6 +53,7 @@ public struct ControlSurfaceNode: Codable, Sendable, Equatable {
         self.device = device
         self.reconnect = reconnect
         self.attachEnded = attachEnded
+        self.attachWaiting = attachWaiting
         self.paneID = paneID
         self.pendingMessages = pendingMessages
         self.remote = remote
@@ -83,12 +86,10 @@ public struct ControlHudNode: Codable, Sendable, Equatable {
     /// static case included, so a caller reads one field rather than inferring absence.
     public let spinner: String
     /// The panel's own `#rrggbb` background; nil/omitted when it keeps the session's terminal background. The
-    /// color the open set, which survives every `session.hud.update` — the surface reads it once at creation,
-    /// so this always names what the panel paints.
+    /// background is fixed at open.
     public let backgroundColor: String?
     /// The panel's `#rrggbb` TEXT color; nil/omitted when it keeps the terminal foreground. Unlike
-    /// `backgroundColor` this tracks the LATEST `session.hud.update`, the header the helper re-reads being
-    /// what paints it.
+    /// the background, this tracks the latest update.
     public let textColor: String?
     /// The EFFECTIVE share of the pane's WIDTH the panel occupies — the app's measurement, or the caller's
     /// `sizePercent` override, either way bounded by `HudLayout.clampSizePercent`, so a requested 100 reads
@@ -315,7 +316,7 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
     public let splitForegroundShell: String?
     /// The main pane's PERSISTED restore-command override, the read side of `session.restore`. Tri-state:
     /// omitted = no override (auto-capture), `""` = pinned to nothing (a plain shell), a command = that shell
-    /// line runs on the next launch. Read from persisted state, so it still reports the pin after the
+    /// line runs on the next launch or reopen. Read from persisted state, so it still reports the pin after the
     /// override fired. Unrelated to `foreground`, the LIVE process.
     public let restoreCommand: String?
     /// The split (right) pane's persisted restore-command override, the split analogue of `restoreCommand`
@@ -340,6 +341,9 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
     /// When the status was last set, idle and repeated values included, as epoch seconds on the
     /// `ControlEvent.ts` clock. Omitted before any set; retained for a restored completion.
     public let statusChangedAt: Double?
+    /// statusSince is when the status last changed to its current value, idle included, as epoch seconds; on a row
+    /// shown from another host it is that host's time when the host sends one.
+    public let statusSince: Double?
     /// activePanes lists the panes still reporting `active` (`"left"|"right"|"scratch"`), empty when none, whatever the row shows:
     /// a pane's turn end leaves the row on another pane's work, and this says which panes are working. Omitted
     /// only for a row mirroring an origin that does not send the list.
@@ -438,6 +442,11 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
     public let snoozeWake: String?
     /// snoozeShowing is whether the session shows for its episode under `while-blocked`; omitted when not snoozed.
     public let snoozeShowing: Bool?
+    /// reviews are the session's open reviews, oldest first; omitted with none.
+    public let reviews: [ControlReviewNode]?
+    /// reportedStatus and its pane are the status under the `blocked` of an open review, idle included; omitted with none.
+    public let reportedStatus: String?
+    public let reportedStatusPane: String?
 
     public init(id: String, name: String, cwd: String, title: String? = nil, active: Bool, split: Bool,
                 hasSplit: Bool? = nil, backedByZmx: Bool?, splitAxis: String? = nil,
@@ -452,7 +461,7 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
                 foregroundShell: String? = nil, splitForegroundShell: String? = nil,
                 restoreCommand: String? = nil, splitRestoreCommand: String? = nil, status: String? = nil,
                 statusPane: String? = nil, statusBlink: Bool? = nil, statusColor: String? = nil,
-                statusShape: String? = nil, statusChangedAt: Double? = nil, activePanes: [String]? = nil,
+                statusShape: String? = nil, statusChangedAt: Double? = nil, statusSince: Double? = nil, activePanes: [String]? = nil,
                 background: BackgroundWatermark? = nil, paneBackgrounds: PaneBackgrounds? = nil, unseen: Int? = nil,
                 fontSize: Double? = nil, splitFontSize: Double? = nil, scratchFontSize: Double? = nil,
                 surfaces: [ControlSurfaceNode]? = nil, realized: Bool? = nil,
@@ -465,7 +474,11 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
                 tint: String? = nil, tintOn: [String]? = nil, parent: String? = nil, collapsed: Bool? = nil,
                 content: String? = nil, info: SessionInfo? = nil, remoteSessionID: String? = nil, followsCompanions: Bool? = nil,
                 progress: [ControlPaneProgress]? = nil, snoozedUntil: Double? = nil, snoozeEffectiveUntil: Double? = nil,
-                snoozeWake: String? = nil, snoozeShowing: Bool? = nil) {
+                snoozeWake: String? = nil, snoozeShowing: Bool? = nil, reviews: [ControlReviewNode]? = nil,
+                reportedStatus: String? = nil, reportedStatusPane: String? = nil) {
+        self.reviews = reviews
+        self.reportedStatus = reportedStatus
+        self.reportedStatusPane = reportedStatusPane
         self.progress = progress
         self.snoozedUntil = snoozedUntil
         self.snoozeEffectiveUntil = snoozeEffectiveUntil
@@ -521,6 +534,7 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
         self.statusColor = statusColor
         self.statusShape = statusShape
         self.statusChangedAt = statusChangedAt
+        self.statusSince = statusSince
         self.activePanes = activePanes
         self.lastSelectedAt = lastSelectedAt
         self.tint = tint
@@ -553,7 +567,8 @@ public struct ControlSessionNode: Codable, Sendable, Equatable {
 public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// pane is the pane role, omitted for the session-wide slot.
     public let pane: String?
-    /// file, url, image, markdown, document, pdf and text name the source; exactly one is set.
+    /// file, url, image, markdown, document, pdf, text and review name the source; exactly one is set, but a review of
+    /// text or a diff has `text` too.
     public let file: String?
     /// cwd is a file page's read grant, omitted when it has none.
     public let cwd: String?
@@ -565,6 +580,8 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// pdf is a PDF file shown by WebKit's PDF view, with no file grant or bridge.
     public let pdf: String?
     public let text: ControlTextOverlayNode?
+    /// markdownView is a markdown page's or review's search and headings, omitted when it has neither.
+    public let markdownView: ControlMarkdownViewNode?
     /// state is `loading`, `loaded` or `failed`.
     public let state: String
     public let error: String?
@@ -580,6 +597,9 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// acceptFiles says whether the page receives the paths of files dropped or pasted on it. Always present; an
     /// absent key decodes as false, since an older running server omits it.
     public let acceptFiles: Bool
+    /// fileDrops says whether the page was opened with `--file-drops`; an older Mac or a phone showing it still refuses
+    /// the drop. Always present; an absent key decodes as false, since an older running server omits it.
+    public let fileDrops: Bool
     /// chromeless says whether the page shows without its identity strip. Always present; an absent key
     /// decodes as false, since an older running server omits it.
     public let chromeless: Bool
@@ -589,6 +609,8 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// browse says whether the page's main frame may leave its first origin. Always present; an absent key
     /// decodes as false, since an older running server omits it.
     public let browse: Bool
+    /// esc is what Esc does to a URL page that leaves it unhandled, `close` or `hide`; omitted when the page keeps Esc.
+    public let esc: String?
     /// zoom is the page zoom factor, 1 at actual size. One app-wide value, so every page reports the same.
     public let zoom: Double?
     /// id is the page's identity, the one `session.overlay.result --page` reads; an older server omits it.
@@ -603,15 +625,19 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
     /// `AppStore.releaseHiddenClickedPage` decides whether a click replaces the page, and `hidden` here also
     /// covers states it leaves alone.
     public let clicked: Bool?
+    /// review is the id of the review the page is, omitted for any other page.
+    public let review: String?
 
     public init(pane: String?, file: String? = nil, cwd: String? = nil, url: String? = nil, image: String? = nil,
-                markdown: String? = nil, document: String? = nil, pdf: String? = nil, text: ControlTextOverlayNode? = nil, state: String,
+                markdown: String? = nil, document: String? = nil, pdf: String? = nil, text: ControlTextOverlayNode? = nil,
+                markdownView: ControlMarkdownViewNode? = nil, state: String,
                 error: String?, page: String? = nil, title: String? = nil, canGoBack: Bool? = nil,
                 canGoForward: Bool? = nil, navigation: Bool? = nil, javascript: Bool = false, acceptFiles: Bool = false,
-                chromeless: Bool = false,
-                zoom: Double? = nil, id: String? = nil, persistent: Bool = false, browse: Bool = false,
-                hidden: Bool? = nil, remote: Bool? = nil, replica: Bool? = nil, clicked: Bool? = nil) {
+                fileDrops: Bool = false, chromeless: Bool = false,
+                zoom: Double? = nil, id: String? = nil, persistent: Bool = false, browse: Bool = false, esc: String? = nil,
+                hidden: Bool? = nil, remote: Bool? = nil, replica: Bool? = nil, clicked: Bool? = nil, review: String? = nil) {
         self.id = id
+        self.review = review
         self.clicked = clicked
         self.hidden = hidden
         self.remote = remote
@@ -625,6 +651,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         self.document = document
         self.pdf = pdf
         self.text = text
+        self.markdownView = markdownView
         self.state = state
         self.error = error
         self.page = page
@@ -634,15 +661,17 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         self.navigation = navigation
         self.javascript = javascript
         self.acceptFiles = acceptFiles
+        self.fileDrops = fileDrops
         self.chromeless = chromeless
         self.persistent = persistent
         self.browse = browse
+        self.esc = esc
         self.zoom = zoom
     }
 
     enum CodingKeys: String, CodingKey {
-        case pane, file, cwd, url, image, markdown, document, pdf, text, state, error, page, title, canGoBack, canGoForward, navigation, javascript
-        case acceptFiles, chromeless, persistent, browse, zoom, id, hidden, remote, replica, clicked
+        case pane, file, cwd, url, image, markdown, document, pdf, text, markdownView, state, error, page, title, canGoBack, canGoForward, navigation, javascript
+        case acceptFiles, fileDrops, chromeless, persistent, browse, esc, zoom, id, hidden, remote, replica, clicked, review
     }
 
     public init(from decoder: Decoder) throws {
@@ -656,6 +685,7 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         document = try c.decodeIfPresent(String.self, forKey: .document)
         pdf = try c.decodeIfPresent(String.self, forKey: .pdf)
         text = try c.decodeIfPresent(ControlTextOverlayNode.self, forKey: .text)
+        markdownView = try c.decodeIfPresent(ControlMarkdownViewNode.self, forKey: .markdownView)
         state = try c.decode(String.self, forKey: .state)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         page = try c.decodeIfPresent(String.self, forKey: .page)
@@ -665,15 +695,18 @@ public struct ControlHtmlOverlayNode: Codable, Sendable, Equatable {
         navigation = try c.decodeIfPresent(Bool.self, forKey: .navigation)
         javascript = try c.decode(Bool.self, forKey: .javascript)
         acceptFiles = try c.decodeIfPresent(Bool.self, forKey: .acceptFiles) ?? false
+        fileDrops = try c.decodeIfPresent(Bool.self, forKey: .fileDrops) ?? false
         chromeless = try c.decodeIfPresent(Bool.self, forKey: .chromeless) ?? false
         persistent = try c.decodeIfPresent(Bool.self, forKey: .persistent) ?? false
         browse = try c.decodeIfPresent(Bool.self, forKey: .browse) ?? false
+        esc = try c.decodeIfPresent(String.self, forKey: .esc)
         zoom = try c.decodeIfPresent(Double.self, forKey: .zoom)
         id = try c.decodeIfPresent(String.self, forKey: .id)
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden)
         remote = try c.decodeIfPresent(Bool.self, forKey: .remote)
         replica = try c.decodeIfPresent(Bool.self, forKey: .replica)
         clicked = try c.decodeIfPresent(Bool.self, forKey: .clicked)
+        review = try c.decodeIfPresent(String.self, forKey: .review)
     }
 }
 
@@ -743,10 +776,11 @@ public struct ControlWorkspaceNode: Codable, Sendable, Equatable {
     /// the selected session stays behind in another one). The read
     /// side of the write-only `workspace.focus`/`workspace.filter`.
     ///
-    /// A workspace ROW is VISIBLE iff `tree.sidebarVisible && ((tree.sidebarMode == "tree" &&
-    /// (!tree.workspaceFilter || focused)) || (tree.sidebarMode == "flagged" &&
-    /// tree.sidebarFlaggedLayout == "tree" && one of its sessions is `flagged`))`, every term on the same
-    /// `tree` response — no second call needed. The parentheses matter: the focus filter restricts the
+    /// A workspace ROW is VISIBLE iff `tree.sidebarVisible && ((tree.sidebarMode == "tree" && tree.activeProjection == null &&
+    /// (!tree.workspaceFilter || focused)) || (tree.activeProjection != null && one of its sessions is listed in that
+    /// projection's `sessions` and survives snooze filtering) || (tree.sidebarMode == "flagged" &&
+    /// tree.sidebarFlaggedLayout == "tree" && one of its sessions is `flagged` and survives snooze filtering))`, every
+    /// term but the snooze filtering on the same `tree` response. The parentheses matter: the focus filter restricts the
     /// ordinary tree only, and flagged mode ignores it. The shorter forms are wrong: `focused &&
     /// workspaceFilter` reports nothing visible while the filter is off, and a bare `!workspaceFilter ||
     /// focused` reports rows behind a hidden sidebar and under the FLAT flagged list, which has none. The

@@ -135,6 +135,9 @@ final class CommandJourneyTests {
         let named = try await workspaces().filter { [work, other].contains($0.id) }
         #expect(named.map(\.name) == ["other", "renamed"])
         #expect(named.map { $0.sessions.map(\.id) } == [[a, c], [b]])
+        let placed = [try await run("workspace", "new", "first", "--before", other).id, try await run("workspace", "new", "next", "--after", other).id]
+        #expect(try await workspaces().filter { placed.contains($0.id) || [work, other].contains($0.id) }.map(\.name)
+            == ["first", "other", "next", "renamed"])
 
         try await run("session", "move", work, "--target", a)
         try await run("workspace", "delete", "--target", other)
@@ -359,6 +362,7 @@ final class CommandJourneyTests {
         _ = try await run("workspace", "flag", "off", "--target", work)
         _ = try await run("workspace", "tint", "#00ff00", "--target", work)
         let later = try #require(try await run("workspace", "new", "later").id)
+        #expect(mac.currentWorkspaceID?.uuidString == later)
         _ = try await run("workspace", "rename", "sooner", "--target", later)
         _ = try await run("workspace", "move", "--to", "up", "--target", later)
         _ = try await run("session", "move", later, "--target", first)

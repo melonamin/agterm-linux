@@ -281,21 +281,20 @@ struct PhonePushTests {
     @Test func anAlertHeldBackAfterTheWatchStoppedGoesOnceNoMacIsInUse() async throws {
         try enroll()
         let ticks = Ticks()
-        var inUse = true
-        push.away = { !inUse }
+        push.away = { false }
         push.pause = { _ in await ticks.wait() }
         let (first, second) = (try session("first"), try session("second"))
         block(first)
         #expect(await ticks.pass())
-        inUse = false
+        push.away = { true }
         #expect(await ticks.pass())
         #expect(await settled.next())
         #expect(await ticks.drain())
 
-        inUse = true
+        push.away = { false }
         block(second)
         #expect(await ticks.pass())
-        inUse = false
+        push.away = { true }
         #expect(await ticks.pass())
         #expect(await settled.next())
         #expect(await relay.alerts.map(\.sessionName) == [first.displayName, second.displayName])
@@ -305,8 +304,7 @@ struct PhonePushTests {
     func aLiveBlockAQuietSnoozeParkedSendsNoPushAfterItsUnsnooze(snoozedFirst: Bool) async throws {
         try enroll()
         let ticks = Ticks()
-        var inUse = true
-        push.away = { !inUse }
+        push.away = { false }
         push.pause = { _ in await ticks.wait() }
         let (parked, sentinel) = (try session("parked"), try session("sentinel"))
         let until = clock.now.addingTimeInterval(3600)
@@ -316,7 +314,7 @@ struct PhonePushTests {
         #expect(host.unsnooze([parked.id]))
         block(sentinel)
         #expect(await ticks.pass())
-        inUse = false
+        push.away = { true }
         #expect(await ticks.pass())
         #expect(await settled.next())
         #expect(await ticks.drain())

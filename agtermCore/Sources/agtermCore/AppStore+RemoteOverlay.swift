@@ -131,7 +131,12 @@ extension AppStore {
     @discardableResult
     public func closeRemoteOverlay(_ sessionID: UUID, pane: OverlayPane?) -> Bool {
         guard let session = session(withID: sessionID), let slot = session.remoteOverlays.slot(pane) else { return false }
-        if slot.page != nil {
+        if let page = slot.page {
+            if let review = page.overlay.source.reviewID, let entry = ReviewRegistry.shared.entry(review) {
+                // ending the review calls this again to empty the slot
+                if entry.visit != nil { bringHome(review) } else { _ = endReview(review, .cancelled, by: .control) }
+                return true
+            }
             if let owner = slot.owner { presentationHub?.send(.pageClose(PresentationPageChange(page: slot.job)), toOwner: owner) }
             endRemotePage(slot.job, in: session)
             return true
@@ -181,6 +186,7 @@ extension AppStore {
         // and any other resize replaces the size whole and ends that
         let merge = slot.presenterSized && sizePercent == nil && !points.isEmpty
         session.remoteOverlays.resize(job: slot.job, sizePercent: size, points: merged, presenterSized: merge)
+        if let review = slot.page?.overlay.source.reviewID { ReviewRegistry.shared.setPanel(of: review) { $0.resize(size, merged) } }
         let sent = presentablePoints(merge ? points : merged, owner: owner)
         let delivered = slot.page != nil
             ? sendRemotePageCommand(sessionID, pane: nil, action: .resize, sizePercent: size, points: sent, merge: merge ? true : nil)
@@ -238,6 +244,7 @@ extension AppStore {
                 session.remoteOverlays.update(job: slot.job) { $0.owner = nil }
                 session.remoteOverlays.updatePage(slot.job) { $0.claimed = false }
                 settleRemoteTextWaits(job: slot.job)
+                if page.overlay.source.reviewID != nil { RemotePageEnds.shared.onDrain?(page.overlay.id) }
                 RemotePageEnds.shared.onWithdrawn?(page.overlay.id)
                 continue
             }
@@ -281,10 +288,20 @@ extension AppStore {
         disposeMailboxes(of: session)
         clearProgress(of: session, reason: .closed)
         for job in session.remoteOverlays.candidates.keys { dropPageCandidate(job, in: session) }
+        for review in ReviewRegistry.shared.visitors(of: session.id) { bringHome(review) }
+        takeBackReviews(of: session)
         for slot in session.remoteOverlays.slots { closeRemoteOverlay(session.id, pane: slot.pane) }
         session.remoteOverlays = RemoteOverlays()
         for slot in session.overlayReplicas { closeReplicaOverlay(slot.replica.job, forSession: session.id) }
+        stopRemoteStream(of: session)
         closeReplicaPages(of: session)
+    }
+
+    /// stopRemoteStream ends the presentation stream of an attached row that is going away. Call it before the row's
+    /// pages are released: a close reported over a live stream reads as the user's and ends the page on its origin too.
+    public func stopRemoteStream(of session: Session) {
+        guard session.remoteHost != nil else { return }
+        onRemoteRowVisibility?(session, false)
     }
 
     /// `remoteOverlays` read-back: one entry per slot a viewer holds.
@@ -299,10 +316,12 @@ extension AppStore {
 
     /// Runs `change` and invalidates the tree when it took or freed a slot. Not every call does: a held
     /// `--wait` slot outlives its job, and a slot can already be gone.
-    private func trackingSlots(of session: Session, _ change: () -> Void) {
+    func trackingSlots(of session: Session, _ change: () -> Void) {
         let before = session.remoteOverlays.slots.map(\.job)
         change()
-        if session.remoteOverlays.slots.map(\.job) != before { scheduleTreeChanged() }
+        guard session.remoteOverlays.slots.map(\.job) != before else { return }
+        scheduleTreeChanged()
+        placeWaitingReviews(of: session)
     }
 
     func localOverlayHolds(_ pane: OverlayPane?, in session: Session) -> Bool {

@@ -42,6 +42,112 @@ final class WorkspaceSidebarCompanionsTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testAClickLeavesRevealedGroupsOpenUntilADoubleClickCannotFollow() throws {
+        let group = try seed()
+        let store = group.store
+        let late = store.addWorkspace(name: "late")
+        XCTAssertNotNil(store.addSession(toWorkspace: late.id, cwd: "/tmp"))
+        let other = store.addWorkspace(name: "other")
+        let clicked = try XCTUnwrap(store.addSession(toWorkspace: other.id, cwd: "/tmp"))
+        store.setWorkspaceExpanded(group.work.id, expanded: false)
+        store.setWorkspaceExpanded(late.id, expanded: false)
+        store.selectSession(group.after.id)
+        buildSidebar(for: store)
+        coordinator.syncSelection()
+        let work = try node(group.work.id)
+        func click(_ id: UUID) throws {
+            let before = try row(id)
+            outline.selectRowIndexes(IndexSet(integer: before), byExtendingSelection: false)
+            coordinator.syncSelection()
+            XCTAssertEqual(store.selectedSessionID, id)
+            XCTAssertEqual(try row(id), before)
+        }
+        func clickName(of id: UUID) throws -> DispatchWorkItem {
+            let clickedRow = try row(id)
+            let rect = outline.rect(ofRow: clickedRow)
+            try aimClick(at: NSPoint(x: rect.midX, y: rect.midY), row: clickedRow)
+            coordinator.handleSingleClick(outline)
+            return try XCTUnwrap(coordinator.pendingRowToggle)
+        }
+        func isSavedOpen(_ id: UUID) -> Bool { store.workspaces.contains { $0.id == id && $0.isExpanded } }
+
+        try click(clicked.id)
+        coordinator.suppressExpansionPersist = true
+        outline.expandItem(try node(late.id))
+        coordinator.suppressExpansionPersist = false
+        try XCTUnwrap(coordinator.foldBack.pending).perform()
+        XCTAssertTrue(outline.isItemExpanded(work))
+        coordinator.foldBack.clickedAt = -.infinity
+        coordinator.foldBack.mouseButtonsDown = { true }
+        try XCTUnwrap(coordinator.foldBack.pending).perform()
+        XCTAssertTrue(outline.isItemExpanded(work))
+        coordinator.foldBack.mouseButtonsDown = { false }
+        try XCTUnwrap(coordinator.foldBack.pending).perform()
+        XCTAssertFalse(outline.isItemExpanded(work))
+        XCTAssertTrue(outline.isItemExpanded(try node(late.id)))
+
+        store.selectSession(group.after.id)
+        coordinator.syncSelection()
+        XCTAssertFalse(outline.isItemExpanded(try node(late.id)))
+        try click(clicked.id)
+        let close = try clickName(of: group.work.id)
+        coordinator.foldBack.clickedAt = -.infinity
+        try XCTUnwrap(coordinator.foldBack.pending).perform()
+        XCTAssertTrue(outline.isItemExpanded(work))
+        close.perform()
+        XCTAssertFalse(outline.isItemExpanded(work))
+        XCTAssertFalse(isSavedOpen(group.work.id))
+
+        let open = try clickName(of: group.work.id)
+        coordinator.foldBack.clickedAt = -.infinity
+        store.selectSession(group.after.id)
+        coordinator.syncSelection()
+        open.perform()
+        XCTAssertTrue(isSavedOpen(group.work.id))
+
+        store.setWorkspaceExpanded(group.work.id, expanded: false)
+        coordinator.collapseOthers()
+        XCTAssertTrue(outline.isItemExpanded(work))
+        XCTAssertFalse(isSavedOpen(group.work.id))
+
+        coordinator.foldBack.clickedAt = -.infinity
+        store.selectSession(clicked.id)
+        coordinator.syncSelection()
+        _ = try clickName(of: late.id)
+        let both = try clickName(of: group.work.id)
+        coordinator.foldBack.clickedAt = -.infinity
+        both.perform()
+        XCTAssertTrue(isSavedOpen(late.id))
+        XCTAssertTrue(isSavedOpen(group.work.id))
+    }
+
+    func testClicksNeverFoldOrOpenAWorkspaceWithoutSessions() throws {
+        let store = try XCTUnwrap(library.activeStore)
+        for expanded in [true, false] {
+            let empty = store.addWorkspace(name: "empty")
+            store.setWorkspaceExpanded(empty.id, expanded: expanded)
+            buildSidebar(for: store)
+            let row = try self.row(empty.id)
+            outline.layoutSubtreeIfNeeded()
+            let cell = try XCTUnwrap(outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCellView)
+            cell.layoutSubtreeIfNeeded()
+            let icon = try XCTUnwrap(cell.imageView)
+            let iconFrame = icon.convert(icon.bounds, to: outline)
+            let rect = outline.rect(ofRow: row)
+
+            try aimClick(at: NSPoint(x: rect.midX, y: rect.midY), row: row)
+            coordinator.handleSingleClick(outline)
+            XCTAssertNil(coordinator.pendingRowToggle)
+            try aimClick(at: NSPoint(x: iconFrame.midX, y: iconFrame.midY), row: row)
+            coordinator.handleSingleClick(outline)
+            XCTAssertEqual(store.workspaces.first { $0.id == empty.id }?.isExpanded, expanded)
+            coordinator.handleDoubleClick(outline)
+            XCTAssertEqual(store.workspaces.first { $0.id == empty.id }?.isExpanded, expanded)
+            XCTAssertFalse(coordinator.renameController.isRenameInFlight)
+            window.orderOut(nil)
+        }
+    }
+
     func testFoldingAParentKeepsTheActiveCompanion() throws {
         let group = try seed()
         buildSidebar(for: group.store)
@@ -51,6 +157,60 @@ final class WorkspaceSidebarCompanionsTests: XCTestCase {
         outline.collapseItem(try node(group.parent.id))
 
         XCTAssertEqual(group.store.selectedSessionID, group.first.id)
+    }
+
+    func testVisibleStepsFollowRevealsOnlyWhileTheSidebarIsShown() throws {
+        let group = try seed()
+        let store = group.store
+        let folded = store.addWorkspace(name: "folded")
+        let hidden = try XCTUnwrap(store.addSession(toWorkspace: folded.id, cwd: "/tmp"))
+        let initial = try XCTUnwrap(store.navigableSessions.first)
+        buildSidebar(for: store)
+        store.selectSession(group.first.id)
+        coordinator.syncSelection()
+        let parent = try node(group.parent.id)
+        let workspace = try node(folded.id)
+        outline.collapseItem(parent)
+        outline.collapseItem(workspace)
+
+        func step(_ action: Action, to expected: Session, line: UInt = #line) {
+            actions.dispatch(action)
+            coordinator.syncSelection()
+            XCTAssertEqual(store.selectedSessionID, expected.id, line: line)
+        }
+
+        step(.nextVisibleSession, to: group.after)
+        XCTAssertFalse(outline.isItemExpanded(parent))
+        step(.nextVisibleSession, to: initial)
+        XCTAssertFalse(outline.isItemExpanded(workspace))
+        step(.previousVisibleSession, to: group.after)
+
+        step(.nextSession, to: hidden)
+        XCTAssertTrue(outline.isItemExpanded(workspace))
+        step(.nextVisibleSession, to: initial)
+        XCTAssertFalse(outline.isItemExpanded(workspace))
+        step(.previousVisibleSession, to: group.after)
+        step(.previousSession, to: group.second)
+        XCTAssertTrue(outline.isItemExpanded(parent))
+        step(.previousVisibleSession, to: group.first)
+        XCTAssertTrue(outline.isItemExpanded(parent))
+        step(.previousSession, to: group.parent)
+        XCTAssertFalse(outline.isItemExpanded(parent))
+
+        store.setSidebarVisible(false)
+        coordinator = nil
+        outline = nil
+        window = nil
+        store.selectSession(initial.id)
+        actions.dispatch(.previousVisibleSession)
+        XCTAssertEqual(store.selectedSessionID, group.after.id)
+        actions.dispatch(.previousVisibleSession)
+        XCTAssertEqual(store.selectedSessionID, group.parent.id)
+        store.selectSession(initial.id)
+        store.setSidebarVisible(true)
+        buildSidebar(for: store)
+        XCTAssertFalse(outline.isItemExpanded(try node(folded.id)))
+        XCTAssertFalse(outline.isItemExpanded(try node(group.parent.id)))
     }
 
     func testANoRevealSelectKeepsTheFoldedParentFoldedUntilAPlainSelect() throws {
@@ -151,6 +311,17 @@ final class WorkspaceSidebarCompanionsTests: XCTestCase {
         return CompanionRows(store: store, work: work, parent: parent, first: first, second: second, after: after)
     }
 
+    /// a posted event can come back with other coordinates on macOS 26, so the outline gets the point directly
+    private func aimClick(at point: NSPoint, row: Int) throws {
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
+        NSApp.postEvent(event, atStart: true)
+        XCTAssertNotNil(NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true))
+        outline.fakeClickedRow = row
+        outline.fakeClickPoint = point
+    }
+
     private func node(_ id: UUID) throws -> SidebarNode {
         try XCTUnwrap(outline.item(atRow: try row(id)) as? SidebarNode)
     }
@@ -163,6 +334,7 @@ final class WorkspaceSidebarCompanionsTests: XCTestCase {
     private func buildSidebar(for store: AppStore) {
         outline = RecordingOutlineView()
         coordinator = WorkspaceSidebar.Coordinator(store: store, actions: actions)
+        coordinator.foldBack.mouseButtonsDown = { false }
         outline.dataSource = coordinator
         outline.delegate = coordinator
         outline.headerView = nil
@@ -197,6 +369,13 @@ private struct CompanionRows {
 }
 
 final class RecordingOutlineView: NSOutlineView {
+    var fakeClickedRow: Int?
+    override var clickedRow: Int { fakeClickedRow ?? super.clickedRow }
+    var fakeClickPoint: NSPoint?
+    override func convert(_ point: NSPoint, from view: NSView?) -> NSPoint {
+        if view == nil, let fakeClickPoint { return fakeClickPoint }
+        return super.convert(point, from: view)
+    }
     private(set) var dropItem: Any?
     private(set) var dropChildIndex = SidebarDrop.onItemIndex
 

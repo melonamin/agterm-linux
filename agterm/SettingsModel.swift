@@ -582,8 +582,8 @@ final class SettingsModel {
         }
     }
 
-    /// Re-read `keymap.conf` and post `.agtermKeymapChanged` so the custom-command runner and action palette
-    /// rebuild (menu shortcuts re-render off the `@Observable` `keymap`). Parse errors/conflicts surface as
+    /// Post `.agtermKeymapChanged` so KeyboardMonitor rebuilds its matcher and the palette refreshes.
+    /// Menu shortcuts observe the keymap directly. Parse errors/conflicts surface as
     /// a banner, safe here because this runtime path runs after notification registration — the startup
     /// path posts from the scene `.task` instead.
     func reloadKeymap() {
@@ -663,7 +663,14 @@ final class SettingsModel {
         // open windows reset live, closed ones by rewriting their snapshot file (the shared config reset
         // every surface to the default size, so a closed window mustn't reopen later overriding the new default).
         library.resetSessionFontSizesAllWindows()
+        return broadcastConfig(isDark: isDark)
+    }
+
+    @discardableResult
+    private func broadcastConfig(isDark: Bool) -> Int {
         let count = GhosttyApp.shared.reloadConfig(surfaces: liveSurfaces(), isDark: isDark)
+        // The primary face may change even if the pane bounds and terminal cell size stay the same.
+        for session in library.allOpenSessions() where session.hudActive { session.onHudGeometryChange?() }
         clearProgressIfDisabled()
         return count
     }
@@ -680,8 +687,7 @@ final class SettingsModel {
     /// silently wipe zoom; only explicit reloads carry that contract. The latch records the `isDark`
     /// actually applied.
     private func reloadConfigPreservingSessionZoom(isDark: Bool) {
-        GhosttyApp.shared.reloadConfig(surfaces: liveSurfaces(), isDark: isDark)
-        clearProgressIfDisabled()
+        broadcastConfig(isDark: isDark)
         lastAppliedIsDark = isDark
     }
 
@@ -867,6 +873,7 @@ final class SettingsModel {
 
     private func applyBaseFontSize() {
         GhosttyApp.shared.setBaseFontSize(settings.fontSize)
+        GhosttyApp.shared.setBaseFontFamily(settings.fontFamily)
     }
 
     private func applyAgentStatusColors() {

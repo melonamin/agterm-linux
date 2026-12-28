@@ -4,8 +4,7 @@ import XCTest
 import agtermCore
 
 /// Hosted coverage for `AppActions`' palette surface: the ⌃⇧P palette's "Move Session to X" destinations,
-/// built from live `AppStore` state in the app target so it needs a window library and a real store, and the built-in
-/// dispatch `perform(_:)` routes a keybound action through.
+/// built from live `AppStore` state in the app target so it needs a window library and a real store.
 @MainActor
 final class AppActionsPaletteTests: XCTestCase {
     private var stateDir: URL!
@@ -55,13 +54,36 @@ final class AppActionsPaletteTests: XCTestCase {
         XCTAssertEqual(store.workspace(forSession: second.id)?.id, target.id)
     }
 
-    // an action neither a palette row nor `paletteLessHandler(for:)` covers can still be bound in
-    // keymap.conf, where it would swallow its key and do nothing.
-    func testEveryBuiltinActionReachesADispatchPath() {
-        let viaPalette = Set(PaletteCommand.allCases.compactMap(\.builtinAction))
-        let paletteLess = Set(BuiltinAction.allCases.filter { actions.paletteLessHandler(for: $0) != nil })
+    func testDeleteWindowRowDisablesWhenOnlyOneWindowRemains() throws {
+        let second = library.newWindow()
+        let delete = try XCTUnwrap(actions.paletteActions().first { $0.title == "Delete Window" })
+        XCTAssertTrue(delete.isEnabled())
 
-        XCTAssertTrue(viaPalette.isDisjoint(with: paletteLess), "an action must have exactly one dispatch path")
-        XCTAssertEqual(viaPalette.union(paletteLess), Set(BuiltinAction.allCases))
+        library.removeWindow(second.id)
+        XCTAssertFalse(delete.isEnabled())
+        XCTAssertFalse(delete.runIfEnabled())
+        XCTAssertEqual(library.windows.count, 1)
+    }
+
+    // Find was disabled with the terminal-only commands on a page session whose page has its own Find
+    func testFindIsEnabledOnlyForAPageSessionWithItsOwnFind() throws {
+        let store = try XCTUnwrap(library.activeStore)
+        let owner = try XCTUnwrap(store.currentWorkspaceID)
+        let terminal = try XCTUnwrap(store.addSession(toWorkspace: owner, cwd: NSHomeDirectory()))
+        for (source, enabled) in [(HtmlSource.markdown(path: "/tmp/notes.md"), true), (.file(path: "/tmp/page.html", grantRoot: nil), false)] {
+            _ = try store.addPageSession(after: terminal.id, overlay: HtmlOverlay(source: source)).get()
+            XCTAssertEqual(Action.toggleSearch.isEnabled(in: actions.actionContext), enabled)
+        }
+    }
+
+    // an ask from a remote host sits in the session's own slot, and Find opened under it took its keyboard
+    func testFindIsDisabledWhileAnAskCoversTheActivePageSession() throws {
+        let store = try XCTUnwrap(library.activeStore)
+        let owner = try XCTUnwrap(store.currentWorkspaceID)
+        let terminal = try XCTUnwrap(store.addSession(toWorkspace: owner, cwd: NSHomeDirectory()))
+        let page = try store.addPageSession(after: terminal.id, overlay: HtmlOverlay(source: .markdown(path: "/tmp/notes.md"))).get()
+        let ask = PendingAsk(id: UUID().uuidString, title: "Continue?", buttons: [ControlAskButton(id: "yes", label: "Yes")], style: .gui)
+        XCTAssertTrue(page.openAsk(ask))
+        XCTAssertFalse(Action.toggleSearch.isEnabled(in: actions.actionContext))
     }
 }

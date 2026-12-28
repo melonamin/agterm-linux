@@ -6,9 +6,15 @@ import agtermCore
 /// keyboard ownership can tell the dialog's own field editor from an unrelated one.
 @MainActor
 final class AskEditorBox {
+    /// askID is the ask whose dialog made this box; the dialog is keyed by it, so it never changes.
+    let askID: String
     private(set) weak var view: NSView?
     /// Runs when an editor joins a window, so a catcher that took focus before the editor existed hands it on.
     var onAttach: (() -> Void)?
+
+    init(askID: String) {
+        self.askID = askID
+    }
 
     func attach(_ editor: NSView) {
         view = editor
@@ -32,6 +38,11 @@ final class AskEditorBox {
     static func isAskEditor(_ responder: NSResponder?) -> Bool {
         if responder is AskTextView { return true }
         return ((responder as? NSTextView)?.delegate as AnyObject?) is AskTextField
+    }
+
+    static func box(holding responder: NSResponder?) -> AskEditorBox? {
+        if let field = (responder as? NSTextView)?.delegate as? AskTextField { return field.box }
+        return ((responder as? AskTextView)?.enclosingScrollView as? AskTextScrollView)?.box
     }
 
     /// Whether `responder` is the editor, a view inside it, or the field editor editing it.
@@ -273,7 +284,7 @@ final class AskTextFieldCell: NSTextFieldCell {
 /// The one-line field; it tells its box it is the live editor only while it sits in a window, since a
 /// measuring pass of `ViewThatFits` builds copies that are never shown.
 final class AskTextField: NSTextField {
-    private let box: AskEditorBox
+    let box: AskEditorBox
     var onFocus: (() -> Void)?
 
     override static var cellClass: AnyClass? {
@@ -305,7 +316,7 @@ final class AskTextField: NSTextField {
 
 /// The multiline editor's scroll view, registering with its box the way `AskTextField` does.
 final class AskTextScrollView: NSScrollView {
-    private let box: AskEditorBox
+    let box: AskEditorBox
 
     init(box: AskEditorBox) {
         self.box = box
@@ -443,9 +454,7 @@ struct AskChoiceList: View {
     @ViewBuilder
     private func marker(checked: Bool, current: Bool) -> some View {
         if style == .gui {
-            Image(systemName: form.multiple ? (checked ? "checkmark.square.fill" : "square")
-                                            : (checked ? "largecircle.fill.circle" : "circle"))
-                .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+            AskChoiceMarker(multiple: form.multiple, checked: checked, checkedColor: .accentColor, color: .secondary)
                 .frame(width: markerWidth)
         } else {
             Text(verbatim: form.multiple ? (checked ? "[x]" : "[ ]") : (checked ? "(•)" : "( )"))
@@ -453,5 +462,18 @@ struct AskChoiceList: View {
                 .fixedSize()
                 .frame(width: markerWidth, alignment: .leading)
         }
+    }
+}
+
+/// AskChoiceMarker is the checkbox or radio button before a choice.
+struct AskChoiceMarker: View {
+    let multiple: Bool
+    let checked: Bool
+    let checkedColor: Color
+    let color: Color
+
+    var body: some View {
+        Image(systemName: multiple ? (checked ? "checkmark.square.fill" : "square") : (checked ? "largecircle.fill.circle" : "circle"))
+            .foregroundStyle(checked ? checkedColor : color)
     }
 }

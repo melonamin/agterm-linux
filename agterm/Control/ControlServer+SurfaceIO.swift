@@ -41,7 +41,6 @@ extension ControlServer {
         guard let surface = chosen as? GhosttySurfaceView else {
             return .failure(ControlResponse(ok: false, error: "session not realized"))
         }
-        if let refusal = coveredRefusal(surface) { return .failure(refusal) }
         surface.expediteSpawn()
         return .success((surface, id))
     }
@@ -131,6 +130,7 @@ extension ControlServer {
         case .failure(let response):
             return response
         case .success(let (surface, id)):
+            if let refusal = coveredRefusal(surface) { return refusal }
             // the cast alone only proves the SLOT is filled; a false return is the view without a surface.
             guard surface.performBindingAction("select_all") else {
                 return ControlResponse(ok: false, error: "session not realized")
@@ -171,7 +171,7 @@ extension ControlServer {
     /// different things on one command than the other. A filled slot with an unrealized surface is the ms
     /// after `overlay.open`, and it names the OVERLAY rather than borrowing `session not realized`: the
     /// session is fine, it is the cover that is not up. An overlay shown on another Mac is refused first, then
-    /// a HUD, `overlayActive` alone being unable to tell the app's own painter from a caller's program.
+    /// a HUD, `overlayActive` alone being unable to tell the app's own message from a caller's program.
     private func overlayReadSurface(_ session: Session, pane: OverlayPane?) -> OverlayReadSurface {
         if let slot = session.remoteOverlays.slot(pane) {
             return .rejected(ControlResponse(ok: false, error: slot.page == nil ? OverlayResultError.shownElsewhere : OverlayHtmlError.noRead))
@@ -423,8 +423,7 @@ extension ControlServer {
             }
         }
         // the same validity gate `surface.zoom` applies, so an explicit id cannot reach an occupant the tree
-        // refuses to address: a HUD fills `overlaySurface` while `.overlay` reads unavailable, and without
-        // this a guessed `surface:<id>:overlay` would report the app's own message painter's cursor.
+        // refuses to address, such as the overlay slot while it holds a HUD.
         guard case let .session(sessionID, kind) = resolved.target,
               let session = resolved.store.session(withID: sessionID),
               TerminalZoomController.isTargetValid(resolved.target, in: resolved.store) else {
@@ -609,7 +608,11 @@ extension ControlServer {
         // a pane that does not lead its daemon takes scripted input through the daemon, never through
         // its own surface, whose keystrokes the daemon drops
         let session = store.session(withID: id)
-        let slot = pane == .right ? session?.splitSurface : (pane == .scratch ? nil : session?.surface)
+        let slot = switch pane {
+        case .right: session?.splitSurface
+        case .scratch: session?.scratchSurface
+        default: session?.surface
+        }
         if let surface = slot as? GhosttySurfaceView, let covered = coveredType(text, into: surface, session: id) {
             return covered
         }

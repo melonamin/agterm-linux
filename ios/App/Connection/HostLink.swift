@@ -46,6 +46,10 @@ final class HostLink {
     private static let logger = Logger(subsystem: "com.umputun.agterm.ios", category: "link")
 
     private(set) var state = State.idle
+    /// failure is why the last dial failed while the link keeps dialing; nil once it connects, stops or is suspended.
+    private(set) var failure: String?
+    /// dialing is a connection attempt under way, not one waiting out the backoff.
+    private(set) var dialing = false
     let host: Host
     /// onConnected runs each time a connection comes up, so the streams over it can open again.
     @ObservationIgnored var onConnected: () -> Void = {}
@@ -87,8 +91,10 @@ final class HostLink {
         generation += 1
         attempt?.cancel()
         attempt = nil
+        dialing = false
         closeParent()
         everConnected = false
+        failure = nil
         if case .stopped(let reason) = state, reason != .presenceNeeded { return }
         state = .idle
     }
@@ -106,10 +112,16 @@ final class HostLink {
     /// run runs one command, its deadline covering the wait for a slot, the channel open and the reply. A command whose
     /// task is cancelled before it is sent never runs. `stdin` is the command's whole input.
     func run(_ argv: [String], deadline: TimeInterval, stdin: Data? = nil) async -> (status: Int32, stdout: String) {
-        guard let command = RemoteCommand(argv: argv), let parent else { return (-1, "") }
+        (try? await attempt(argv, deadline: deadline, stdin: stdin)) ?? (-1, "")
+    }
+
+    /// attempt is `run` that throws the error `run` turns into `-1`.
+    func attempt(_ argv: [String], deadline: TimeInterval? = nil, stdin: Data? = nil) async throws -> (status: Int32, stdout: String) {
+        guard let command = RemoteCommand(argv: argv) else { throw LinkError.closed("not a remote command") }
+        guard let parent else { throw LinkError.closed("not connected") }
         let budget = budget
         do {
-            return try await Deadline.bounded(deadline, sleep: timing.sleep, error: .timedOut("run")) {
+            return try await Deadline.bounded(deadline ?? timing.run, sleep: timing.sleep, error: .timedOut("run")) {
                 guard await budget.queue(.oneShot) else { throw LinkError.closed("no slot") }
                 do {
                     let result = try await parent.run(command, stdin: stdin)
@@ -122,7 +134,7 @@ final class HostLink {
             }
         } catch {
             Self.logger.notice("run failed: \(String(describing: error), privacy: .public)")
-            return (-1, "")
+            throw error
         }
     }
 
@@ -251,9 +263,12 @@ final class HostLink {
         let current = generation
         if case .stopped = state { state = .connecting }
         if state == .idle { state = .connecting }
+        if state == .connected { state = .reconnecting }
+        dialing = delay == 0
         attempt = Task { [host, keys, timing] in
             if delay > 0 { await timing.sleep(delay) }
             guard !Task.isCancelled, current == self.generation else { return }
+            self.dialing = true
             do {
                 let key = try await keys.signingKey()
                 guard !Task.isCancelled, current == self.generation else { return }
@@ -274,10 +289,12 @@ final class HostLink {
 
     private func adopt(_ parent: SSHParent, generation current: Int) {
         attempt = nil
+        dialing = false
         self.parent = parent
         budget = ChannelBudget()
         failures = 0
         everConnected = true
+        failure = nil
         state = .connected
         seen(Date())
         onConnected()
@@ -296,16 +313,20 @@ final class HostLink {
 
     private func failed(_ error: Error) {
         attempt = nil
+        dialing = false
         if (error as NSError).domain == LAError.errorDomain {
             keys.forget()
+            failure = nil
             state = .stopped(.presenceNeeded)
             return
         }
         if let reason = error as? LinkError, reason.waitsForUser {
+            failure = nil
             state = .stopped(reason)
             return
         }
         Self.logger.notice("dial failed: \(String(describing: error), privacy: .public)")
+        failure = LinkFailure.words(error)
         failures += 1
         state = everConnected ? .reconnecting : .unreachable
         dial(after: RemoteRetryBackoff.delay(afterFailures: failures))

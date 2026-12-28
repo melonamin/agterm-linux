@@ -7,6 +7,7 @@ public enum ServerCommandPolicy {
     static let served: Set<Command> = [
         .tree, .version, .windowList, .eventsRead,
         .sessionNew, .sessionRename, .sessionClose, .sessionCloseChecked, .sessionTerminate, .sessionUndo, .sessionMove, .sessionSplit, .sessionSplitClose,
+        .sessionSplitClosePane,
         .sessionSwap, .sessionCompanionNew, .sessionPage, .sessionCompanionPage, .sessionCompanionPageAttach, .sessionText, .sessionType,
         .sessionScratch,
         .workspaceNew, .workspaceRename, .workspaceDelete, .workspaceMove,
@@ -21,6 +22,7 @@ public enum ServerCommandPolicy {
         .sessionFlag, .sessionSnooze, .sessionUnsnooze, .sessionTint, .workspaceFlag, .workspaceTint, .sessionDuplicate,
         .sessionRestart, .sessionCompanionDuplicate, .sessionCompanionConvert, .sessionCompanionMove, .sessionCompanionPromote, .zmxKill, .zmxKillPane, .zmxPrune,
         .recentList, .recentOpen, .recentClear, .questionAnswer, .questionPresence,
+        .reviewOpen, .reviewShow, .reviewNote, .reviewAnswer, .reviewSubmit, .reviewCancel, .reviewResult, .reviewMove, .reviewLater,
     ]
 
     /// refusal is the error for a command the server does not serve, nil for one it does.

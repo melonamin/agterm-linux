@@ -67,6 +67,18 @@ final class ControlServerAttachedForwardTests: XCTestCase {
         XCTAssertEqual(Set(reply.result?.closed ?? []), [first.id.uuidString, local.id.uuidString])
     }
 
+    // a server scratch lost in a reboot never starts again, so a wait for it never ends
+    func testOnlyAMacOriginsScratchIsWaitedFor() throws {
+        let (server, _) = try makeServer(ScriptedRunner([]))
+        let origin = RemoteBinding.Origin(host: "buildbox", endpoint: ControlZmxEndpoint(executable: "/a/zmx", socketDirectory: "/tmp/z"),
+                                          sessionName: "c")
+        for (daemon, waits) in [(ZmxSupport.daemonName(for: UUID()), true), (ZmxSupport.scratchDaemonName(for: UUID()), false)] {
+            let client = UUID()
+            defer { ZmxLeadBook.shared.forget(pane: client) }
+            XCTAssertEqual(server.scratchAttach(origin, daemon: daemon, local: client).contains("until [ -e"), waits)
+        }
+    }
+
     // regression: two rows of one origin session gave their scratch surfaces the origin's scratch UUID as token and lead key
     func testTwoRowsOfOneOriginSessionGiveTheirScratchSurfacesTheirOwnKeys() throws {
         let (server, store) = try makeServer(ScriptedRunner([]))
@@ -105,6 +117,67 @@ final class ControlServerAttachedForwardTests: XCTestCase {
         XCTAssertTrue(reply.ok, reply.error ?? "")
         XCTAssertTrue(line(runner, 0).lowercased().contains(
             "--pane right --pane-id \(originRight.uuidString.lowercased())"), line(runner, 0))
+    }
+
+    func testCloseSplitAfterASwapHereNamesThePaneShownOnTheRight() async throws {
+        let runner = ScriptedRunner([ok()])
+        let (server, store) = try makeServer(runner)
+        let row = try attachedRow(in: store, split: true)
+        store.applyRemoteLayout(PresentationLayout(panes: [originLeft, originRight], primary: originLeft, axis: "vertical", shown: true),
+                                forSession: row.id, attach: server)
+        XCTAssertNil(store.swapPanes(row.id, allowingUnrealized: true))
+
+        let reply = try await run(server, ControlRequest(cmd: .sessionSplitClose, target: row.id.uuidString))
+
+        XCTAssertTrue(reply.ok, reply.error ?? "")
+        XCTAssertTrue(line(runner, 0).lowercased().contains("split close --target origin-1 --pane-id \(originLeft.uuidString.lowercased())"),
+                      line(runner, 0))
+    }
+
+    func testABareToggleBringsBackAPaneClosedHereAndFailsWithoutTheStream() async throws {
+        let runner = ScriptedRunner([ok(), ok()])
+        let (server, store) = try makeServer(runner)
+        let row = try attachedRow(in: store, split: true)
+        store.setRemoteConnection(.connected, forSession: row.id)
+        store.applyRemoteLayout(PresentationLayout(panes: [originLeft, originRight], primary: originLeft, axis: "vertical", shown: true),
+                                forSession: row.id, attach: server)
+        store.closeSplit(row.id)
+        let toggle = ControlRequest(cmd: .sessionSplit, target: row.id.uuidString)
+
+        store.setRemoteConnection(.failed("gone"), forSession: row.id)
+        guard case .refused(let refusal)? = server.attachedRoute(toggle) else { return XCTFail("sent without the stream") }
+        XCTAssertFalse(refusal.ok)
+
+        store.setRemoteConnection(.connected, forSession: row.id)
+        let id = row.id
+        runner.beforeCall = { _ in
+            await MainActor.run {
+                store.setRemoteConnection(.failed("gone"), forSession: id)
+                store.setRemoteConnection(.connected, forSession: id)
+            }
+        }
+        let dropped = try await run(server, toggle)
+        XCTAssertFalse(dropped.ok)
+        XCTAssertFalse(row.hasSplit)
+
+        runner.beforeCall = nil
+        let reply = try await run(server, toggle)
+
+        XCTAssertTrue(reply.ok, reply.error ?? "")
+        XCTAssertTrue(line(runner, 0).contains("split visibility on"), line(runner, 0))
+        XCTAssertTrue(row.isSplit)
+        XCTAssertTrue(row.splitInitialCommand?.contains(ZmxSupport.daemonName(for: originRight)) == true, row.splitInitialCommand ?? "")
+    }
+
+    // regression: a split the origin opened while the stream was down was hidden there by a toggle meant to show one here
+    func testABareToggleOnARowShowingNoSplitAsksToShowIt() async throws {
+        let runner = ScriptedRunner([ok()])
+        let (server, store) = try makeServer(runner)
+        let row = try attachedRow(in: store)
+
+        _ = try await run(server, ControlRequest(cmd: .sessionSplit, target: row.id.uuidString))
+
+        XCTAssertTrue(line(runner, 0).contains("split visibility on"), line(runner, 0))
     }
 
     func testACompanionTheOriginDidNotEndOutlivesItsTerminatedParentHere() async throws {

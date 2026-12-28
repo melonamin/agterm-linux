@@ -254,6 +254,11 @@ struct PhonesSettingsView: View {
             guard !Task.isCancelled else { return }
             await settings.refresh()
         }
+        // turning Remote Login on or repairing an sshd file saves nothing here, so activation rechecks a shown warning.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard settings.unanswered != nil || settings.setupProblem != nil else { return }
+            Task { await settings.refresh() }
+        }
         .sheet(item: $adding) { AddPhoneSheet(settings: settings, pairing: $0) }
     }
 
@@ -563,15 +568,17 @@ private struct AddPhoneSheet: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             qrSquare
-            HStack(spacing: 6) {
-                Text("Connects to")
-                Picker("Address", selection: $address) {
-                    ForEach(addresses, id: \.self) { Text($0).tag($0) }
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Text("Connects to").fixedSize()
+                    Picker("Address", selection: $address) {
+                        ForEach(addresses, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden()
+                    .accessibilityIdentifier("settings-phones-address")
                 }
-                .labelsHidden()
-                .fixedSize()
-                .accessibilityIdentifier("settings-phones-address")
                 Text("port \(String(port)) as \(pairing.identity.user)")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             statusLine.font(.callout).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }

@@ -58,6 +58,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     // navigations show() started, with their load: an older navigation cannot change the current load state
     private var builtNavigations: [(navigation: WKNavigation, load: Int)] = []
     private(set) var textPage: TextPageBridge?
+    private(set) var reviewPage: ReviewPageBridge?
     private let storageFailure: String?
     let replica: HtmlReplicaLink?
     let staged: StagedPageSource?
@@ -117,8 +118,8 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         // a Force Click preview loads a link without the browser prompt a file from terminal output must go through
         webView.allowsLinkPreview = [.file, .url].contains(overlay.source.kind)
         // WKWebView has no public switch for a transparent canvas; this key lets an unstyled page show the
-        // themed panel behind it while authored backgrounds still paint. A URL page keeps the browser's
-        // opaque canvas, since a web app styled against it would lose its background here.
+        // themed panel behind it while authored backgrounds still paint. A URL page takes the browser's
+        // opaque canvas back once it has drawn, since a web app styled against it would lose its background here.
         if Self.styled(overlay.source, linked: replica != nil) || overlay.source.kind == .image {
             #if os(macOS)
             webView.setValue(false, forKey: "drawsBackground")
@@ -126,7 +127,19 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             webView.isOpaque = false
             #endif
         }
+        #if os(macOS)
+        if overlay.source.kind == .url {
+            webView.setValue(false, forKey: "drawsBackground")
+            configuration.userContentController.add(HtmlDrawnHandler(), contentWorld: Self.themeWorld, name: HtmlDrawnHandler.name)
+        }
+        #endif
         super.init()
+        reviewPage = overlay.source.reviewID.map { review in
+            let host = ReviewPageBridge.Host(load: { [weak self] in self?.showShell($0) }, fail: { [weak self] in self?.fail($0) },
+                                             openLink: { [weak self] in self?.askToOpen($0) })
+            return ReviewPageBridge(review, on: overlay.id, replica: replica?.review, webView: webView, sink: sink, host: host)
+        }
+        reviewPage?.strip.accent = ReviewPageBridge.accent(theme)
         prepare(self)
         installScripts()
         applyPdfAppearance()
@@ -162,6 +175,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         installScripts()
         applyPdfAppearance()
         if let textPage { return textPage.loadDocument(fresh: false) }
+        if let reviewPage { return reviewPage.wear(theme) }
         if styled { reloadShown() }
     }
 
@@ -187,10 +201,22 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             controller.addUserScript(WKUserScript(source: Self.textMenuGuardScript, injectionTime: .atDocumentStart,
                                                   forMainFrameOnly: false, in: Self.themeWorld))
         }
+        #if os(macOS)
+        controller.addUserScript(WKUserScript(source: Self.compositionScript, injectionTime: .atDocumentStart,
+                                              forMainFrameOnly: true, in: Self.insertWorld))
+        if overlay.source.kind == .url {
+            controller.addUserScript(WKUserScript(source: HtmlDrawnHandler.script, injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: true, in: Self.themeWorld))
+        }
+        #endif
         #if os(iOS)
         // the phone takes no files into a page, and before iOS 18.4 WebKit offers no open panel to refuse
         controller.addUserScript(WKUserScript(source: HtmlPhonePage.fileGuardScript, injectionTime: .atDocumentStart,
                                               forMainFrameOnly: false, in: Self.themeWorld))
+        if refusesText {
+            controller.addUserScript(WKUserScript(source: HtmlPhonePage.textGuardScript, injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: false, in: Self.themeWorld))
+        }
         if HtmlPhonePage.authoredDocument(overlay.source) {
             controller.addUserScript(WKUserScript(source: HtmlPhonePage.viewportScript, injectionTime: .atDocumentEnd,
                                                   forMainFrameOnly: true, in: Self.themeWorld))
@@ -209,6 +235,10 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if overlay.source.kind == .text {
             controller.addUserScript(WKUserScript(source: MarkdownAssets.shared.textScript, injectionTime: .atDocumentEnd,
                                                   forMainFrameOnly: true, in: Self.markdownWorld))
+        }
+        if reviewPage != nil {
+            controller.addUserScript(WKUserScript(source: MarkdownAssets.shared.reviewScript, injectionTime: .atDocumentEnd,
+                                                  forMainFrameOnly: true, in: ReviewPageBridge.world))
         }
         guard bridged else { return }
         controller.addUserScript(WKUserScript(source: HtmlOverlayBridge.adapterScript, injectionTime: .atDocumentEnd,
@@ -262,7 +292,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     var bridged: Bool { Self.bridged(overlay.source, linked: replica != nil) }
 
     private static func styled(_ source: HtmlSource, linked: Bool) -> Bool {
-        [.markdown, .text, .document].contains(source.kind) || bridged(source, linked: linked)
+        [.markdown, .text, .document, .review].contains(source.kind) || bridged(source, linked: linked)
     }
 
     // only a page its author wrote drives the control API; a markdown, text or clicked HTML file comes from untrusted output
@@ -271,7 +301,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         case .file: return true
         case .replica(_, .html): return linked
         case .replica: return false
-        case .url, .image, .markdown, .text, .document, .pdf, .unreadable: return false
+        case .url, .image, .markdown, .text, .document, .pdf, .unreadable, .review: return false
         }
     }
 
@@ -351,7 +381,8 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         builtNavigations.removeAll()
         textPage?.stop()
         endPrompt()
-        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+        // a review's handler stays until the last of what the user did is in
+        if let reviewPage { reviewPage.close() } else { webView.configuration.userContentController.removeAllScriptMessageHandlers() }
         observations.removeAll()
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -364,7 +395,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     // page and what the user is looking at; a pdf page shows only its staged bytes, so it reloads from its file too
     private var textLoaded: Bool {
         switch overlay.source {
-        case .file(_, nil), .image, .text, .document, .pdf: return true
+        case .file(_, nil), .image, .text, .document, .pdf, .review: return true
         case .markdown: return overlay.markdownLinks == nil
         case .replica(_, let content): return content != .html && overlay.markdownLinks == nil
         default: return false
@@ -432,6 +463,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 }.value
             }
         case .unreadable(let reason): fail(reason)
+        case .review: reviewPage?.load()
         }
     }
 
@@ -448,12 +480,18 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    private func showShell(_ html: String) {
+        textLoad += 1
+        let load = textLoad
+        Task { await show(html, load: load) }
+    }
+
     func show(_ html: String, load: Int) async {
         await show(load: load) { $0.loadHTMLString(html, baseURL: nil) }
     }
 
     func show(load: Int, _ start: (WKWebView) -> WKNavigation?) async {
-        let filtered = [.document, .pdf].contains(overlay.source.kind)
+        let filtered = [.document, .pdf, .review].contains(overlay.source.kind)
             ? await DocumentRules.shared.install(on: webView.configuration.userContentController) : true
         guard textLoad == load else { return }
         guard filtered else { return fail(DocumentRules.unavailable) }
@@ -496,36 +534,11 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    // a replica's text comes over its channel, judged here as a local file's would be; its log end arrives raw and is
-    // cut into lines here, so a log over the text cap still opens
-    private func textReads() -> TextPageBridge.Reads? {
+    private func textReads() -> TextPageReads? {
         switch overlay.source {
-        case .text(let path, _):
-            return .local(path)
-        case .replica(let path, .text):
-            guard let logTail = replica?.logTail else { return nil }
-            let text: @MainActor () async -> Result<String, ReplicaContentFailure> = { [weak self] in
-                guard let self else { return .failure(ReplicaContentFailure(message: OverlayHtmlError.remoteFile)) }
-                let fetched = await fetchReplica(path, limit: TextPage.maxBytes,
-                                                 local: (TextProbe.Failure.tooLarge(path).description, TextProbe.Failure.unreadable(path).description))
-                guard case .success(let data) = fetched else { return fetched.map { _ in "" } }
-                return await Task.detached(priority: .userInitiated) {
-                    TextProbe.text(data, path: path).mapError { ReplicaContentFailure(message: $0.description) }
-                }.value
-            }
-            // a read cancelled by a hide is no answer about the file, so it never marks the page waiting
-            return TextPageBridge.Reads(text: text, log: { _, tail, stamp in
-                do {
-                    guard let read = try await logTail(stamp) else { return .success(nil) }
-                    return .success(TextProbe.LogRead(read, tail: tail))
-                } catch is CancellationError {
-                    return .success(nil)
-                } catch {
-                    return .failure(.unreadable(path))
-                }
-            })
-        default:
-            return nil
+        case .text(let path, _): .local(path)
+        case .replica(let path, .text): replica.map { .replica(path, link: $0, revision: revision) }
+        default: nil
         }
     }
 
@@ -539,7 +552,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     // policy keeps to HTTP(S); an unreadable page has neither
     private var browserURL: URL? {
         switch overlay.source {
-        case .unreadable: return nil
+        case .unreadable, .review: return nil
         case .file(let path, _), .replica(let path, _), .image(let path), .markdown(let path), .text(let path, _), .document(let path), .pdf(let path):
             return URL(fileURLWithPath: path)
         case .url(let original):
@@ -607,7 +620,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         case .file(let path, _), .replica(let path, _), .image(let path), .markdown(let path), .text(let path, _), .document(let path), .pdf(let path):
             return URL(fileURLWithPath: path)
         case .url(let url): return url
-        case .unreadable: return nil
+        case .unreadable, .review: return nil
         }
     }
 
@@ -619,6 +632,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        if let reviewPage { return reviewPage.admits(action) ? .allow : .cancel }
         guard let url = action.request.url else { return .cancel }
         let target: HtmlNavigationTarget = action.targetFrame.map { $0.isMainFrame ? .mainFrame : .subframe } ?? .newWindow
         let userActivated = action.navigationType == .linkActivated
@@ -670,6 +684,7 @@ final class HtmlOverlayPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         builtNavigations.removeAll()
         committed = false
         shownURL = nil
+        if reviewPage?.processEnded() == true { return }
         fail("web content process terminated")
     }
 
@@ -754,11 +769,15 @@ protocol HtmlSharing {
     func copy(_ text: String)
 }
 
-/// HtmlBrowser hands a page's URLs to the user's web browser. `confirm` puts a nonblocking prompt over `webView`,
+/// HtmlBrowser hands a page's URLs to the user's web browser. `confirm` puts a nonblocking prompt over the page,
 /// calls `done` once with the answer, and returns what dismisses it, or nil when it could show nothing.
 @MainActor
 protocol HtmlBrowser {
+    #if os(macOS)
+    func confirm(_ url: URL, over view: NSView, _ done: @escaping (Bool) -> Void) -> (() -> Void)?
+    #else
     func confirm(_ url: URL, over webView: WKWebView, _ done: @escaping (Bool) -> Void) -> (() -> Void)?
+    #endif
     func open(_ url: URL) -> Bool
 }
 
@@ -766,5 +785,26 @@ protocol HtmlBrowser {
 /// HtmlOverlayWebView is the phone's page view; the Mac's adds focus, keys and file drops.
 final class HtmlOverlayWebView: WKWebView {
     var pageID: UUID?
+}
+#endif
+
+#if os(macOS)
+/// HtmlDrawnHandler gives a URL page its opaque canvas after two frames. Commit and finish can both come before the
+/// first paint, and a canvas turned opaque there flashes white over a dark theme.
+@MainActor
+private final class HtmlDrawnHandler: NSObject, WKScriptMessageHandler {
+    static let name = "agtermDrawn"
+    // asked again at load, since a page cancelling every pending frame callback as it starts cancels this one too
+    static let script = """
+        (() => {
+          const report = () => requestAnimationFrame(() => requestAnimationFrame(() => webkit.messageHandlers.\(name).postMessage(null)));
+          report();
+          addEventListener('load', report);
+        })();
+        """
+
+    func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
+        message.webView?.setValue(true, forKey: "drawsBackground")
+    }
 }
 #endif

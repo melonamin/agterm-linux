@@ -129,7 +129,10 @@ extension WindowContentView {
                         deckPane(session, pane: .right, focused: true, gates: gates)
                     }
                 } else {
-                    deckPane(session, pane: .left, focused: true, gates: gates)
+                    ZStack {
+                        unrealizedSplitBehindPrimary(session)
+                        deckPane(session, pane: .left, focused: true, gates: gates)
+                    }
                 }
             }
             .opacity(hideForOverlay ? 0 : 1)
@@ -185,8 +188,11 @@ extension WindowContentView {
         // toggling (unless it keeps the session cover out of sight) changes nothing the user types into, and
         // `retryReparentFocus` would yank focus out of an open ⌘F search field or an in-progress sidebar
         // rename for ~0.36s.
-        .onChange(of: session.visibleCover) { _, _ in
+        .onChange(of: session.visibleCover) { _, cover in
             guard deckInteractive, isActive, !quickTerminal.holdsKey else { return }
+            // a covered pane that closes, or a split that arrives from another Mac, takes the cover away while the user
+            // may be typing in Find or a sidebar rename
+            if cover == nil, actions.textFieldHasKeyboard(session) { return }
             HtmlOverlayRegistry.shared.refocus(session)
         }
         // the scratch needs the same retry on SHOW too: its surface is kept alive across hides, so a re-show
@@ -220,6 +226,19 @@ extension WindowContentView {
                 deckPane(session, pane: .right, focused: session.splitFocused, gates: gates)
             }
             .id("\(session.id.uuidString)-hsplit")
+        }
+    }
+
+    @ViewBuilder private func unrealizedSplitBehindPrimary(_ session: Session) -> some View {
+        if let split = session.hiddenSplitToStart, split == session.splitPaneIdentity, session.splitSurface?.isRealized != true,
+           deckHostsSurface(session: session, surface: .split) {
+            DeckPaneInset {
+                TerminalView(session: session, surfaceKeyPath: \.splitSurface, makeSurface: makeSplitSurface,
+                             isActive: false, deckVisible: false, viewOnly: true, onScreen: false)
+                    .id("\(session.id.uuidString)-split")
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
         }
     }
 
@@ -302,12 +321,8 @@ extension WindowContentView {
         }
     }
 
-    /// FULL, FLOATING, and HUD overlays render in `sessionDetail`'s always-present preference layer. Content
-    /// is gated INSIDE the GeometryReader so the ZStack shape never changes. All three share one surface, so
-    /// `session.overlay.resize`
-    /// switching full<->% only re-flows the frame and never re-parents the NSView (which would blank its
-    /// Metal drawable). `OverlayPanelStyle` supplies every per-occupant parameter, so the chain below is the
-    /// same chain whichever one is up.
+    /// The native HUD and program overlays share this placement layer. Keep its structure stable
+    /// so resizing a program overlay leaves the terminal view attached to its Metal drawable.
     @ViewBuilder private func overlayPanel(session: Session, isActive: Bool, onScreen: Bool,
                                            paneAnchors: HudPaneAnchors) -> some View {
         let style = OverlayPanelStyle.resolve(session)
@@ -337,17 +352,16 @@ extension WindowContentView {
                         if style.backdrop { backdropWash(session, paneFrames: paneFrames) }
                         Color.clear.contentShape(Rectangle())
                     }
-                    // `viewOnly` is the NSView-level half of the same passivity, and the layer that OWNS it:
-                    // `mouseDown` makes the surface first responder, which would swallow every keystroke the
-                    // user meant for the session, and the dashboard learned that `.allowsHitTesting(false)`
-                    // alone is not what stops AppKit routing a click there. `deckVisible: live` is deliberate
-                    // too — a passive panel registers no drag types and tracks no pointer, so a file drop
-                    // keeps reaching the pane behind it. Its one cursor write is `HudLinkClick`'s, over a link.
                     Group {
-                        if let page = session.htmlOverlay, session.htmlOverlayActive {
+                        if let spec = session.effectiveHudSpec, session.hudActive {
+                            DesktopHudPanel(spec: spec, appearance: HudAppearance.forSession(session),
+                                            foreground: chromeText, background: terminalColor,
+                                            visible: onScreen && shown)
+                        } else if let page = session.htmlOverlay, session.htmlOverlayActive {
                             HtmlOverlayView(store: store, session: session, overlay: page,
                                             backgroundColor: session.overlayBackgroundColor, isActive: live,
-                                            visible: live, toolTipsShown: live && !chromeCovered && !session.askCoversAnyPane,
+                                            visible: live, floatsOverPanes: style.framed,
+                                            toolTipsShown: live && !chromeCovered && !session.askCoversAnyPane,
                                             hideShown: shows(.overlayToggle) && session.content == .terminal,
                                             onClose: session.content == .page ? { actions.closeSession(session.id, in: store) } : nil,
                                             foreground: chromeText, background: terminalColor)
@@ -355,7 +369,7 @@ extension WindowContentView {
                             TerminalView(session: session, surfaceKeyPath: \.overlaySurface,
                                          makeSurface: { makeOverlaySurface($0, nil) },
                                          isActive: live, deckVisible: live, viewOnly: !style.interactive,
-                                         onScreen: onScreen && shown, labelAbove: session.hudActive)
+                                         onScreen: onScreen && shown)
                         }
                     }
                         .frame(width: panelFrame.width, height: panelFrame.height)
@@ -451,7 +465,7 @@ extension WindowContentView {
                     HtmlOverlayView(store: store, session: session, overlay: page,
                                     backgroundColor: session.paneOverlay(pane)?.backgroundColor, isActive: isActive,
                                     visible: deckVisible,
-                                    toolTipsShown: deckVisible && !chromeCovered && !session.askCovers(pane),
+                                    toolTipsShown: deckVisible && !gates.overlaid && !chromeCovered && !session.askCovers(pane),
                                     hideShown: shows(.overlayToggle), foreground: chromeText, background: terminalColor)
                         .overlay { paneDim(!focused, session: session, color: overlayWashColor(session, pane: pane)) }
                         .id("\(session.id.uuidString)-html-\(page.id.uuidString)")
