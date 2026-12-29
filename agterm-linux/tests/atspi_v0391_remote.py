@@ -314,7 +314,7 @@ def verify_gui_origin_catalog(origin_env, viewer_env, viewer_process, origin, re
     selected = next(item["id"] for item in request(origin_env, "tree")["tree"]["workspaces"][0]["sessions"] if item["active"])
     catalog_created = request(viewer_env, "session.new", args={"window": catalog, "name": "Created in GTK origin", "command": command})["id"]
     wait_for(lambda: row(origin_env, catalog_created) and any(item["id"] == catalog_created for item in catalog_rows()),
-             "GTK origin create receipt did not reconcile")
+             "GTK origin create receipt did not reconcile", timeout=5)  # under the 10 s catalog refresh
     wait_for(lambda: os.path.exists(marker), "GTK catalog command did not start while the origin row was hidden")
     with open(marker, encoding="utf-8") as stream:
         pid = int(stream.read())

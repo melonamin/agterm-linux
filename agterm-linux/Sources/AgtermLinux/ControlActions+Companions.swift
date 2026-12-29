@@ -23,7 +23,7 @@ extension AppController {
             case .failure: return err("could not create companion")
             case .success(let companion):
                 reconcile(focusActive: options.select && gtk_window_is_active(WIN(windowPointer)) != 0)
-                realizeCompanion(companion)
+                realizePanes(companion.id)
                 return companionReceipt(companion)
             }
         }
@@ -86,7 +86,7 @@ extension AppController {
             case .failure: return err("could not duplicate companion")
             case .success(let copy):
                 reconcile(focusActive: select)
-                realizeCompanion(copy)
+                realizePanes(copy.id)
                 return companionReceipt(copy)
             }
         }
@@ -106,12 +106,6 @@ extension AppController {
     private func companionReceipt(_ companion: Session, pageID: UUID? = nil) -> ControlResponse {
         ControlResponse(ok: true, result: ControlResult(id: companion.id.uuidString, pageID: pageID?.uuidString,
                                                        parent: companion.parentID?.uuidString))
-    }
-
-    /// A background companion must start its shell before a remote viewer can attach to it.
-    private func realizeCompanion(_ companion: Session) {
-        surfaces[companion.id]?.realizeWidgetIfNeeded()
-        splitSurfaces[companion.id]?.realizeWidgetIfNeeded()
     }
 
     func newCompanionFromGUI(duplicate: Bool = false, target: UUID? = nil) {

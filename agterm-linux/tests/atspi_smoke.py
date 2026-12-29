@@ -7591,7 +7591,7 @@ def main():
             "custom-command-failures", "remote-presentation", "control-hooks",
             "surface-lifetimes", "surface-failures", "gl-teardown", "gl-teardown-glx", "gl-teardown-quarantine",
             "gl-teardown-quarantine-close",
-            "background-overlay-grid", "zoom-floating-overlay",
+            "background-overlay-grid", "background-sessions", "zoom-floating-overlay",
             "sidebar-row-height", "companion-layout", "companion-identity", "ibus-lifecycle",
             "sidebar-narrow-clipping",
             "sidebar-width-floor",
@@ -7836,6 +7836,9 @@ def main():
         elif scenario == "gl-teardown-quarantine-close":
             from atspi_gl_teardown import verify_gl_teardown_quarantine_close
             verify_gl_teardown_quarantine_close(env, state)
+        elif scenario == "background-sessions":
+            from atspi_background_sessions import verify_background_sessions
+            verify_background_sessions(env, state)
         elif scenario == "background-overlay-grid":
             # Function-local: this harness re-execs itself per scenario, so it runs as `__main__` and
             # the sibling's `from atspi_smoke import …` loads a SECOND copy of this file; a module-scope

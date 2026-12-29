@@ -13,9 +13,11 @@ sent through the immediate post-creation libghostty boundary. This E2E deliberat
 PTY grids; it must never infer correctness from whether a child happened to run before that size push.
 """
 
+import json
 import os
+import time
 
-from atspi_smoke import control_json, launch, stop, wait_for, window_list, window_tree
+from atspi_smoke import NEGATIVE_SETTLE_SECONDS, control_json, launch, stop, wait_for, window_list, window_tree
 
 
 def assert_near_reference_grid(reference, sample, what):
@@ -175,20 +177,26 @@ def verify_background_overlay_grid(env):
         assert_off_screen(floating, "the floating overlay's target session")
         assert_floating_band(reference, settled_floating, "the floating overlay's settled pty")
 
-        # Leg 3: a dashboard open flips EVERY page child-visible, realizing sessions never shown yet.
+        # Leg 3: a dashboard open flips EVERY page child-visible, realizing sessions never shown yet. A new
+        # session starts when it is created, so only a restored one can still be unstarted here.
         sample = markers("dashboard")
         started = os.path.join(state, "dashboard-started")
-        # The id is kept only to bracket the settle window with `assert_off_screen`; nothing may SELECT
-        # this session, or `::resize` would overwrite the grid the map storm gave it.
+        # Nothing may SELECT this session, or `::resize` would overwrite the grid the dashboard open gave it.
         dashboard_id = make_session("grid-dashboard", "--no-select",
                                     "--command", f"{probe} {sample} {started}")
-        # Vacuity guard: the probe writes `started` before its deliberate settle delay. Checking the
-        # later pty marker here would allow a prematurely running child to hide inside that delay.
+        wait_for_pty(sample, "the session to be restored never ran its command")
+        stop(process)
+        os.remove(sample)
+        os.remove(started)
+        with open(os.path.join(state, "settings.json"), "w", encoding="utf-8") as target:
+            json.dump({"restoreMode": "rerun"}, target)
+        process, _ = launch(env)
+        assert_off_screen(dashboard_id, "the restored session")
+        # The probe writes the pty marker only after its settle delay, inside which a child running too
+        # early would still be hidden from a check of that marker.
+        time.sleep(NEGATIVE_SETTLE_SECONDS)
         assert not os.path.exists(started), (
-            "the --no-select session ran its command before the dashboard opened; the leg is vacuous"
-        )
-        assert not os.path.exists(sample), (
-            "the --no-select session reported a pty grid before the dashboard opened; the leg is vacuous"
+            "the restored session ran its command before the dashboard opened; the leg is vacuous"
         )
         control_json(env, "dashboard", "--mru", "--window", window_id, "--json")
         wait_for(lambda: window_tree(env, window_id).get("dashboardMembers"), "dashboard did not open")

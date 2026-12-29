@@ -694,6 +694,7 @@ extension AppController {
         }
         guard let selected = created.last else { return false }
         reconcile()
+        created.forEach(startInBackground)
         selectSession(selected)
         return true
     }
