@@ -261,6 +261,7 @@ extension AppController {
                                        presentationVersion: tree.presentation, origin: origin, originHeadless: tree.headless == true),
                          forSession: created.id)
         reconcile(focusActive: select)
+        startInBackground(created.id)
         if select { sessionFocusTarget(for: created.id, wantSplit: created.splitFocused)?.grabFocus() }
         return ControlResponse(ok: true, result: ControlResult(id: created.id.uuidString, parent: parent?.uuidString))
     }

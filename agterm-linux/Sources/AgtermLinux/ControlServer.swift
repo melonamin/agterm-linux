@@ -433,7 +433,13 @@ final class ControlServer: @unchecked Sendable {
         @MainActor func response(for req: ControlRequest) -> ControlResponse {
             switch self {
             case .controller(let controller):
-                return controller?.handleControl(req) ?? ControlResponse(ok: false, error: "no controller")
+                guard let controller else { return ControlResponse(ok: false, error: "no controller") }
+                let response = controller.handleControl(req)
+                // `createSession` also serves origin requests, whose daemons `prepareOriginPanes` starts.
+                if req.cmd == .sessionNew, let id = response.result?.id.flatMap(UUID.init(uuidString:)) {
+                    controller.startInBackground(id)
+                }
+                return response
             case .failure(let error):
                 return ControlResponse(ok: false, error: error)
             }
