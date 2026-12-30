@@ -242,6 +242,10 @@ final class ReleaseDownload: NSObject, URLSessionDataDelegate, @unchecked Sendab
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: .ephemeral, delegate: download, delegateQueue: queue)
+        #if canImport(FoundationNetworking)
+        // freeing a session that used TLS can abort the process (swift-corelibs-foundation#5203)
+        _ = Unmanaged.passRetained(session)
+        #endif
         session.dataTask(with: url).resume()
         download.done.wait()
         session.finishTasksAndInvalidate()
