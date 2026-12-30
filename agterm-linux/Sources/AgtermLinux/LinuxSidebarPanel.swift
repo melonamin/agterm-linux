@@ -9,6 +9,9 @@ final class LinuxSidebarPanel {
     private let reload = OpaquePointer(gtk_button_new_from_icon_name("view-refresh-symbolic"))
     private let close = OpaquePointer(gtk_button_new_from_icon_name("window-close-symbolic"))
     private let title = OpaquePointer(gtk_label_new(nil))
+    // A size request is only a minimum, and a loaded WebKit view's natural height is its page's;
+    // GtkOverlay measures an overlay child but leaves it out of its own size.
+    private let slot = OpaquePointer(gtk_overlay_new())
 
     init() {
         let header = OpaquePointer(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2))
@@ -23,6 +26,7 @@ final class LinuxSidebarPanel {
             if button == toggle { gtk_box_append(cast(header), W(title)) }
         }
         gtk_box_append(cast(root), W(header))
+        gtk_box_append(cast(root), W(slot))
         gtk_widget_set_visible(W(root), 0)
     }
 
@@ -35,16 +39,17 @@ final class LinuxSidebarPanel {
         if gtk_widget_get_parent(W(page.root)) == nil {
             gtk_widget_set_focusable(W(page.webView), 0)
             gtk_widget_set_focus_on_click(W(page.webView), 0)
-            gtk_widget_set_vexpand(W(page.root), 0)
-            gtk_box_append(cast(root), W(page.root))
+            gtk_overlay_add_overlay(slot, W(page.root))
         }
         gtk_button_set_icon_name(BUTTON(toggle), panel.collapsed ? "pan-end-symbolic" : "pan-down-symbolic")
         gtk_label_set_text(title, panel.overlay.current?.title ?? panel.overlay.identity)
-        let height = Int(gtk_widget_get_height(W(controller.windowPointer)))
-        let limit = Int(Double(max(1, height)) * SidebarPanel.maxShare)
-        gtk_widget_set_size_request(W(page.root), -1, Int32(min(panel.height, limit)))
+        var height = gtk_widget_get_height(W(controller.windowPointer))
+        // A new window has no height yet, and WebKitGTK never draws a page whose first layout is 0 px tall.
+        if height == 0 { gtk_window_get_default_size(WIN(controller.windowPointer), nil, &height) }
+        let limit = Int(Double(height) * SidebarPanel.maxShare)
+        gtk_widget_set_size_request(W(slot), -1, Int32(min(panel.height, limit)))
         gtk_widget_set_visible(W(root), 1)
-        gtk_widget_set_visible(W(page.root), panel.collapsed ? 0 : 1)
+        gtk_widget_set_visible(W(slot), panel.collapsed ? 0 : 1)
         page.setOnScreen(!panel.collapsed)
     }
 
