@@ -8,6 +8,7 @@ import time
 from atspi_smoke import (ABSOLUTE_DYS, CTL, REPO, actionable, activate, collect, control_json, editable_descendant,
                          launch, named, palette_row_labels, poll, press_return, press_x11_key, raw_control_json,
                          right_click, sidebar_session_row, stop, wait_for)
+from x11_capture import capture
 
 
 def verify_v0480(env, state):
@@ -168,5 +169,16 @@ def verify_v0480(env, state):
         print('OK: session-finder selected the session by hidden scrollback')
         for cmd in ('session.overlay.page', 'session.reconnect', 'window.remote.reconnect'):
             assert not raw_control_json(env, {'cmd': cmd, 'target': second})['ok'], cmd
+        page.write_text('<title>Painted</title><body style="background:#f0f"></body>')
+        request('sidebar.panel.open', html=str(page), height=140)
+
+        def painted():
+            return capture().get_pixels().count(bytes((255, 0, 255))) > 10000
+
+        wait_for(painted, 'panel page was not drawn')
+        stop(process)
+        process, _ = launch(env)
+        wait_for(painted, 'restored panel page was not drawn')
+        print('OK: panel page drawn after a restart')
     finally:
         stop(process)

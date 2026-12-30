@@ -40,8 +40,10 @@ final class LinuxSidebarPanel {
         }
         gtk_button_set_icon_name(BUTTON(toggle), panel.collapsed ? "pan-end-symbolic" : "pan-down-symbolic")
         gtk_label_set_text(title, panel.overlay.current?.title ?? panel.overlay.identity)
-        let height = Int(gtk_widget_get_height(W(controller.windowPointer)))
-        let limit = Int(Double(max(1, height)) * SidebarPanel.maxShare)
+        var height = gtk_widget_get_height(W(controller.windowPointer))
+        // A new window has no height yet, and WebKitGTK never draws a page whose first layout is 0 px tall.
+        if height == 0 { gtk_window_get_default_size(WIN(controller.windowPointer), nil, &height) }
+        let limit = Int(Double(height) * SidebarPanel.maxShare)
         gtk_widget_set_size_request(W(page.root), -1, Int32(min(panel.height, limit)))
         gtk_widget_set_visible(W(root), 1)
         gtk_widget_set_visible(W(page.root), panel.collapsed ? 0 : 1)
