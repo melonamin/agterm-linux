@@ -25,7 +25,7 @@ The visual regressions complement the accessibility and control assertions:
 | Scenario | Rendered behavior checked |
 | --- | --- |
 | `ask-visual` | Opaque forms over contrasting real HTML pages; centered and bounded long messages; wrapped choices; editable answers; pane widths above ordinary terminals and session covers |
-| `overlay-visual` | Floating HTML and program overlays actually disappear and return after Hide/Show, for percentage and point dimensions; hidden processes retain their content |
+| `overlay-visual` | Floating HTML and program overlays actually disappear and return after Hide/Show, for percentage and point dimensions; hidden processes retain their content; a full-size overlay opened over a hidden session is drawn once that session is selected |
 | `palette-lifecycle` | A palette opened by an action retains search and Escape handling after its predecessor is destroyed; resource metadata is excluded from theme choices |
 | `companion-layout` | Parent/peer alignment, nested companion indentation, stable row heights, working disclosure buttons, and unindented flagged layouts at normal and large sidebar fonts |
 | `ibus-lifecycle` | A private real IBus daemon, four focused-workspace deletions through the confirmation dialog, and keyboard input after the removed clients are gone; requires IBus's GTK4 module |

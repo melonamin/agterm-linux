@@ -23,8 +23,8 @@ def verify_overlay_visual(env, state):
         with open(page, "w", encoding="utf-8") as file:
             file.write('<title>Overlay visual marker</title><body style="background:#ff00ff;margin:0"></body>')
 
-        def request(cmd, args=None):
-            result = raw_control_json(env, {"cmd": cmd, "target": session,
+        def request(cmd, args=None, target=session):
+            result = raw_control_json(env, {"cmd": cmd, "target": target,
                                            "args": dict(args or {}, window=window)})
             assert result["ok"], result
             return result.get("result", {})
@@ -82,6 +82,20 @@ def verify_overlay_visual(env, state):
                 assert max(abs(a - b) for a, b in zip(before, shown)) <= 2, (
                     f"{case} did not restore its pixels: {before} -> {shown}")
                 request("session.overlay.close")
+        covered, other, _ = (request("session.new", {"name": name})["id"] for name in ("covered", "other", "shown"))
+        request("session.overlay.open", {"command": "printf ready; exec sleep 3600", "color": "#ff00ff"}, covered)
+        wait_for(lambda: "ready" in request("session.overlay.text", target=covered).get("text", ""),
+                 "the hidden session's overlay did not start")
+        covering = picture("full-size-hidden", point)
+        assert max(abs(a - b) for a, b in zip(before, covering)) > 30, (
+            f"the overlay shows before its session is selected: {covering}")
+        # A hidden deck page is left blank only if it changes again after the layout that opening the overlay causes.
+        request("session.move", {"to": "top"}, other)
+        time.sleep(0.5)
+        request("session.select", target=covered)
+        shown = picture("full-size-shown", point)
+        assert max(abs(a - b) for a, b in zip(before, shown)) <= 2, (
+            f"a full-size overlay stayed blank once its session was selected: {before} -> {shown}")
         print(f"OK: floating HTML and program overlays hide and restore pixels at {scale}x without losing content")
     finally:
         stop(process)
