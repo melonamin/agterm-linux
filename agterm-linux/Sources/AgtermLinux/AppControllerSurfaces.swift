@@ -713,6 +713,8 @@ extension AppController {
             let presentation = DeckPagePresentation(pageID: id, activeID: presentedID, dashboardOpen: dashboard.isOpen)
             gtk_widget_set_opacity(W(stack), presentation.opacity)
             gtk_widget_set_can_target(W(stack), presentation.canTarget ? 1 : 0)
+            // GTK's layout pass skips a hidden page yet still clears the deck's pending allocation for it.
+            if presentation.childVisible, gtk_widget_get_child_visible(W(stack)) == 0 { gtk_widget_queue_allocate(W(deck)) }
             gtk_widget_set_child_visible(W(stack), presentation.childVisible ? 1 : 0)
         }
         updateFloatingOverlayVisibility(activeID: presentedID)
